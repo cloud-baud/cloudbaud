@@ -1,3 +1,7 @@
 packages:
     - 'Synolic.Core'
     - 'cloudbaud.com'
+allowBuilds:
+  esbuild: false
+  puppeteer: false
+  tesseract.js: false

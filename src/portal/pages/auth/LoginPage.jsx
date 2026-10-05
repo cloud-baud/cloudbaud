@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { supabaseAuth } from '@/shared/lib/supabase'
+import { supabaseHUB } from '@/shared/lib/supabase'
 
 export default function LoginPage() {
   const [email, setEmail] = useState('')
@@ -14,7 +14,7 @@ export default function LoginPage() {
     setMessage('')
 
     try {
-      const { error } = await supabaseAuth.auth.signInWithOtp({
+      const { error } = await supabaseHUB.auth.signInWithOtp({
         email,
         options: {
           emailRedirectTo: `${window.location.origin}/auth/confirm`
@@ -34,7 +34,7 @@ export default function LoginPage() {
     setGoogleLoading(true)
     setMessage('')
     try {
-      const { error } = await supabaseAuth.auth.signInWithOAuth({
+      const { error } = await supabaseHUB.auth.signInWithOAuth({
         provider: 'google',
         options: {
           redirectTo: `${window.location.origin}/auth/confirm`,

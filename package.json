@@ -16,12 +16,15 @@
     "preview": "vite preview --mode test",
     "resend:list": "node scripts/import_resend_inbox.js list",
     "resend:get": "node scripts/import_resend_inbox.js get",
-    "resend:sync": "node scripts/import_resend_inbox.js sync",
+    "resend:sync": "node src/scripts/import_resend_inbox.js sync",
     "resend:attachments:list": "node scripts/import_resend_inbox.js attachments:list",
     "resend:attachments:get": "node scripts/import_resend_inbox.js attachments:get",
     "resend:reply": "node scripts/import_resend_inbox.js reply",
     "resend:reply-all": "node scripts/import_resend_inbox.js reply-all",
-    "resend:forward": "node scripts/import_resend_inbox.js forward"
+    "resend:forward": "node scripts/import_resend_inbox.js forward",
+    "resend:all": "node src/scripts/import_resend_inbox.js all",
+    "resend:all:raw": "node src/scripts/import_resend_inbox.js all",
+    "part1:emails": "node src/scripts/import_resend_inbox.js all"
   },
   "dependencies": {
     "@azure/msal-browser": "^5.1.0",
@@ -108,5 +111,5 @@
     "tw-animate-css": "^1.2.9",
     "vite": "^6.3.5"
   },
-  "packageManager": "pnpm@10.4.1+sha512.c753b6c3ad7afa13af388fa6d808035a008e30ea9993f58c6663e2bc5ff21679aa834db094987129aa4d488b86df57f7b634981b2f827cdcacc698cc0cfb88af"
+  "packageManager": "pnpm@12.5.1+sha512.e3f305bc784a2bc89f5ad3b6138889470fae8d2af5f36b61216ec91c2c3d64089775f9de38aac331044ea40f245cb0d5666392dfdf65824e1907ef6a2c62de5f"
 }

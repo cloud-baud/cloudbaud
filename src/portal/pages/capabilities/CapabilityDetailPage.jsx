@@ -6,6 +6,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/tabs";
 import SEO from '@/components/common/SEO';
 import { technicalCapabilities } from '@/workspace/data/capabilities';
 import { portfolioProjects } from '@/workspace/data/portfolio';
+import PlatformDashboard from '@/components/home/PlatformDashboard';
 
 const CapabilityDetailPage = () => {
     const { slug } = useParams();
@@ -296,19 +297,33 @@ const CapabilityDetailPage = () => {
                     </Tabs>
                 ) : (
                     /* Standard Layout Success Stories */
-                    <div className="mt-8 border-t border-gray-100 dark:border-slate-800 pt-16">
-                        <h2 className="text-3xl font-bold text-gray-900 dark:text-white mb-10 text-center">
-                            Proven Results in {capability.title}
-                        </h2>
-                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-8 max-w-5xl mx-auto">
-                            {getProjects(
-                                [capability.title, ...capability.tags || []],
-                                [capability.title === 'AI Engineering' ? 'AI Engineering' :
-                                    capability.title === 'Data Engineering' ? 'Database Development' :
-                                        'Architecture']
-                            ).map(p => (
-                                <ProjectCard key={p.id} project={p} />
-                            ))}
+                    <div className="space-y-16">
+                        {slug === 'devops-infrastructure' && (
+                            <div className="mt-12 border-t border-gray-100 dark:border-slate-800 pt-12">
+                                <div className="text-center mb-10">
+                                    <h2 className="text-3xl font-bold text-foreground mb-4">Operational Visibility & Insights</h2>
+                                    <p className="text-slate-400 max-w-2xl mx-auto">
+                                        Advanced platform analytics providing stakeholders with real-time transparency into cluster health, cost optimization, and governance posture.
+                                    </p>
+                                </div>
+                                <PlatformDashboard />
+                            </div>
+                        )}
+
+                        <div className="mt-8 border-t border-gray-100 dark:border-slate-800 pt-16">
+                            <h2 className="text-3xl font-bold text-gray-900 dark:text-white mb-10 text-center">
+                                Proven Results in {capability.title}
+                            </h2>
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-8 max-w-5xl mx-auto">
+                                {getProjects(
+                                    [capability.title, ...capability.tags || []],
+                                    [capability.title === 'AI Engineering' ? 'AI Engineering' :
+                                        capability.title === 'Data Engineering' ? 'Database Development' :
+                                            'Architecture']
+                                ).map(p => (
+                                    <ProjectCard key={p.id} project={p} />
+                                ))}
+                            </div>
                         </div>
                     </div>
                 )}

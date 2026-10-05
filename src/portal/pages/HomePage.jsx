@@ -9,7 +9,6 @@ import { useContent } from '@/context/ContentContext';
 import SEO from '@/components/common/SEO';
 import TechnologyStack from '@/components/common/TechnologyStack';
 import TrustedBy from '@/components/home/TrustedBy';
-import PlatformDashboard from '@/components/home/PlatformDashboard';
 
 const HomePage = () => {
   const vantaRef = useRef(null);
@@ -249,19 +248,6 @@ const HomePage = () => {
           </div>
         </section>
       )}
-
-      {/* Platform Insights Section - THE NANO BANANA INFOGRAPHIC */}
-      <section className="py-12 px-4 sm:px-6 lg:px-8 bg-slate-50 dark:bg-slate-900/40 transition-colors border-y border-slate-200 dark:border-slate-800">
-        <div className="max-w-7xl mx-auto">
-          <div className="text-center mb-10">
-            <h2 className="text-3xl font-bold text-foreground mb-4">Operational Visibility & Insights</h2>
-            <p className="text-slate-400 max-w-2xl mx-auto">
-              Advanced reporting providing stakeholders with real-time transparency into platform stability, cost utilization, and governance posture.
-            </p>
-          </div>
-          <PlatformDashboard />
-        </div>
-      </section>
 
       {/* Stats Section */}
       <section className="py-12 px-4 sm:px-6 lg:px-8 bg-background transition-colors">

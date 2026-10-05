@@ -5,9 +5,9 @@ import Footer from '@/components/layout/Footer';
 
 const DefaultLayout = () => {
   return (
-    <div className="min-h-screen bg-[#0a0a0a] text-foreground flex flex-col">
+    <div className="min-h-screen bg-background text-foreground flex flex-col justify-between">
       <Header />
-      <main className="w-full flex-1">
+      <main className="w-full flex-1 flex flex-col justify-center overflow-y-auto">
         <Outlet />
       </main>
       <Footer />

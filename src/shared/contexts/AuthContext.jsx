@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState } from 'react'
-import { supabaseAuth } from '@/shared/lib/supabase'
+import { supabaseHUB } from '@/shared/lib/supabase'
 
 const AuthContext = createContext({})
 export const useAuth = () => {
@@ -33,14 +33,14 @@ export const AuthProvider = ({ children }) => {
   }
 
   useEffect(() => {
-    supabaseAuth.auth.getSession().then(({ data: { session } }) => {
+    supabaseHUB.auth.getSession().then(({ data: { session } }) => {
       setSession(session)
       // CHANGED: was `session?.user || (DEV ? DEV_USER : null)`
       // Now checks flag so Sign Out sticks
       setUser(session?.user || (isDevAutoLoginAllowed() ? DEV_USER : null))
       setLoading(false)
     })
-    const { data: { subscription } } = supabaseAuth.auth.onAuthStateChange(
+    const { data: { subscription } } = supabaseHUB.auth.onAuthStateChange(
       async (event, session) => {
         setSession(session)
         // NEW: If real Supabase login happens, clear the flag
@@ -58,7 +58,7 @@ export const AuthProvider = ({ children }) => {
 
   const signInWithOtp = async (email) => {
     clearDevFlag() // Why: User wants to log back in, so allow dev auto-login future
-    const { data, error } = await supabaseAuth.auth.signInWithOtp({
+    const { data, error } = await supabaseHUB.auth.signInWithOtp({
       email,
       options: { emailRedirectTo: `${window.location.origin}/auth/confirm` }
     })
@@ -67,7 +67,7 @@ export const AuthProvider = ({ children }) => {
 
   const signUpWithEmail = async (email, password, metadata = {}) => {
     clearDevFlag()
-    const { data, error } = await supabaseAuth.auth.signUp({
+    const { data, error } = await supabaseHUB.auth.signUp({
       email, password,
       options: { emailRedirectTo: `${window.location.origin}/auth/confirm`, data: metadata }
     })
@@ -77,12 +77,12 @@ export const AuthProvider = ({ children }) => {
 
   const signInWithPassword = async (email, password) => {
     clearDevFlag()
-    const { data, error } = await supabaseAuth.auth.signInWithPassword({ email, password })
+    const { data, error } = await supabaseHUB.auth.signInWithPassword({ email, password })
     return { data, error }
   }
 
   const signOut = async () => {
-    const { error } = await supabaseAuth.auth.signOut()
+    const { error } = await supabaseHUB.auth.signOut()
     // NEW: These 3 lines are the core fix for Sign Out
     // Why 1: Remember that user intentionally signed out
     localStorage.setItem(SIGNED_OUT_KEY, '1')
@@ -95,7 +95,7 @@ export const AuthProvider = ({ children }) => {
   }
 
   return (
-    <AuthContext.Provider value={{ user, session, loading, signInWithOtp, signUpWithEmail, signInWithPassword, signOut, supabaseAuth }}>
+    <AuthContext.Provider value={{ user, session, loading, signInWithOtp, signUpWithEmail, signInWithPassword, signOut, supabaseHUB }}>
       {children}
     </AuthContext.Provider>
   )
