@@ -34,8 +34,8 @@ Deno.serve(async (req) => {
     const hubUser = await hubRes.json() // { id, email } -> id = owner_id to filter by
 
     // 4. READ SPOKE SECRETS: Set via `supabase secrets set`, NOT in frontend .env
-    const SPOKE_URL = Deno.env.get('CLOUDBAUD_SPOKE_URL')
-    const SPOKE_SERVICE_ROLE = Deno.env.get('CLOUDBAUD_SPOKE_SERVICE_ROLE')
+    const SPOKE_URL = Deno.env.get('CLOUDBAUD_SUPABASE_SPOKE_URL') || Deno.env.get('CLOUDBAUD_SPOKE_URL')
+    const SPOKE_SERVICE_ROLE = Deno.env.get('CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY') || Deno.env.get('CLOUDBAUD_SPOKE_SERVICE_ROLE')
     if (!SPOKE_URL || !SPOKE_SERVICE_ROLE) throw new Error(`Missing secrets: URL=${!!SPOKE_URL} SERVICE_ROLE=${!!SPOKE_SERVICE_ROLE}`)
 
     // 5. CONNECT TO SPOKE: service_role bypasses RLS, so we enforce security manually

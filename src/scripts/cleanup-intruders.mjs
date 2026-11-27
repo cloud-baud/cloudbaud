@@ -8,12 +8,14 @@ const __dirname = path.dirname(__filename)
 
 dotenv.config({ path: path.join(__dirname, '../../.env') })
 
-const url = process.env.SUPABASE_URL 
+const url = process.env.VITE_CLOUDBAUD_SUPABASE_HUB_URL
+  || process.env.SUPABASE_URL 
   || process.env.VITE_SUPABASE_URL 
   || process.env.VITE_SUPABASE_HUB_URL
   || process.env.vitesupabasehuburl
 
-const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY 
+const serviceKey = process.env.CLOUDBAUD_SUPABASE_HUB_SECRET_KEY
+  || process.env.SUPABASE_SERVICE_ROLE_KEY 
   || process.env.VITE_SUPABASE_HUB_SECRET_KEY
   || process.env.vitesupabasehubsecretkey
 

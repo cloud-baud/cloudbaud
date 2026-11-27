@@ -9,8 +9,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/shared/ui/dialog';
 import { supabase } from '@/shared/lib/supabase.js'; // SINGLETON - do NOT createClient here
 
-const HUB_PUBLISHABLE_KEY = import.meta.env.VITE_SUPABASE_HUB_PUBLISHABLE_KEY || '';
-const HUB_URL = import.meta.env.VITE_SUPABASE_HUB_URL || 'https://mvyavzjzdinelcufpzek.supabase.co';
+const HUB_PUBLISHABLE_KEY = import.meta.env.VITE_CLOUDBAUD_SUPABASE_HUB_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_HUB_PUBLISHABLE_KEY || '';
+const HUB_URL = import.meta.env.VITE_CLOUDBAUD_SUPABASE_HUB_URL || import.meta.env.VITE_SUPABASE_HUB_URL || 'https://mvyavzjzdinelcufpzek.supabase.co';
 const EDGE_URL = `${HUB_URL}/functions/v1/spoke-data`;
 
 async function callSpoke(action, payload = {}) {
