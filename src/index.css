@@ -1,4 +1,6 @@
 @import "tailwindcss";
+/* Shared UI comes ONLY from Synolic.Core (policy factory.components_from_synolic_only) */
+@source "../../Synolic.Core/lib/10-clients/web-app/src/components/blueprints";
 
 body::before {
     content: "";

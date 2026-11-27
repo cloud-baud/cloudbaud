@@ -35,7 +35,11 @@ export default function CollabHeader({ onCreateWorkspace }) {
   const isLight = resolvedTheme === 'light';
 
   const handleLogout = async () => {
-    try { await signOut?.(); } catch {}
+    try {
+      await signOut?.();
+    } catch (err) {
+      console.error('Logout error:', err);
+    }
     navigate('/login');
   };
 

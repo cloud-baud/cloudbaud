@@ -9,7 +9,7 @@ import {
     ExternalLink, CheckCircle2, AlertCircle, ShieldCheck,
     Globe, Car, Home, Sliders, RotateCcw, Link2, MessageSquare, Table, Sparkles
 } from 'lucide-react';
-import { Ribbon, RibbonButton, RibbonSeparator, RibbonGroup } from 'synolic.core';
+import { Ribbon } from 'synolic.core/blueprints';
 import TaxAssumptionsModal from './TaxAssumptionsModal';
 import {
     DEFAULT_TAX_ASSUMPTIONS,
@@ -198,9 +198,16 @@ export default function TaxRibbon({
         </button>
     );
 
-    return (
-        <div className="w-full bg-[#0d1424] text-white border-b border-white/15 select-none shrink-0 shadow-md">
-            {/* Modal */}
+    const RIBBON_TABS = [
+        { id: 'file', label: 'File' },
+        { id: 'home', label: 'Home / Worksheet' },
+        { id: 'assumptions', label: '⚙️ Assumptions & FX' },
+        { id: 'docs', label: 'Checklist (65 Docs)' },
+        { id: 'form1040', label: 'Form 1040 Return' },
+        { id: 'view', label: 'View & Panes' },
+    ];
+
+    const assumptionsModal = (
             <TaxAssumptionsModal
                 isOpen={isAssumptionsModalOpen}
                 onClose={() => setIsAssumptionsModalOpen(false)}
@@ -210,47 +217,11 @@ export default function TaxRibbon({
                     setActiveYearAssumptions(getAssumptionsForYear(activeYear, updated));
                 }}
             />
+    );
 
-            {/* Top Bar: Office-style Tabs + Sheet Switcher + Global Year Switcher */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between px-2 sm:px-3 pt-1.5 border-b border-white/10 bg-[#090d18] text-xs gap-1.5">
-                {/* Ribbon Tabs */}
-                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar whitespace-nowrap">
-                    <button
-                        onClick={() => setActiveRibbonTab('file')}
-                        className={`px-3 py-1 sm:px-3.5 sm:py-1.5 font-bold rounded-t flex items-center gap-1.5 transition text-xs shrink-0 ${
-                            activeRibbonTab === 'file'
-                                ? 'bg-emerald-700 text-white border-t-2 border-emerald-300 shadow-sm'
-                                : 'bg-emerald-800/80 hover:bg-emerald-700 text-white/90'
-                        }`}
-                        title="File Menu (Save, Upload, Export, Print)"
-                    >
-                        <FileSpreadsheet className="size-3.5" />
-                        <span>File</span>
-                    </button>
-
-                    {[
-                        { id: 'home', label: 'Home / Worksheet' },
-                        { id: 'assumptions', label: '⚙️ Assumptions & FX' },
-                        { id: 'docs', label: 'Checklist (65 Docs)' },
-                        { id: 'form1040', label: 'Form 1040 Return' },
-                        { id: 'view', label: 'View & Panes' },
-                    ].map(tab => (
-                        <button
-                            key={tab.id}
-                            onClick={() => setActiveRibbonTab(tab.id)}
-                            className={`px-2.5 sm:px-3.5 py-1 sm:py-1.5 rounded-t transition text-xs font-semibold shrink-0 ${
-                                activeRibbonTab === tab.id
-                                    ? 'bg-[#141e33] text-white border-t-2 border-blue-400 font-bold shadow-sm'
-                                    : 'text-slate-300 hover:text-white hover:bg-white/10'
-                            }`}
-                        >
-                            {tab.label}
-                        </button>
-                    ))}
-                </div>
-
-                {/* Right Side: Worksheet View Mode Selector + Assumptions Pill + Year Selector */}
-                <div className="flex items-center gap-1.5 sm:gap-2 pb-1 overflow-x-auto no-scrollbar justify-between sm:justify-end shrink-0">
+    // Right side of the tab strip: Worksheet View Mode Selector + Assumptions Pill + Year Selector
+    const rightAction = (
+        <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar justify-end shrink-0">
                     {/* Integrated Sheet Mode Switcher */}
                     <div className="flex items-center gap-0.5 bg-[#060a14] p-0.5 rounded-lg border border-white/15 text-xs shrink-0">
                         <button
@@ -326,11 +297,12 @@ export default function TaxRibbon({
                             ))}
                         </select>
                     </div>
-                </div>
-            </div>
+        </div>
+    );
 
-            {/* Lower Ribbon Content Bar */}
-            <div className="px-2 sm:px-3 py-1.5 bg-[#121b2d] flex items-center justify-start sm:justify-between gap-2 sm:gap-4 overflow-x-auto no-scrollbar min-h-[44px] whitespace-nowrap">
+    // Command bar content for the active tab (rendered by the Synolic Ribbon)
+    const tabBody = (
+        <>
                 {/* ── FILE TAB ── */}
                 {activeRibbonTab === 'file' && (
                     <div className="flex items-center gap-3">
@@ -698,7 +670,19 @@ export default function TaxRibbon({
                         </button>
                     </div>
                 )}
-            </div>
-        </div>
+        </>
+    );
+
+    return (
+        <>
+            {assumptionsModal}
+            <Ribbon
+                storageKey="cloudbaud-tax-ribbon"
+                activeTabId={activeRibbonTab}
+                onTabChange={setActiveRibbonTab}
+                rightAction={rightAction}
+                tabs={RIBBON_TABS.map((tab) => ({ ...tab, content: tabBody }))}
+            />
+        </>
     );
 }

@@ -36,6 +36,7 @@ import {
   Send
 } from 'lucide-react';
 import { updateTaxCell } from '../api/taxService';
+import { DataGrid } from 'synolic.core/blueprints';
 import SpreadsheetPreview from './SpreadsheetPreview';
 import { SUMMARY_TAB_NAMED_ROWS, SUMMARY_TAB_NAMED_RANGES, GOOGLE_SHEET_YEAR_COLUMNS, getNamedCell, CONNECTED_TAX_NODES, findConnectedNode } from '../data/taxNamedRanges';
 import { EXTRACTED_SHEET_THREADS } from '../data/extractedTaxSheetComments';
@@ -659,55 +660,39 @@ export default function ExcelWorksheetGrid({
         </div>
       ) : (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          {/* ── EXCEL FORMULA BAR (fx) ── */}
+          {/* ── EXCEL GRID: Synolic DataGrid (policy blueprint.data_grid, factory.components_from_synolic_only) ── */}
           {(() => {
+            const activeNode = CONNECTED_TAX_NODES[activeConnectedNode];
+            const hoveredNode = CONNECTED_TAX_NODES[hoveredConnectedNode];
+            const findNode = (acc) => Object.values(CONNECTED_TAX_NODES).find(n => n.accountName === acc.name);
+            const isNodeCellFor = (node, acc, colYear) =>
+              node && node.accountName === acc.name &&
+              (Number(colYear) === Number(year) || (Number(colYear) === 2022 && (node.id === 'w2_income' || node.id === 'w2_tax_withheld')));
             const selectedNamedRow = SUMMARY_TAB_NAMED_RANGES.find(r => r.accountName === (selectedCell?.rowName || selectedCell?.rowId));
             const activeNamedCell = selectedNamedRow ? getNamedCell(selectedNamedRow.prefix, selectedCell?.colKey || year) : null;
-            const activeNode = CONNECTED_TAX_NODES[activeConnectedNode];
 
-            return (
-              <div className="bg-[#0b101c] border-b border-white/10 px-3 py-1.5 flex items-center gap-2 shrink-0 flex-wrap">
-                {/* Name / Cell Coordinate & Named Range Box */}
-                <div 
-                  className="bg-slate-900 border border-white/15 rounded px-2 py-1 text-center font-mono font-bold text-emerald-400 text-xs shadow-inner flex items-center gap-1.5 shrink-0" 
-                  title={activeNamedCell ? `Named Cell in Google Sheets: [${activeNamedCell}]` : 'Cell Address'}
-                >
-                  <span>{selectedCell?.address || 'A1'}</span>
-                  {activeNamedCell && (
-                    <span className="text-[10px] text-blue-300 font-mono font-semibold bg-blue-500/10 px-1 rounded border border-blue-500/20">
-                      {activeNamedCell}
-                    </span>
-                  )}
-                </div>
-
-                {/* 3-Panel Connected Indicator in Formula Bar */}
+            const formulaExtras = (
+              <>
+                {activeNamedCell && (
+                  <span
+                    className="text-[10px] text-blue-300 font-mono font-semibold bg-blue-500/10 px-1.5 py-0.5 rounded border border-blue-500/20 shrink-0"
+                    title={`Named Cell in Google Sheets: [${activeNamedCell}]`}
+                  >
+                    {activeNamedCell}
+                  </span>
+                )}
                 {activeNode && (
                   <div className="flex items-center gap-1.5 bg-cyan-950/90 border border-cyan-400/60 rounded px-2 py-0.5 text-[10px] text-cyan-200 font-mono shadow-sm shrink-0">
                     <Link2 className="size-3 text-cyan-300 animate-pulse" />
                     <span>Connected: [{activeNode.yearCoords[selectedCell?.colKey || year] || activeNode.cellCoord2022}] ↔ Checklist {activeNode.checklistNum} ↔ 1040 {activeNode.form1040LineLabel}</span>
                   </div>
                 )}
-
-                <div className="text-white/40 font-mono font-bold italic select-none text-xs">
-                  fx
-                </div>
-
-                {/* Formula Input */}
-                <input
-                  type="text"
-                  value={formulaValue}
-                  onChange={handleFormulaBarChange}
-                  placeholder="Enter formula or value (e.g. 69549.66 or =SUM(B2:B5))..."
-                  className="flex-1 bg-slate-900/90 border border-white/15 rounded px-2.5 py-1 text-xs text-white font-mono placeholder:text-white/25 focus:outline-none focus:ring-1 focus:ring-blue-500 min-w-[160px]"
-                />
-
-                {/* Cell Status Selector */}
-                {selectedCell && (
+                {selectedCell?.rowName && (
                   <div className="flex items-center gap-1 shrink-0 bg-slate-900 border border-white/10 rounded px-1.5 py-0.5">
                     <span className="text-[10px] text-white/40 font-medium">Status:</span>
                     <select
-                      value={cellStatuses[`${selectedCell.rowName || selectedCell.rowId}_${selectedCell.colKey}`] || 'wip'}
-                      onChange={(e) => updateCellStatus(selectedCell.rowName || selectedCell.rowId, selectedCell.colKey, e.target.value)}
+                      value={cellStatuses[`${selectedCell.rowName}_${selectedCell.colKey}`] || 'wip'}
+                      onChange={(e) => updateCellStatus(selectedCell.rowName, selectedCell.colKey, e.target.value)}
                       className="bg-transparent text-[10px] font-semibold text-blue-300 outline-none cursor-pointer"
                     >
                       <option value="wip" className="bg-slate-900 text-amber-300">Work in Progress</option>
@@ -718,264 +703,164 @@ export default function ExcelWorksheetGrid({
                     </select>
                   </div>
                 )}
-
-                {selectedCell?.rowName && (
-                  <span className="text-[10px] text-white/40 truncate max-w-[140px]">
-                    {selectedCell.rowName}
-                  </span>
-                )}
-              </div>
+              </>
             );
-          })()}
 
-          {/* ── EXCEL SPREADSHEET TABLE GRID ── */}
-          <div className="flex-1 overflow-auto bg-[#070b14]">
-            <table className="w-full border-collapse text-left border border-white/10">
-              {/* Column Headers (A, B, C, D...) */}
-              <thead>
-                <tr className="bg-[#0b101c] text-white/60 text-[11px] font-mono border-b border-white/10 select-none sticky top-0 z-10">
-                  <th className="w-10 p-1.5 text-center border-r border-white/10 bg-[#070c17]">#</th>
-                  <th className="p-1.5 px-3 border-r border-white/10 min-w-[200px] font-semibold text-white">
-                    A • Account / Category
-                  </th>
-                  {columns.map((colYear) => {
-                    const colLetter = GOOGLE_SHEET_YEAR_COLUMNS[Number(colYear)] || 'G';
-                    return (
-                      <th
-                        key={colYear}
-                        className={`p-1.5 px-3 border-r border-white/10 text-right min-w-[130px] transition ${
-                          colYear === year ? 'bg-blue-950/40 text-blue-300 font-bold border-b-2 border-b-blue-500' : ''
-                        }`}
-                      >
-                        {colLetter} • {colYear}
-                      </th>
-                    );
-                  })}
-                  <th className="w-24 p-1.5 text-center border-r border-white/10 text-[10px] font-sans">
-                    CPA Thread
-                  </th>
-                </tr>
-              </thead>
+            const gridColumns = [
+              {
+                key: 'name',
+                header: 'Account / Category',
+                letter: 'A',
+                width: 220,
+                pinned: true,
+                sortable: false,
+                render: (acc) => {
+                  const isRowConnected = (activeNode && activeNode.accountName === acc.name) || (hoveredNode && hoveredNode.accountName === acc.name);
+                  return (
+                    <div
+                      className="flex items-center justify-between gap-1 cursor-pointer font-sans"
+                      onClick={() => {
+                        const matched = findNode(acc);
+                        if (matched && setActiveConnectedNode) setActiveConnectedNode(activeConnectedNode === matched.id ? null : matched.id);
+                      }}
+                    >
+                      <span className={isRowConnected ? 'text-cyan-200 font-bold' : 'font-medium'}>{acc.name}</span>
+                      {isRowConnected && activeNode && (
+                        <span className="text-[9px] text-cyan-300 font-mono bg-cyan-500/15 border border-cyan-400/30 px-1 rounded flex items-center gap-1 shrink-0">
+                          <Link2 className="size-2 text-cyan-400" />
+                          <span>{activeNode.form1040LineLabel}</span>
+                        </span>
+                      )}
+                    </div>
+                  );
+                },
+              },
+              ...columns.map((colYear) => ({
+                key: `y_${colYear}`,
+                header: String(colYear),
+                letter: GOOGLE_SHEET_YEAR_COLUMNS[Number(colYear)] || 'G',
+                type: 'currency',
+                width: 140,
+                editable: true,
+                sortable: false,
+                headerClassName: colYear === year ? '!text-blue-300 !bg-blue-950/40' : '',
+                accessor: (acc) => gridData[acc.name]?.[colYear] ?? '',
+              })),
+            ];
 
-              {/* Data Rows */}
-              <tbody className="divide-y divide-white/5 font-mono text-xs">
-                {accounts.map((acc, rowIdx) => {
-                  const threadId = `th_category_${acc.id}_${year}`;
-                  const thread = threads[threadId];
+            return (
+              <DataGrid
+                className="flex-1 rounded-none border-0"
+                rows={accounts}
+                getRowId={(acc) => acc.id}
+                columns={gridColumns}
+                storageKey="cloudbaud-tax-worksheet"
+                maxHeight="100%"
+                showToolbar={false}
+                totalsLabel="Net Annual Calculated Balance"
+                policy={{
+                  inlineEdit: !isLocked,
+                  rowSelection: false,
+                  rowDragReorder: false,
+                  columnFilters: false,
+                  groupBy: false,
+                  globalSearch: false,
+                  pageSizes: [0],
+                  densityOptions: ['compact'],
+                  persistView: 'none',
+                }}
+                onCellEdit={(acc, key, value) => handleSaveEdit(acc.name, Number(String(key).slice(2)), value ?? '')}
+                onActiveCellChange={(acc, col, address) => {
+                  if (!acc || !col || !String(col.key).startsWith('y_')) return;
+                  const colYear = Number(String(col.key).slice(2));
+                  setSelectedCell({ rowId: acc.id, rowName: acc.name, colKey: colYear, address });
+                  setSelectedCat?.(acc);
+                  onSelectAndSwitch?.('worksheet', { categoryId: acc.id, categoryName: acc.name, year: colYear });
+                  const matched = findNode(acc);
+                  if (matched && setActiveConnectedNode) setActiveConnectedNode(matched.id);
+                }}
+                onCellHover={(acc) => {
+                  const matched = acc ? findNode(acc) : null;
+                  setHoveredConnectedNode?.(matched ? matched.id : null);
+                }}
+                getRowProps={(acc) => {
+                  const isRowConnected = (activeNode && activeNode.accountName === acc.name) || (hoveredNode && hoveredNode.accountName === acc.name);
+                  return { className: isRowConnected ? 'bg-cyan-950/25' : selectedCat?.id === acc.id ? 'bg-blue-950/20' : '' };
+                }}
+                getCellProps={(acc, col) => {
+                  if (!String(col.key).startsWith('y_')) return undefined;
+                  const colYear = Number(String(col.key).slice(2));
+                  const cellKey = `${acc.name}_${colYear}`;
+                  const cellStatus = cellStatuses[cellKey] || cellStatuses[`${acc.id}_${colYear}`];
+                  const isFlashing = flashingCells[cellKey] || flashingCells[`${acc.id}_${colYear}`];
+                  const rowIdx = accounts.findIndex(a => a.id === acc.id);
+                  const cellCoord = getCellAddress(rowIdx, colYear);
+                  const namedRow = SUMMARY_TAB_NAMED_RANGES.find(r => r.accountName === acc.name);
+                  const namedCell = namedRow ? getNamedCell(namedRow.prefix, colYear) : null;
+                  const connected = isNodeCellFor(activeNode, acc, colYear) || isNodeCellFor(hoveredNode, acc, colYear);
+                  const node = activeNode || hoveredNode;
+                  if (connected) {
+                    return {
+                      className: 'text-cyan-100',
+                      style: { background: 'rgba(6,182,212,0.25)', boxShadow: 'inset 0 0 0 2px #22d3ee, 0 0 20px rgba(6,182,212,0.6)' },
+                      title: `[${cellCoord}] Connected across 3 Panels: Worksheet ${cellCoord} ↔ Checklist ${node?.checklistNum || '2.1'} W-2 ↔ Form 1040 ${node?.form1040LineLabel || 'Line 1a'}`,
+                      badge: (
+                        <span className="flex items-center gap-1 bg-cyan-950 border border-cyan-400 text-cyan-200 px-1 rounded text-[9px] font-mono">
+                          <Link2 className="size-2 text-cyan-300 animate-pulse" />
+                          <span className="font-bold">{node?.yearCoords?.[colYear] || node?.cellCoord2022 || cellCoord}</span>
+                        </span>
+                      ),
+                    };
+                  }
+                  if (isFlashing) {
+                    return { className: 'animate-pulse', style: { background: 'rgba(251,191,36,0.4)', boxShadow: 'inset 0 0 0 2px #fcd34d' } };
+                  }
+                  if (cellStatus === 'ready_cpa') {
+                    return {
+                      style: { background: 'rgba(245,158,11,0.25)', boxShadow: 'inset 0 0 0 2px #fbbf24' },
+                      title: `${acc.name} (${colYear}) [Summary!${cellCoord}] [${namedCell}] • Ready for CPA Review`,
+                      badge: (
+                        <span className="flex items-center gap-0.5">
+                          <span className="text-[8px] font-mono font-bold text-amber-200 bg-amber-950/90 border border-amber-400/70 px-1 rounded-sm">{cellCoord}</span>
+                          <span className="size-1.5 rounded-full bg-amber-400 animate-pulse" title="Transferred • Ready for CPA Review" />
+                        </span>
+                      ),
+                    };
+                  }
+                  return undefined;
+                }}
+                formulaBarExtra={formulaExtras}
+                statusBarExtra={
+                  <span>
+                    Accounts: <b className="text-white">{accounts.length}</b>
+                  </span>
+                }
+                rowActionsHeader="CPA Thread"
+                rowActions={(acc) => {
+                  const thread = threads[`th_category_${acc.id}_${year}`];
                   const commentCount = thread?.comments?.length || 0;
                   const status = thread?.status || 'pending';
-                  const activeNode = CONNECTED_TAX_NODES[activeConnectedNode];
-                  const hoveredNode = CONNECTED_TAX_NODES[hoveredConnectedNode];
-                  const isRowConnected = (activeNode && activeNode.accountName === acc.name) || (hoveredNode && hoveredNode.accountName === acc.name);
-
                   return (
-                    <tr
-                      key={acc.id}
-                      className={`hover:bg-blue-600/10 transition-colors group ${
-                        isRowConnected ? 'bg-cyan-950/25' : selectedCat?.id === acc.id ? 'bg-blue-950/20' : ''
+                    <button
+                      onClick={() => openReviewPanel?.('worksheet_row', acc.name, `${acc.name} Excel Row`)}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border transition ${
+                        status === 'accepted' ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400' :
+                        status === 'rejected' ? 'bg-red-500/15 border-red-500/30 text-red-400' :
+                        commentCount > 0 ? 'bg-amber-500/15 border-amber-500/30 text-amber-300' :
+                        'bg-white/5 border-white/10 text-white/40 hover:text-white hover:bg-white/10'
                       }`}
+                      title="Open CPA Review & Annotation Thread"
                     >
-                      {/* Row Index Number */}
-                      <td className={`p-1 text-center text-[10px] select-none border-r border-white/10 ${
-                        isRowConnected ? 'bg-cyan-950/50 text-cyan-300 font-bold' : 'bg-[#070c17] text-white/30'
-                      }`}>
-                        {rowIdx + 2}
-                      </td>
-
-                      {/* Account Label (Column A) */}
-                      <td 
-                        onClick={() => {
-                          const matched = Object.values(CONNECTED_TAX_NODES).find(n => n.accountName === acc.name);
-                          if (matched && setActiveConnectedNode) {
-                            setActiveConnectedNode(activeConnectedNode === matched.id ? null : matched.id);
-                          }
-                        }}
-                        className={`p-1 px-3 border-r border-white/10 font-medium truncate font-sans text-xs cursor-pointer transition ${
-                          isRowConnected ? 'text-cyan-200 font-bold bg-cyan-950/30' : ''
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <span>{acc.name}</span>
-                          {isRowConnected && activeNode && (
-                            <span className="text-[9px] text-cyan-300 font-mono bg-cyan-500/15 border border-cyan-400/30 px-1 rounded flex items-center gap-1 shrink-0">
-                              <Link2 className="size-2 text-cyan-400" />
-                              <span>{activeNode.form1040LineLabel}</span>
-                            </span>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* Values (Column B, C, D...) */}
-                      {columns.map((colYear, colIdx) => {
-                        const val = getCellValue(acc.name, colYear);
-                        const isEditing = editingCell?.rowName === acc.name && editingCell?.colYear === colYear;
-                        const isCellSelected = selectedCell?.rowName === acc.name && selectedCell?.colKey === colYear;
-                        const numVal = typeof val === 'number' ? val : parseFloat(val);
-                        const isNegative = !isNaN(numVal) && numVal < 0;
-                        const cellKey = `${acc.name}_${colYear}`;
-                        const cellStatus = cellStatuses[cellKey] || cellStatuses[`${acc.id}_${colYear}`];
-                        const isReadyForCpa = cellStatus === 'ready_cpa';
-                        const isFlashing = flashingCells[cellKey] || flashingCells[`${acc.id}_${colYear}`];
-                        const namedRow = SUMMARY_TAB_NAMED_RANGES.find(r => r.accountName === acc.name);
-                        const namedCell = namedRow ? getNamedCell(namedRow.prefix, colYear) : null;
-                        const cellCoord = getCellAddress(rowIdx, colYear);
-
-                        // 3-Panel Cross-Connected Cell Highlighting
-                        const isNodeCell = activeNode && (activeNode.accountName === acc.name) && (Number(colYear) === Number(year) || (Number(colYear) === 2022 && (activeNode.id === 'w2_income' || activeNode.id === 'w2_tax_withheld')));
-                        const isHoverNodeCell = hoveredNode && (hoveredNode.accountName === acc.name) && (Number(colYear) === Number(year) || (Number(colYear) === 2022 && (hoveredNode.id === 'w2_income' || hoveredNode.id === 'w2_tax_withheld')));
-                        const isConnectedHighlighted = isNodeCell || isHoverNodeCell;
-                        const activeOrHoverNode = activeNode || hoveredNode;
-
-                        return (
-                          <td
-                            key={colYear}
-                            onDoubleClick={() => handleCellDoubleClick(acc, colYear)}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleCellClick(acc, colYear, colIdx, rowIdx);
-                              const matched = Object.values(CONNECTED_TAX_NODES).find(n => n.accountName === acc.name);
-                              if (matched && setActiveConnectedNode) {
-                                setActiveConnectedNode(matched.id);
-                              }
-                            }}
-                            onMouseEnter={() => {
-                              const matched = Object.values(CONNECTED_TAX_NODES).find(n => n.accountName === acc.name);
-                              if (matched && setHoveredConnectedNode) {
-                                setHoveredConnectedNode(matched.id);
-                              }
-                            }}
-                            onMouseLeave={() => {
-                              setHoveredConnectedNode?.(null);
-                            }}
-                            className={`p-1.5 px-2.5 border-r border-white/10 text-right font-mono text-xs select-none transition-all relative ${
-                              isConnectedHighlighted
-                                ? 'bg-cyan-500/25 ring-2 ring-cyan-400 border-2 border-cyan-400 text-cyan-100 font-bold shadow-[0_0_20px_rgba(6,182,212,0.6)] z-20'
-                                : isCellSelected
-                                ? 'bg-blue-600/40 ring-2 ring-blue-400 ring-inset font-bold text-white z-20'
-                                : isFlashing
-                                ? 'bg-amber-400/40 ring-2 ring-amber-300 ring-inset animate-pulse font-bold text-white z-20'
-                                : isReadyForCpa
-                                ? 'bg-amber-500/25 ring-2 ring-amber-400 border-2 border-amber-400 text-amber-100 font-bold shadow-[0_0_12px_rgba(251,191,36,0.4)] z-10'
-                                : ''
-                            }`}
-                            title={
-                              isConnectedHighlighted 
-                                ? `[${cellCoord}] Connected across 3 Panels: Worksheet ${cellCoord} ↔ Checklist ${activeOrHoverNode?.checklistNum || '2.1'} W-2 ↔ Form 1040 ${activeOrHoverNode?.form1040LineLabel || 'Line 1a'}`
-                                : isReadyForCpa 
-                                ? `${acc.name} (${colYear}) [Summary!${cellCoord}] [${namedCell}] • Ready for CPA Review` 
-                                : undefined
-                            }
-                          >
-                            {/* 3-Panel Connected Floating Badge on Cell */}
-                            {isConnectedHighlighted && (
-                              <div className="absolute -top-3 right-1 z-30 flex items-center gap-1 bg-cyan-950 border border-cyan-400 text-cyan-200 px-1.5 py-0.5 rounded shadow-2xl text-[9px] font-mono animate-in fade-in zoom-in-95 pointer-events-none">
-                                <Link2 className="size-2 text-cyan-300 animate-pulse" />
-                                <span className="font-bold">{activeOrHoverNode?.yearCoords?.[colYear] || activeOrHoverNode?.cellCoord2022 || cellCoord} ↔ 1040 {activeOrHoverNode?.form1040LineLabel || 'Line 1a'}</span>
-                              </div>
-                            )}
-
-                            {/* CPA Review Indicator Badge & Coordinate */}
-                            {isReadyForCpa && !isConnectedHighlighted && (
-                              <div className="absolute top-0.5 right-0.5 flex items-center gap-0.5">
-                                <span className="text-[8px] font-mono font-bold text-amber-200 bg-amber-950/90 border border-amber-400/70 px-1 rounded-sm shadow-sm">
-                                   {cellCoord}
-                                </span>
-                                <span
-                                  className="size-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,1)] animate-pulse"
-                                  title="Transferred • Ready for CPA Review"
-                                />
-                              </div>
-                            )}
-
-                            {isEditing ? (
-                              <input
-                                autoFocus
-                                type="text"
-                                value={editInputValue}
-                                onChange={(e) => setEditInputValue(e.target.value)}
-                                onBlur={() => handleSaveEdit(acc.name, colYear, editInputValue)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') handleSaveEdit(acc.name, colYear, editInputValue);
-                                  if (e.key === 'Escape') setEditingCell(null);
-                                }}
-                                className="w-full bg-slate-900 text-right outline-none p-1 border border-blue-400 rounded text-white font-mono text-xs"
-                                onClick={(e) => e.stopPropagation()}
-                              />
-                            ) : (
-                              <span className={`${isBold ? 'font-bold' : ''} ${isItalic ? 'italic' : ''} ${isNegative ? 'text-red-400' : isConnectedHighlighted ? 'text-cyan-100 font-bold' : isReadyForCpa ? 'text-amber-100 font-bold' : 'text-emerald-300'}`}>
-                                {val !== '' && !isNaN(numVal)
-                                  ? `$${numVal.toLocaleString(undefined, { minimumFractionDigits: 2 })}`
-                                  : val || <span className="text-white/20 italic">-</span>}
-                              </span>
-                            )}
-                          </td>
-                        );
-                      })}
-
-                      {/* CPA Review Trigger */}
-                      <td className="p-1 px-2 text-center" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          onClick={() => openReviewPanel?.('worksheet_row', acc.name, `${acc.name} Excel Row`)}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-semibold border transition ${
-                            status === 'accepted' ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400' :
-                            status === 'rejected' ? 'bg-red-500/15 border-red-500/30 text-red-400' :
-                            commentCount > 0 ? 'bg-amber-500/15 border-amber-500/30 text-amber-300' :
-                            'bg-white/5 border-white/10 text-white/40 hover:text-white hover:bg-white/10'
-                          }`}
-                          title="Open CPA Review & Annotation Thread"
-                        >
-                          {status === 'accepted' ? <CheckCircle2 className="size-2.5 text-emerald-400" /> :
-                           status === 'rejected' ? <XCircle className="size-2.5 text-red-400" /> :
-                           <MessageSquare className="size-2.5 text-blue-400" />}
-                          <span>{commentCount > 0 ? `${commentCount} notes` : 'Review'}</span>
-                        </button>
-                      </td>
-                    </tr>
+                      {status === 'accepted' ? <CheckCircle2 className="size-2.5 text-emerald-400" /> :
+                       status === 'rejected' ? <XCircle className="size-2.5 text-red-400" /> :
+                       <MessageSquare className="size-2.5 text-blue-400" />}
+                      <span>{commentCount > 0 ? `${commentCount} notes` : 'Review'}</span>
+                    </button>
                   );
-                })}
-
-                {/* Total Auto-Sum Row */}
-                <tr className="bg-[#0b1222] font-bold border-t-2 border-white/20 select-none">
-                  <td className="p-2 text-center text-white/40 text-[10px] bg-[#070c17]">Σ</td>
-                  <td className="p-2 border-r border-white/10 text-white text-xs font-sans">
-                    Net Annual Calculated Balance
-                  </td>
-                  {columns.map(colYear => {
-                    const total = calculateColumnTotal(colYear);
-                    return (
-                      <td
-                        key={colYear}
-                        className={`p-2 border-r border-white/10 text-right font-mono text-xs ${
-                          total < 0 ? 'text-rose-400' : 'text-emerald-400'
-                        }`}
-                      >
-                        ${total.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                      </td>
-                    );
-                  })}
-                  <td className="p-2 text-center text-[10px] text-white/40">
-                    Calculated
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          {/* Excel Status Bar */}
-          <div className="bg-[#0e1422] border-t border-white/10 px-3 py-1 flex items-center justify-between text-[11px] text-white/50 shrink-0">
-            <div className="flex items-center gap-3">
-              <span className="flex items-center gap-1 font-semibold text-emerald-400">
-                <span className="size-2 rounded-full bg-emerald-400 inline-block"></span>
-                Ready
-              </span>
-              <span>Cell: <b>{selectedCell?.address || 'B2'}</b></span>
-              <span>Selected: <b>{selectedCell?.rowName || 'W2 Wages'}</b></span>
-            </div>
-            <div className="flex items-center gap-3">
-              <span>Sum: <b className="text-white">${calculateColumnTotal(year).toLocaleString(undefined, { minimumFractionDigits: 2 })}</b></span>
-              <span>Accounts: <b className="text-white">{accounts.length}</b></span>
-            </div>
-          </div>
+                }}
+              />
+            );
+          })()}
         </div>
       )}
     </div>

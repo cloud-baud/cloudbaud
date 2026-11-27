@@ -8,7 +8,7 @@ import {
     ZoomIn, ZoomOut, Sparkles, MessageSquare, Bot, Activity, RefreshCw
 } from 'lucide-react';
 import { Button } from '@/shared/ui/button';
-import { Ribbon, RibbonButton, RibbonSeparator, RibbonGroup, RibbonFontSizeSelector, RibbonColorPicker } from 'synolic.core';
+import { Ribbon, RibbonButton, RibbonSeparator, RibbonGroup, RibbonFontSizeSelector, RibbonColorPicker } from 'synolic.core/blueprints';
 import DocumentPreviewPanel from '../components/DocumentPreviewPanel';
 import HighlightablePdfViewer from '../components/HighlightablePdfViewer';
 import SpreadsheetPreview from '../components/SpreadsheetPreview';

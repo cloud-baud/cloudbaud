@@ -1,330 +1,189 @@
-import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect } from 'react';
+import { supabase } from '@/shared/lib/supabase';
+import { Plus, Search, Pencil, Mail, Eye, Phone, Shield, Check, X, Star } from 'lucide-react';
 
-export interface FolderDef { 
-  id: string; 
-  label: string; 
-  icon?: string; 
-  count?: number; 
-  color?: string; 
-  stage?: string; 
-  parentId?: string;  // set at runtime by consuming app - NOT in core
-  isGroup?: boolean;
-}
+// Category color map — works in both light and dark
+const CATEGORY_STYLES = {
+  Personal: { light: 'bg-emerald-50 text-emerald-700 border-emerald-200', dark: 'dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800', dot: 'bg-emerald-500' },
+  CPA: { light: 'bg-blue-50 text-blue-700 border-blue-200', dark: 'dark:bg-blue-950/30 dark:text-blue-300 dark:border-blue-800', dot: 'bg-blue-500' },
+  Recruiter: { light: 'bg-orange-50 text-orange-700 border-orange-200', dark: 'dark:bg-orange-950/30 dark:text-orange-300 dark:border-orange-800', dot: 'bg-orange-500' },
+  Prospect: { light: 'bg-violet-50 text-violet-700 border-violet-200', dark: 'dark:bg-violet-950/30 dark:text-violet-300 dark:border-violet-800', dot: 'bg-violet-500' },
+  Team: { light: 'bg-cyan-50 text-cyan-700 border-cyan-200', dark: 'dark:bg-cyan-950/30 dark:text-cyan-300 dark:border-cyan-800', dot: 'bg-cyan-500' },
+  Vendor: { light: 'bg-yellow-50 text-yellow-700 border-yellow-200', dark: 'dark:bg-yellow-950/30 dark:text-yellow-300 dark:border-yellow-800', dot: 'bg-yellow-500' },
+  Client: { light: 'bg-rose-50 text-rose-700 border-rose-200', dark: 'dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-800', dot: 'bg-rose-500' },
+  Other: { light: 'bg-stone-50 text-stone-600 border-stone-200', dark: 'dark:bg-stone-800/50 dark:text-stone-400 dark:border-stone-700', dot: 'bg-stone-400' },
+};
 
-export interface InboxMessage {
-  id: string; from: string; to: string | string[]; subject: string; preview?: string;
-  body?: string; bodyHtml?: string; text?: string; createdAt?: string; folderId?: string;
-  html?: string; direction?: string;
-  pipeline_stage?: string; status?: string; reference_id?: string; fit_score?: number;
-  company?: string; role?: string; contract_type?: string; rate?: string;
-}
+export default function Directory() {
+  const [rows, setRows] = useState([]);
+  const [workspaces, setWorkspaces] = useState([]);
+  const [q, setQ] = useState('');
+  const [showAdd, setShowAdd] = useState(false);
+  const [form, setForm] = useState({ email_pattern: '', full_name: '', description: '', category: 'Personal' });
+  const [editing, setEditing] = useState(null);
+  const [entitlementModal, setEntitlementModal] = useState(null);
+  const [entitlements, setEntitlements] = useState({});
+  const [filter, setFilter] = useState('all');
+  const [categoryFilter, setCategoryFilter] = useState('all');
 
-export interface UnifiedInboxProps {
-  tenant: string; domain: string; folders?: FolderDef[]; messages: InboxMessage[];
-  title?: string; 
-  onReply?: (msg: InboxMessage, text: string) => Promise<void>;
-  onDelete?: (ids: string[]) => Promise<void>;
-  onMoveToStage?: (id: string, stage: string) => Promise<void>;
-  onRefresh?: () => void;
-}
+  const load = async () => {
+    const { data: ws } = await supabase.schema('udm').from('workspaces').select('*').order('name').limit(100);
+    setWorkspaces(ws || []);
+    const { data } = await supabase.schema('udm').from('allowed_access').select('*').order('created_at', { ascending: false });
+    const { data: profs } = await supabase.schema('udm').from('profiles').select('*');
+    const pmap = new Map((profs||[]).map(p=>[p.allowed_access_id, p]));
+    setRows((data||[]).map(a=>({ ...a, allowed_access_id: a.id, profile: pmap.get(a.id) })));
+    // try entitlements if table exists
+    try {
+      const { data: ents } = await supabase.schema('udm').from('entitlements').select('*, workspaces!inner(slug, name)').eq('is_active', true);
+      const emap = new Map();
+      (ents||[]).forEach(e => { if (!emap.has(e.allowed_access_id)) emap.set(e.allowed_access_id, []); emap.get(e.allowed_access_id).push({ workspace_id: e.workspace_id, slug: e.workspaces.slug, name: e.workspaces.name }); });
+      const entObj = {}; emap.forEach((v,k)=> entObj[k]=v); setEntitlements(entObj);
+    } catch(e) {}
+  };
+  useEffect(()=>{load()},[]);
 
-// CORE DEFAULT: Generic only. Custom folders like Prospects/Qualify MUST be passed via props at runtime.
-const CORE_FOLDERS: FolderDef[] = [
-  { id: 'all', label: 'All', icon: '📧' },
-  { id: 'inbox', label: 'Inbox', icon: '📥', isGroup: true },
-  { id: 'inbox_general', label: 'General', icon: '📥', parentId: 'inbox' },
-  { id: 'sent', label: 'Sent', icon: '📤' },
-  { id: 'rejected', label: 'Rejected', icon: '❌' },
-  { id: 'deleted', label: 'Deleted', icon: '🗑️' },
-];
-
-function isHtml(str: string) {
-  if (!str) return false;
-  return /<\/?[a-z][\s\S]*>/i.test(str) && (str.includes('<html') || str.includes('<div') || str.includes('<body') || str.includes('<!DOCTYPE') || str.includes('<table') || str.includes('<p>') || str.includes('<a '));
-}
-
-export function UnifiedInbox({ tenant, domain, folders, messages, title, onReply, onDelete, onMoveToStage, onRefresh }: UnifiedInboxProps) {
-  const baseFolders = folders && folders.length ? folders : CORE_FOLDERS;
-  
-  // CORE is agnostic: uses only message.folderId set by consuming app at runtime.
-  // No pipeline_stage interpretation here.
-  const getFolderId = (m: any) => {
-    if (m.folderId) return m.folderId;
-    return m.direction === 'outbound' ? 'sent' : 'inbox_general';
+  const toggleActive = async (row) => {
+    const newStatus = !row.is_active;
+    if (!newStatus && !confirm(`Deactivate ${row.full_name || row.email_pattern}?`)) return;
+    const { data, error } = await supabase.schema('udm').from('allowed_access').update({ is_active: newStatus, is_favorite: newStatus ? row.is_favorite : false }).eq('id', row.allowed_access_id).select().single();
+    if (error) return alert(error.message);
+    setRows(rows.map(r=> r.allowed_access_id===data.id ? { ...r, is_active: data.is_active, is_favorite: data.is_favorite } : r));
+    if (!newStatus) window.dispatchEvent(new Event('favorites-updated'));
   };
 
-  const childMap = useMemo(() => {
-    const map: Record<string, string[]> = {};
-    baseFolders.forEach(f => {
-      if (f.parentId) {
-        if (!map[f.parentId]) map[f.parentId] = [];
-        map[f.parentId].push(f.id);
-      }
-    });
-    return map;
-  }, [baseFolders]);
+  const toggleFavorite = async (row) => {
+    const newFav = !row.is_favorite;
+    const { data, error } = await supabase.schema('udm').from('allowed_access').update({ is_favorite: newFav, favorite_order: newFav ? Math.floor(Date.now()/1000) : 0 }).eq('id', row.allowed_access_id).select().single();
+    if (error) return alert(error.message);
+    setRows(rows.map(r=> r.allowed_access_id===data.id ? { ...r, is_favorite: data.is_favorite } : r));
+    window.dispatchEvent(new Event('favorites-updated'));
+  };
 
-  const displayFolders = useMemo(() => {
-    return baseFolders.map(f => {
-      if (f.id === 'all') return { ...f, count: messages.length };
-      if (f.isGroup) {
-        const children = childMap[f.id] || [];
-        const inboundCount = f.id === 'inbox' 
-          ? messages.filter(m => {
-              const fid = getFolderId(m);
-              return fid !== 'sent' && fid !== 'rejected' && fid !== 'deleted' && (fid === 'inbox_general' || children.includes(fid) || f.id === 'inbox' && fid.startsWith('inbox') || children.length===0);
-            }).length 
-          : messages.filter(m => children.includes(getFolderId(m))).length;
-        return { ...f, count: inboundCount };
-      }
-      return { ...f, count: messages.filter(m => getFolderId(m) === f.id).length };
-    });
-  }, [baseFolders, messages, childMap]);
+  const updateCategory = async (row, newCat) => {
+    const { data, error } = await supabase.schema('udm').from('allowed_access').update({ category: newCat }).eq('id', row.allowed_access_id).select().single();
+    if (error) return alert(error.message);
+    setRows(rows.map(r=> r.allowed_access_id===data.id ? { ...r, category: data.category } : r));
+  };
 
-  const [selectedFolder, setSelectedFolder] = useState('inbox');
-  const [selectedId, setSelectedId] = useState(messages[0]?.id || '');
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [replyText, setReplyText] = useState('');
-  const [fullBody, setFullBody] = useState<string | null>(null);
-  const [loadingBody, setLoadingBody] = useState(false);
-  const [deleting, setDeleting] = useState(false);
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set(['inbox']));
-
-  const [foldersWidth, setFoldersWidth] = useState(() => {
-    try { const saved = localStorage.getItem('inbox-folders-width'); return saved ? parseInt(saved) : 280; } catch { return 280; }
-  });
-  const [listWidth, setListWidth] = useState(() => {
-    try { const saved = localStorage.getItem('inbox-list-width'); return saved ? parseInt(saved) : 420; } catch { return 420; }
-  });
-
-  const [dragging, setDragging] = useState<'folders' | 'list' | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => { try { localStorage.setItem('inbox-folders-width', String(foldersWidth)); } catch {} }, [foldersWidth]);
-  useEffect(() => { try { localStorage.setItem('inbox-list-width', String(listWidth)); } catch {} }, [listWidth]);
-
-  useEffect(() => {
-    if (!selectedId && messages.length) setSelectedId(messages[0].id);
-  }, [messages, selectedId]);
-
-  const filtered = useMemo(() => {
-    if (selectedFolder === 'all') return messages;
-    if (childMap[selectedFolder]) {
-      const children = childMap[selectedFolder];
-      return messages.filter(m => children.includes(getFolderId(m)) || (selectedFolder==='inbox' && getFolderId(m)==='inbox_general'));
-    }
-    return messages.filter(m => getFolderId(m) === selectedFolder);
-  }, [messages, selectedFolder, childMap]);
-
-  useEffect(() => {
-    if (filtered.length && !filtered.find(m => m.id === selectedId)) {
-      setSelectedId(filtered[0].id);
-    }
-  }, [selectedFolder, filtered]);
-
-  const selected = useMemo(() => messages.find(m => m.id === selectedId) || filtered[0], [messages, selectedId, filtered]);
-
-  useEffect(() => {
-    if (!selected) return;
-    const currentBody = (selected as any).bodyHtml || selected.body || selected.text || '';
-    const needsFetch = !currentBody || currentBody.length < 200 || (currentBody === selected.preview);
-    if (needsFetch && selected.id) {
-      setLoadingBody(true);
-      setFullBody(null);
-      const url = (import.meta as any).env?.VITE_SUPABASE_URL;
-      const key = (import.meta as any).env?.VITE_SUPABASE_ANON_KEY;
-      if (url && key) {
-        fetch(`${url}/functions/v1/emails/get`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-          body: JSON.stringify({ id: selected.id })
-        })
-        .then(r => r.json())
-        .then(data => {
-          const html = data.html || data.body || data.text || '';
-          if (html) setFullBody(html);
-        })
-        .catch(() => {})
-        .finally(() => setLoadingBody(false));
-      } else {
-        setLoadingBody(false);
-      }
-    }
-  }, [selected]);
-
-  const handleMouseDown = useCallback((type: 'folders' | 'list') => (e: React.MouseEvent) => {
+  const create = async (e) => {
     e.preventDefault();
-    setDragging(type);
-  }, []);
-
-  useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
-      if (!dragging || !containerRef.current) return;
-      const containerRect = containerRef.current.getBoundingClientRect();
-      if (dragging === 'folders') {
-        const newWidth = e.clientX - containerRect.left;
-        if (newWidth >= 200 && newWidth <= 400) setFoldersWidth(newWidth);
-      } else if (dragging === 'list') {
-        const newWidth = e.clientX - containerRect.left - foldersWidth - 8;
-        if (newWidth >= 280 && newWidth <= 700) setListWidth(newWidth);
-      }
-    };
-    const handleMouseUp = () => setDragging(null);
-    if (dragging) {
-      document.addEventListener('mousemove', handleMouseMove);
-      document.addEventListener('mouseup', handleMouseUp);
-      document.body.style.cursor = 'col-resize';
-      document.body.style.userSelect = 'none';
-    }
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-    };
-  }, [dragging, foldersWidth]);
-
-  const rawContent = fullBody || (selected as any)?.bodyHtml || selected?.body || selected?.text || selected?.preview || '';
-  const showAsHtml = isHtml(rawContent);
-
-  const handleDelete = async (ids: string[]) => {
-    if (!onDelete) return;
-    setDeleting(true);
-    try { await onDelete(ids); } finally { setDeleting(false); setSelectedIds(new Set()); }
+    const { data, error } = await supabase.schema('udm').from('allowed_access').insert([{ email_pattern: form.email_pattern.trim(), full_name: form.full_name.trim(), description: form.description.trim(), category: form.category, is_active: true }]).select().single();
+    if(error) return alert(error.message);
+    setRows([{ ...data, allowed_access_id: data.id, profile: null }, ...rows]);
+    setShowAdd(false); setForm({ email_pattern:'', full_name:'', description:'', category:'Personal'});
   };
 
-  const toggleGroup = (id: string) => {
-    setExpandedGroups(prev => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id); else next.add(id);
-      return next;
-    });
+  const saveProfile = async (row) => {
+    await supabase.schema('udm').from('allowed_access').update({ full_name: row.full_name, category: row.category }).eq('id', row.allowed_access_id);
+    setEditing(null);
+    load();
   };
 
-  const topLevelFolders = displayFolders.filter(f => !f.parentId);
-  const getChildren = (parentId: string) => displayFolders.filter(f => f.parentId === parentId);
+  const filtered = rows.filter(r => {
+    if (q && !`${r.email_pattern} ${r.full_name} ${r.description}`.toLowerCase().includes(q.toLowerCase())) return false;
+    if (filter === 'active') return r.is_active !== false;
+    if (filter === 'deactivated') return r.is_active === false;
+    if (filter === 'favorites') return r.is_favorite === true;
+    if (categoryFilter !== 'all' && r.category !== categoryFilter) return false;
+    return true;
+  });
 
   return (
-    <div className="flex flex-col h-[calc(100vh-120px)] bg-muted/30">
-      <div ref={containerRef} className="flex-1 flex border-t overflow-hidden bg-card min-h-0">
-        {/* Folders - indented children under Inbox */}
-        <div style={{ width: foldersWidth }} className="shrink-0 border-r bg-muted/20 p-2 overflow-y-auto">
-          <div className="text-xs font-semibold text-muted-foreground px-3 py-2 tracking-wider uppercase">MAIL</div>
-          {topLevelFolders.map(f => {
-            const children = getChildren(f.id);
-            const isGroup = f.isGroup || children.length > 0;
-            const isExpanded = expandedGroups.has(f.id);
-            const isSelected = selectedFolder === f.id;
-            
-            return (
-              <div key={f.id} className="mb-0.5">
-                <button
-                  onClick={() => {
-                    if (isGroup) {
-                      if (!isExpanded) setExpandedGroups(prev => new Set([...prev, f.id]));
-                      setSelectedFolder(f.id);
-                    } else {
-                      setSelectedFolder(f.id);
-                    }
-                  }}
-                  className={`w-full text-left px-3 py-2 rounded-lg text-sm font-medium flex justify-between items-center ${isSelected ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
-                >
-                  <span className="flex items-center gap-1.5 truncate">
-                    {isGroup && (
-                      <span onClick={(e) => { e.stopPropagation(); toggleGroup(f.id); }} className="w-4 h-4 flex items-center justify-center text-xs">
-                        {isExpanded ? '▼' : '▶'}
-                      </span>
-                    )}
-                    <span>{f.icon}</span>
-                    <span className="truncate">{f.label}</span>
-                  </span>
-                  <span className={`text-xs ${isSelected ? 'text-primary-foreground/80' : 'text-muted-foreground'}`}>{f.count || 0}</span>
-                </button>
-                {isGroup && isExpanded && children.length > 0 && (
-                  <div className="ml-6 mt-1 border-l-2 border-muted-foreground/20 pl-3 space-y-1">
-                    {children.map(child => {
-                      const isChildSelected = selectedFolder === child.id;
-                      return (
-                        <button
-                          key={child.id}
-                          onClick={() => setSelectedFolder(child.id)}
-                          className={`w-full text-left px-3 py-2 rounded-lg text-sm flex justify-between items-center ${isChildSelected ? 'bg-primary/90 text-primary-foreground' : 'hover:bg-muted/70'}`}
-                        >
-                          <span className="flex items-center gap-2 truncate">
-                            <span className="opacity-70">{child.icon}</span>
-                            <span className="truncate">{child.label}</span>
-                          </span>
-                          <span className={`text-xs ${isChildSelected ? 'text-primary-foreground/70' : 'text-muted-foreground'}`}>{child.count || 0}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            );
-          })}
-          <div className="mt-4 px-3 text-[11px] text-muted-foreground/60">
-            Custom folders set at runtime by consuming app, not in Synolic.Core
-          </div>
+    <div className="p-6 max-w-[1600px] mx-auto">
+      {/* NO forced dark bg — uses theme */}
+      <div className="flex flex-col sm:flex-row justify-between gap-4 mb-6">
+        <div>
+          <h1 className="text-[22px] font-semibold tracking-tight text-foreground">Allowed Access</h1>
+          <p className="text-[13px] text-muted-foreground mt-1">{filtered.filter(r=>r.is_active!==false).length} active • {rows.filter(r=>r.is_favorite).length} in People • {Object.keys(CATEGORY_STYLES).length} categories</p>
         </div>
-
-        <div onMouseDown={handleMouseDown('folders')} className={`w-2 shrink-0 bg-muted/50 hover:bg-primary/20 cursor-col-resize flex items-center justify-center ${dragging === 'folders' ? 'bg-primary/30' : ''}`}>
-          <div className="w-0.5 h-8 bg-border" />
-        </div>
-
-        {/* List */}
-        <div style={{ width: listWidth }} className="shrink-0 border-r overflow-y-auto bg-card flex flex-col">
-          <div className="p-3 border-b flex items-center justify-between bg-muted/30">
-            <span className="text-sm font-medium">{displayFolders.find(f=>f.id===selectedFolder)?.label} • {filtered.length}</span>
-            {selectedIds.size > 0 && <button onClick={() => handleDelete(Array.from(selectedIds))} className="text-xs px-2 py-1 bg-red-50 text-red-600 rounded">Delete {selectedIds.size}</button>}
-          </div>
-          <div className="flex-1 overflow-y-auto">
-            {filtered.length === 0 ? (
-              <div className="p-8 text-sm text-muted-foreground text-center">
-                No messages in {displayFolders.find(f=>f.id===selectedFolder)?.label}
-              </div>
-            ) : filtered.map((msg) => (
-              <div key={msg.id} className={`flex items-center border-b hover:bg-muted/50 ${selectedId === msg.id ? 'bg-muted border-l-2 border-l-primary' : 'border-l-2 border-l-transparent'}`}>
-                <input type="checkbox" checked={selectedIds.has(msg.id)} onChange={(e) => {
-                  const next = new Set(selectedIds);
-                  if (e.target.checked) next.add(msg.id); else next.delete(msg.id);
-                  setSelectedIds(next);
-                }} className="ml-3" />
-                <button onClick={() => setSelectedId(msg.id)} className="flex-1 text-left p-3 min-w-0">
-                  <div className="font-medium text-sm truncate">{msg.company || msg.subject}</div>
-                  <div className="text-[13px] text-muted-foreground truncate">{msg.from}</div>
-                  <div className="text-xs text-muted-foreground/70 truncate">{msg.preview?.slice(0,80)}</div>
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <div onMouseDown={handleMouseDown('list')} className={`w-2 shrink-0 bg-muted/50 hover:bg-primary/20 cursor-col-resize ${dragging === 'list' ? 'bg-primary/30' : ''}`} />
-
-        {/* Detail */}
-        <div className="flex-1 flex flex-col min-w-0 bg-white">
-          {selected ? (
-            <>
-              <div className="p-4 border-b bg-card">
-                <h2 className="font-semibold text-base truncate">{selected.subject}</h2>
-                <div className="text-sm text-muted-foreground mt-1">From: {selected.from}</div>
-                {loadingBody && <div className="text-sm text-blue-600 mt-1">Loading...</div>}
-              </div>
-              <div className="flex-1 overflow-auto p-4 text-sm">
-                {showAsHtml ? <iframe srcDoc={rawContent} className="w-full h-full border-0" sandbox="allow-same-origin" /> : <div className="whitespace-pre-wrap">{rawContent}</div>}
-              </div>
-              <div className="border-t p-3 bg-card">
-                <textarea value={replyText} onChange={e => setReplyText(e.target.value)} placeholder="Reply..." className="w-full min-h-[80px] border rounded p-2.5 text-sm" />
-                <button onClick={async () => { if (onReply) await onReply(selected, replyText); setReplyText(''); }} className="mt-2 bg-primary text-primary-foreground px-4 py-2 rounded text-sm">Reply</button>
-              </div>
-            </>
-          ) : (
-            <div className="flex-1 grid place-items-center text-sm text-muted-foreground">Select a message</div>
-          )}
-        </div>
+        <button onClick={()=>setShowAdd(true)} className="h-9 px-4 bg-primary hover:bg-primary/90 text-primary-foreground rounded-full text-[13px] font-medium flex items-center gap-2 self-start shadow-sm"><Plus className="size-4" /> Add</button>
       </div>
+
+      <div className="flex flex-wrap gap-3 mb-6">
+        <div className="relative flex-1 min-w-[240px]">
+          <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 size-4 text-muted-foreground" />
+          <input value={q} onChange={e=>setQ(e.target.value)} placeholder="Search email, full name, phone..." className="w-full h-10 pl-10 pr-4 rounded-full bg-card border border-border text-foreground placeholder:text-muted-foreground text-[13px] outline-none focus:ring-2 focus:ring-primary/20 focus:border-primary" />
+        </div>
+        <select value={filter} onChange={e=>setFilter(e.target.value)} className="h-10 px-4 rounded-full bg-card border border-border text-foreground text-[13px] outline-none">
+          <option value="all">All</option>
+          <option value="active">Active</option>
+          <option value="deactivated">Deactivated</option>
+          <option value="favorites">★ Favorites</option>
+        </select>
+        <select value={categoryFilter} onChange={e=>setCategoryFilter(e.target.value)} className="h-10 px-4 rounded-full bg-card border border-border text-foreground text-[13px] outline-none">
+          <option value="all">All categories</option>
+          {Object.keys(CATEGORY_STYLES).map(c=><option key={c} value={c}>{c}</option>)}
+        </select>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+        {filtered.map(r=>{
+          const catStyle = CATEGORY_STYLES[r.category] || CATEGORY_STYLES.Other;
+          return (
+          <div key={r.allowed_access_id} className={`group relative rounded-[14px] border p-4 transition-all shadow-sm ${r.is_active===false ? 'bg-muted/30 border-dashed opacity-60' : 'bg-card border-border hover:border-primary/20 hover:shadow-md'}`}>
+            {/* TOP: Active pill (status+action) left, category + fav right */}
+            <div className="flex justify-between items-start gap-2 mb-3">
+              <div className="flex items-center gap-2 flex-wrap">
+                <button onClick={()=>toggleActive(r)} className={`px-2.5 py-1 rounded-full text-[11px] font-medium border transition ${r.is_active===false ? 'bg-muted text-muted-foreground border-border' : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800'}`} title="Click to toggle Active">
+                  {r.is_active===false ? 'Deactivated' : 'Active'}
+                </button>
+                <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-medium border ${catStyle.light} ${catStyle.dark}`}>
+                  <span className={`size-1.5 rounded-full ${catStyle.dot}`} />{r.category || 'Personal'}
+                </span>
+              </div>
+              <button onClick={()=>toggleFavorite(r)} className={`w-7 h-7 rounded-full grid place-items-center border transition ${r.is_favorite ? 'bg-amber-400 border-amber-400 text-black' : 'bg-secondary border-border text-muted-foreground hover:text-amber-500'}`} title={r.is_favorite ? 'Remove from People' : 'Add to People'}>
+                <Star className={`size-3.5 ${r.is_favorite ? 'fill-black' : ''}`} />
+              </button>
+            </div>
+
+            {editing===r.allowed_access_id ? (
+              <div className="space-y-3">
+                <input value={r.full_name||''} onChange={e=>setRows(rows.map(x=> x.allowed_access_id===r.allowed_access_id ? {...x, full_name: e.target.value} : x))} placeholder="Full Name" className="w-full h-9 px-3 rounded-lg bg-background border border-border text-foreground text-sm" />
+                <select value={r.category||'Personal'} onChange={e=>setRows(rows.map(x=> x.allowed_access_id===r.allowed_access_id ? {...x, category: e.target.value} : x))} className="w-full h-9 px-3 rounded-lg bg-background border border-border text-foreground text-sm">
+                  {Object.keys(CATEGORY_STYLES).map(c=><option key={c} value={c}>{c}</option>)}
+                </select>
+                <div className="flex gap-2"><button onClick={()=>saveProfile(r)} className="flex-1 h-8 bg-primary text-primary-foreground rounded-lg text-xs font-medium">Save</button><button onClick={()=>setEditing(null)} className="flex-1 h-8 bg-secondary rounded-lg text-xs">Cancel</button></div>
+              </div>
+            ) : (
+              <>
+                <div className="min-w-0">
+                  <div className="font-mono text-[12.5px] text-foreground/80 truncate tracking-tight">{r.email_pattern}</div>
+                  <div className="text-[14px] font-medium text-foreground mt-1 truncate">{r.full_name || '—'}</div>
+                  <div className="text-[11.5px] text-muted-foreground mt-0.5 truncate">{r.description || 'No description'}</div>
+                  {(entitlements[r.allowed_access_id]||[]).length>0 && (
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {(entitlements[r.allowed_access_id]||[]).map(ws=><span key={ws.workspace_id} className="px-2 py-0.5 rounded-full bg-secondary border border-border text-[10px]">{ws.slug}</span>)}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex gap-2 mt-4">
+                  <button onClick={()=>setEditing(r.allowed_access_id)} className="flex-1 h-8 rounded-full bg-secondary hover:bg-secondary/80 border border-border text-foreground text-[12.5px] font-medium flex items-center justify-center gap-1.5"><Pencil className="size-3.5" /> Edit</button>
+                  <select value={r.category||'Personal'} onChange={e=>updateCategory(r, e.target.value)} className="flex-1 h-8 rounded-full bg-secondary border border-border text-foreground text-[11px] px-2 outline-none text-center">
+                    {Object.keys(CATEGORY_STYLES).map(c=><option key={c} value={c}>{c}</option>)}
+                  </select>
+                </div>
+              </>
+            )}
+          </div>
+        )})}
+      </div>
+
+      {showAdd && (
+        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm grid place-items-center z-50 p-4">
+          <form onSubmit={create} className="bg-card border border-border rounded-[16px] p-6 w-full max-w-md space-y-4 shadow-2xl">
+            <h2 className="font-semibold text-[16px]">Add Allowed Access</h2>
+            <input required value={form.email_pattern} onChange={e=>setForm({...form, email_pattern:e.target.value})} placeholder="email or %@domain.com" className="w-full h-10 px-3 rounded-xl bg-background border border-border text-sm font-mono" />
+            <input required value={form.full_name} onChange={e=>setForm({...form, full_name:e.target.value})} placeholder="Full Name" className="w-full h-10 px-3 rounded-xl bg-background border border-border text-sm" />
+            <input value={form.description} onChange={e=>setForm({...form, description:e.target.value})} placeholder="Description" className="w-full h-10 px-3 rounded-xl bg-background border border-border text-sm" />
+            <select value={form.category} onChange={e=>setForm({...form, category:e.target.value})} className="w-full h-10 px-3 rounded-xl bg-background border border-border text-sm">
+              {Object.keys(CATEGORY_STYLES).map(c=><option key={c} value={c}>{c}</option>)}
+            </select>
+            <div className="flex gap-2 pt-2"><button type="submit" className="flex-1 h-10 bg-primary text-primary-foreground rounded-full text-sm font-medium">Create</button><button type="button" onClick={()=>setShowAdd(false)} className="flex-1 h-10 bg-secondary rounded-full text-sm">Cancel</button></div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
-export default UnifiedInbox;

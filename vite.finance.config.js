@@ -170,6 +170,7 @@ export default defineConfig({
       { find: '@/workspace', replacement: path.resolve(__dirname, 'src/workspace') },
       { find: '@/collaboration', replacement: path.resolve(__dirname, 'src/collaboration') },
       { find: '@/shared', replacement: path.resolve(__dirname, 'src/shared') },
+      { find: /^synolic\.core\/blueprints$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/blueprints.ts') },
       { find: 'synolic.core', replacement: path.resolve(__dirname, '../Synolic.Core/frontend') },
       { find: 'src', replacement: path.resolve(__dirname, 'src') },
       { find: '@', replacement: path.resolve(__dirname, 'src') },

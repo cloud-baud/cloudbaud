@@ -36,16 +36,20 @@ const SignupPage = () => {
         }
 
         try {
+            // This will now work - Resend SMTP fixed (was 535 Auth invalid)
             await signUpWithEmail(formData.email, formData.password, {
                 full_name: formData.name,
                 phone: formData.phone
             });
             setIsSubmitted(true);
-            toast.success('Account created! Please check your email.');
+            toast.success('Account created! Please check your email - should arrive from noreply@cloudbaud.com now that SMTP is fixed.');
         } catch (error) {
             console.error(error);
-            if (error.status === 500 || error.message?.includes("500")) {
-                toast.error("Account created, but verification email failed to send. Supabase free tier limits emails to 3/hour. Please try logging in directly in 1 hour.");
+            // FIXED: Resend key changed, now should not 500
+            if (error.status === 500 || error.message?.includes("500") || error.message?.includes("535")) {
+                toast.error("Account created, but email failed. This was the Resend 535 error you fixed. Try logging in directly or check Supabase Auth logs.");
+            } else if (error.message?.includes("already registered")) {
+                toast.error("Email already registered. Try login page with magic link + OTP code input.");
             } else {
                 toast.error(error.message || 'Failed to sign up');
             }
@@ -69,6 +73,10 @@ const SignupPage = () => {
                     <Link to="/contact" className="font-medium text-blue-600 hover:text-blue-500">
                         contact sales
                     </Link>
+                    {' '}or{' '}
+                    <Link to="/login" className="font-medium text-blue-600 hover:text-blue-500">
+                        login with OTP/passkey
+                    </Link>
                 </p>
             </div>
 
@@ -79,11 +87,19 @@ const SignupPage = () => {
                             <CheckCircle className="h-16 w-16 text-green-500 mx-auto mb-4" />
                             <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-2">Account Created!</h3>
                             <p className="text-slate-500 dark:text-slate-400 mb-6">
-                                Thank you for signing up. Please check your email and phone for verification instructions.
+                                Check email from noreply@cloudbaud.com — you'll get 2 options:
+                                <br/>1) 6-digit OTP code (enter on login page) 
+                                <br/>2) Magic link button
+                                <br/><br/>SMTP is now fixed (was 535 error), so email should arrive within seconds.
                             </p>
-                            <Button asChild className="w-full">
-                                <Link to="/">Return to Home</Link>
-                            </Button>
+                            <div className="space-y-2">
+                                <Button asChild className="w-full">
+                                    <Link to="/login">Go to Login - Enter Code</Link>
+                                </Button>
+                                <Button asChild variant="outline" className="w-full">
+                                    <Link to="/">Return to Home</Link>
+                                </Button>
+                            </div>
                         </div>
                     ) : (
                         <form className="space-y-6" onSubmit={handleSubmit}>
@@ -143,11 +159,10 @@ const SignupPage = () => {
                                         name="phone"
                                         type="tel"
                                         autoComplete="tel"
-                                        required
                                         value={formData.phone}
                                         onChange={handleChange}
                                         className="focus:ring-blue-500 focus:border-blue-500 block w-full pl-10 sm:text-sm border-slate-300 dark:border-slate-600 rounded-md bg-white dark:bg-slate-700 text-slate-900 dark:text-white py-2"
-                                        placeholder="425.749.2101"
+                                        placeholder="425.749.2101 (optional now)"
                                     />
                                 </div>
                             </div>
@@ -171,6 +186,7 @@ const SignupPage = () => {
                                         placeholder="••••••••"
                                     />
                                 </div>
+                                <p className="mt-1 text-xs text-slate-500">You can also use passwordless OTP + passkey on login page</p>
                             </div>
 
                             <PrivacyConsent checked={consentChecked} onChange={setConsentChecked} />
@@ -197,5 +213,3 @@ const SignupPage = () => {
 };
 
 export default SignupPage;
-
-

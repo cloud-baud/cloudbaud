@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { StandardInbox, StandardRibbon } from 'synolic.core';
+import { StandardInbox } from 'synolic.core';
+import { StandardRibbon } from 'synolic.core/blueprints';
 import { User, FileText, Paperclip, Tag, Send, Mail, Flag, AlertTriangle, Plus, Layers, Inbox, Search, Wrench, XSquare } from 'lucide-react';
 
 const INBOX_LIST_PATH = '/data/emails/cloudbaud.com/inbox-list.json';

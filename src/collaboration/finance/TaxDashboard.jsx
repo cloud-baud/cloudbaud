@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 
 import { useSearchParams } from 'react-router-dom';
 import { cn } from '@/shared/lib/utils';
+import { RibbonButton } from 'synolic.core/blueprints';
 import {
     FileDown, Printer, Filter, Plus, Columns, Rows,
     Save, Undo, Redo, Eraser, Bold, Italic,
@@ -157,22 +158,8 @@ const EditableCell = ({ value, onSave, type = 'text', formatter, className, isLo
     );
 };
 
-const RibbonBtn = ({ icon, label, onClick, className }) => {
-    const Icon = icon;
-    return (
-        <button
-            type="button"
-            onClick={onClick}
-            className={cn(
-                "flex flex-col items-center justify-center p-2 h-16 min-w-[64px] rounded-md hover:bg-accent text-muted-foreground hover:text-primary transition-colors gap-1",
-                className
-            )}
-        >
-            <Icon className="size-5" />
-            <span className="text-[10px] font-medium leading-none">{label}</span>
-        </button>
-    );
-};
+// Ribbon buttons come from Synolic (policy factory.components_from_synolic_only).
+const RibbonBtn = ({ icon, label, onClick, className }) => <RibbonButton icon={icon} label={label} onClick={onClick} size="large" className={className} />;
 
 const TaxDashboard = () => {
     console.log("TaxDashboard: Mounting/Rendering");

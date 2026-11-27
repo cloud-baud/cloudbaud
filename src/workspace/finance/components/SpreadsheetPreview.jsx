@@ -1,12 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import * as XLSX from 'xlsx';
 import { cn } from '@/shared/lib/utils';
 import { AlertCircle, RefreshCw, Table2 } from 'lucide-react';
+import { DataGrid } from 'synolic.core/blueprints';
 
 /**
- * SpreadsheetPreview — renders .xlsx / .xls / .csv files as an HTML table.
+ * SpreadsheetPreview — renders .xlsx / .xls / .csv files through the Synolic DataGrid
+ * (policy blueprint.data_grid, factory.components_from_synolic_only).
  * Fetches the file from the given URL, parses it client-side with SheetJS,
- * and renders the first sheet as a styled data grid.
+ * and shows the selected sheet with Excel-style sorting, search, filters and CSV export.
  */
 const SpreadsheetPreview = ({ url, name, className }) => {
     const [data, setData] = useState(null);       // { headers: [], rows: [][] }
@@ -57,7 +59,6 @@ const SpreadsheetPreview = ({ url, name, className }) => {
 
     const handleSheetChange = (index) => {
         setLoading(true);
-        // Re-fetch and parse the selected sheet
         fetch(url)
             .then(r => r.arrayBuffer())
             .then(buffer => {
@@ -70,12 +71,34 @@ const SpreadsheetPreview = ({ url, name, className }) => {
             });
     };
 
+    // Map sheet rows → DataGrid rows/columns (numeric columns detected from the data).
+    const { gridRows, gridColumns } = useMemo(() => {
+        if (!data) return { gridRows: [], gridColumns: [] };
+        const width = Math.max(data.headers.length, ...data.rows.map(r => r.length), 0);
+        const gridColumns = Array.from({ length: width }, (_, ci) => {
+            const values = data.rows.map(r => r[ci]).filter(v => v !== '' && v !== null && v !== undefined);
+            const numericCol = values.length > 0 && values.every(v => typeof v === 'number');
+            return {
+                key: `c${ci}`,
+                header: String(data.headers[ci] || `Col ${ci + 1}`),
+                type: numericCol ? 'number' : 'text',
+                width: 150,
+            };
+        });
+        const gridRows = data.rows.map((row, ri) => {
+            const obj = { __id: String(ri) };
+            for (let ci = 0; ci < width; ci++) obj[`c${ci}`] = row[ci] ?? '';
+            return obj;
+        });
+        return { gridRows, gridColumns };
+    }, [data]);
+
     if (loading) {
         return (
-            <div className={cn("flex-1 flex items-center justify-center bg-white dark:bg-slate-900", className)}>
+            <div className={cn("flex-1 flex items-center justify-center bg-[#070b14]", className)}>
                 <div className="text-center space-y-3">
                     <RefreshCw className="size-8 text-green-500 animate-spin mx-auto" />
-                    <p className="text-sm text-slate-500 dark:text-slate-400">Loading spreadsheet…</p>
+                    <p className="text-sm text-slate-400">Loading spreadsheet…</p>
                 </div>
             </div>
         );
@@ -83,10 +106,10 @@ const SpreadsheetPreview = ({ url, name, className }) => {
 
     if (error) {
         return (
-            <div className={cn("flex-1 flex items-center justify-center bg-white dark:bg-slate-900", className)}>
+            <div className={cn("flex-1 flex items-center justify-center bg-[#070b14]", className)}>
                 <div className="text-center space-y-3 max-w-xs">
                     <AlertCircle className="size-8 text-red-500 mx-auto" />
-                    <p className="text-sm text-red-600 dark:text-red-400 font-medium">Failed to load spreadsheet</p>
+                    <p className="text-sm text-red-400 font-medium">Failed to load spreadsheet</p>
                     <p className="text-xs text-slate-500">{error}</p>
                 </div>
             </div>
@@ -96,96 +119,43 @@ const SpreadsheetPreview = ({ url, name, className }) => {
     if (!data) return null;
 
     return (
-        <div className={cn("flex flex-col h-full bg-white dark:bg-slate-900", className)}>
+        <div className={cn("flex flex-col h-full bg-[#070b14]", className)}>
             {/* Sheet Tabs (if multiple sheets) */}
             {sheetNames.length > 1 && (
-                <div className="flex items-center gap-0.5 px-2 py-1 bg-slate-100 dark:bg-slate-800/50 border-b border-slate-200 dark:border-white/10 overflow-x-auto shrink-0">
-                    {sheetNames.map((name, i) => (
+                <div className="flex items-center gap-0.5 px-2 py-1 bg-[#090d18] border-b border-white/10 overflow-x-auto shrink-0">
+                    {sheetNames.map((sheet, i) => (
                         <button
                             key={i}
                             onClick={() => handleSheetChange(i)}
                             className={cn(
                                 "px-3 py-1 text-xs font-medium rounded-t transition-all whitespace-nowrap",
                                 i === activeSheet
-                                    ? "bg-white dark:bg-slate-700 text-green-700 dark:text-green-400 border border-b-0 border-slate-200 dark:border-slate-600 shadow-sm"
-                                    : "text-slate-500 dark:text-slate-400 hover:text-slate-700 dark:hover:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                                    ? "bg-[#141e33] text-green-400 border-t-2 border-green-400"
+                                    : "text-slate-400 hover:text-white hover:bg-white/10"
                             )}
                         >
-                            {name}
+                            {sheet}
                         </button>
                     ))}
                 </div>
             )}
 
-            {/* Status Bar */}
-            <div className="flex items-center justify-between px-3 py-1 bg-green-50 dark:bg-green-900/20 border-b border-green-200 dark:border-green-800/30 shrink-0">
-                <div className="flex items-center gap-2">
-                    <Table2 className="size-3.5 text-green-600 dark:text-green-400" />
-                    <span className="text-[11px] font-medium text-green-700 dark:text-green-300">
+            <DataGrid
+                className="flex-1 rounded-none border-0"
+                rows={gridRows}
+                columns={gridColumns}
+                getRowId={(r) => r.__id}
+                maxHeight="100%"
+                csvFilename={`${(name || 'sheet').replace(/\.[^.]+$/, '')}.csv`}
+                policy={{ rowSelection: false, rowDragReorder: false, inlineEdit: false, totalsRow: false, persistView: 'none', pageSizes: [100, 250, 0] }}
+                toolbarExtra={
+                    <span className="flex items-center gap-1.5 text-[11px] text-green-300">
+                        <Table2 className="size-3.5 text-green-400" />
                         {data.rows.length} rows × {data.headers.length} columns
+                        <span className="text-white/40 font-mono truncate max-w-[200px]">{name}</span>
                     </span>
-                </div>
-                <span className="text-[10px] text-green-600/70 dark:text-green-400/50 font-mono truncate max-w-[200px]">
-                    {name}
-                </span>
-            </div>
-
-            {/* Table */}
-            <div className="flex-1 overflow-auto">
-                <table className="w-full text-xs border-collapse">
-                    <thead className="sticky top-0 z-10">
-                        <tr>
-                            {/* Row number column */}
-                            <th className="bg-slate-200 dark:bg-slate-700 text-slate-500 dark:text-slate-400 text-[10px] font-mono px-2 py-1.5 w-10 text-center border-r border-b border-slate-300 dark:border-slate-600 sticky left-0 z-20">
-                                #
-                            </th>
-                            {data.headers.map((h, i) => (
-                                <th
-                                    key={i}
-                                    className="bg-green-100 dark:bg-green-900/40 text-green-800 dark:text-green-300 font-semibold px-3 py-1.5 text-left border-r border-b border-green-200 dark:border-green-800/30 whitespace-nowrap"
-                                >
-                                    {h || `Col ${i + 1}`}
-                                </th>
-                            ))}
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {data.rows.map((row, ri) => (
-                            <tr
-                                key={ri}
-                                className={cn(
-                                    "hover:bg-blue-50 dark:hover:bg-blue-500/10 transition-colors",
-                                    ri % 2 === 0
-                                        ? "bg-white dark:bg-slate-900"
-                                        : "bg-slate-50 dark:bg-slate-800/30"
-                                )}
-                            >
-                                {/* Row number */}
-                                <td className="bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-500 text-[10px] font-mono px-2 py-1 text-center border-r border-b border-slate-200 dark:border-slate-700 sticky left-0">
-                                    {ri + 1}
-                                </td>
-                                {data.headers.map((_, ci) => {
-                                    const cell = row[ci];
-                                    const isNumber = typeof cell === 'number';
-                                    return (
-                                        <td
-                                            key={ci}
-                                            className={cn(
-                                                "px-3 py-1 border-r border-b border-slate-100 dark:border-slate-800 whitespace-nowrap",
-                                                isNumber
-                                                    ? "text-right font-mono text-slate-700 dark:text-slate-300"
-                                                    : "text-left text-slate-600 dark:text-slate-400"
-                                            )}
-                                        >
-                                            {isNumber ? cell.toLocaleString() : (cell ?? '')}
-                                        </td>
-                                    );
-                                })}
-                            </tr>
-                        ))}
-                    </tbody>
-                </table>
-            </div>
+                }
+            />
         </div>
     );
 };
