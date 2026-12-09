@@ -51,7 +51,13 @@ Write-Host "   http://localhost:5173/competencies/terraform-iac`n" -ForegroundCo
 # Open verification URL
 $verify = Read-Host "Open Supabase Table Editor to verify? (Y/N)"
 if ($verify -eq 'Y') {
-    Start-Process "https://app.supabase.com/project/mvyavzjzdinelcufpzek/editor"
+    $ref = $env:SUPABASE_PROJECT_REF
+    if (-not $ref -and $env:CLOUDBAUD_SUPABASE_SPOKE_URL -match 'https?://([a-z0-9-]+)\.supabase\.co') { $ref = $Matches[1] }
+    if ($ref) {
+        Start-Process "https://app.supabase.com/project/$ref/editor"
+    } else {
+        Write-Host "Set SUPABASE_PROJECT_REF or CLOUDBAUD_SUPABASE_SPOKE_URL to open Supabase Editor." -ForegroundColor Yellow
+    }
 }
 
 Write-Host "`n🎉 All done! Time to test the interactive demos!`n" -ForegroundColor Green

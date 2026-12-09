@@ -8,8 +8,9 @@ import {
 } from 'lucide-react';
 import { useViewAs } from '../ViewAsContext';
 import { extractDocumentValues, getNamedCell, SUMMARY_TAB_NAMED_RANGES, CONNECTED_TAX_NODES, findConnectedNode } from '../data/taxNamedRanges';
+import { TAX_DRIVE_FOLDER_URL } from '@/shared/lib/appConfig';
 
-const GDRIVE_URL = "https://drive.google.com/drive/folders/1bsHTGlWMp1j0fp_d2eDqiho1Ol0cMnzG?usp=sharing";
+const GDRIVE_URL = TAX_DRIVE_FOLDER_URL;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 1. PERMANENT IDENTITY & HOUSEHOLD PROFILE (COLLECT ONCE — GLOBAL)
@@ -175,10 +176,11 @@ export const ANNUAL_TAX_CHECKLIST = [
     }
 ];
 
-const YEARS = [2022, 2023, 2024, 2025];
+import { DEFAULT_TAX_YEARS } from '../api/taxYearsService';
 
 export default function TaxChecklist({ 
     year = 2022,
+    years = DEFAULT_TAX_YEARS,
     onYearChange,
     onViewDocument,
     onTriggerUpload,
@@ -254,10 +256,10 @@ export default function TaxChecklist({
         }
     });
 
-    // 2. Annual Tax Checklist State (Per Year: 2022, 2023, 2024, 2025)
+    // 2. Annual Tax Checklist State (Per Year)
     const [checkedStateByYear, setCheckedStateByYear] = useState(() => {
         const initial = {};
-        YEARS.forEach(yr => {
+        (years && years.length > 0 ? years : DEFAULT_TAX_YEARS).forEach(yr => {
             try {
                 const saved = localStorage.getItem(`tax_checklist_${yr}`);
                 initial[yr] = saved ? JSON.parse(saved) : {};
@@ -267,6 +269,19 @@ export default function TaxChecklist({
         });
         return initial;
     });
+
+    // Ensure newly added or dynamically switched years hydrate from localStorage
+    useEffect(() => {
+        setCheckedStateByYear((prev) => {
+            if (prev[activeYear] !== undefined) return prev;
+            try {
+                const saved = localStorage.getItem(`tax_checklist_${activeYear}`);
+                return { ...prev, [activeYear]: saved ? JSON.parse(saved) : {} };
+            } catch {
+                return { ...prev, [activeYear]: {} };
+            }
+        });
+    }, [activeYear]);
 
     // Persist accordion collapsed state
     useEffect(() => {
@@ -484,7 +499,7 @@ export default function TaxChecklist({
                         {activeYear}
                     </span>
                     {isSecurityTrimmed && (
-                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/30 text-[9px] font-semibold" title="Security Trimming Active: PII and sensitive taxpayer identifiers masked">
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-300 border border-purple-500/30 text-[10px] font-semibold" title="Security Trimming Active: PII and sensitive taxpayer identifiers masked">
                             <Lock className="size-2.5" />
                             <span>Security Trimmed</span>
                         </span>
@@ -530,16 +545,18 @@ export default function TaxChecklist({
                         {totalCompleted}/{totalItems} ({progressPercent}%)
                     </span>
 
-                    <a
-                        href={GDRIVE_URL}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="p-1 px-2 rounded bg-blue-600 hover:bg-blue-500 text-white transition shadow-sm flex items-center gap-1 text-[10px] font-semibold"
-                        title="Open Shared CPA Google Drive Folder"
-                    >
-                        <ExternalLink className="size-3" />
-                        <span className="hidden sm:inline">GDrive</span>
-                    </a>
+                    {GDRIVE_URL && (
+                        <a
+                            href={GDRIVE_URL}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1 px-2 rounded bg-blue-600 hover:bg-blue-500 text-white transition shadow-sm flex items-center gap-1 text-[10px] font-semibold"
+                            title="Open Shared CPA Google Drive Folder"
+                        >
+                            <ExternalLink className="size-3" />
+                            <span className="hidden sm:inline">GDrive</span>
+                        </a>
+                    )}
                 </div>
             </div>
 
@@ -570,7 +587,7 @@ export default function TaxChecklist({
                                     <span className="font-bold text-xs text-white">
                                         {PERMANENT_PROFILE_CHECKLIST.title}
                                     </span>
-                                    <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[9px] font-bold uppercase tracking-wider">
+                                    <span className="px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 text-[10px] font-bold">
                                         Permanent (Collect Once)
                                     </span>
                                 </div>
@@ -632,7 +649,7 @@ export default function TaxChecklist({
                                                         {item.label}
                                                     </span>
                                                     {item.isSensitive && isSecurityTrimmed && (
-                                                        <span className="inline-flex items-center gap-1 px-1 py-0.2 rounded text-[9px] bg-purple-500/20 text-purple-300 border border-purple-500/30">
+                                                        <span className="inline-flex items-center gap-1 px-1 py-0.2 rounded text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/30">
                                                             <Lock className="size-2" />
                                                             <span>Masked PII</span>
                                                         </span>
@@ -691,7 +708,7 @@ export default function TaxChecklist({
                 {/* ───────────────────────────────────────────────────────────── */}
                 <div className="pt-1 pb-0.5 flex items-center gap-2 text-white/40">
                     <Calendar className="size-3.5 text-blue-400" />
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-blue-300">
+                    <span className="text-[11px] font-bold text-blue-300">
                         Annual Tax Documents for {activeYear}
                     </span>
                     <div className="h-px bg-white/10 flex-1" />
@@ -738,7 +755,7 @@ export default function TaxChecklist({
                                                 {section.title}
                                             </span>
                                             {section.badge && (
-                                                <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
+                                                <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/30">
                                                     {section.badge}
                                                 </span>
                                             )}
@@ -828,20 +845,20 @@ export default function TaxChecklist({
 
                                                             {/* 3-Panel Connected Item Badge */}
                                                             {isNodeHighlighted && nodeForBadge && (
-                                                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] bg-cyan-500/20 text-cyan-200 border border-cyan-400/60 font-mono font-bold animate-in fade-in">
+                                                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/20 text-cyan-200 border border-cyan-400/60 font-mono font-bold animate-in fade-in">
                                                                     <Link2 className="size-2.5 text-cyan-300 animate-pulse" />
                                                                     <span>Linked: Sheet [{nodeForBadge.yearCoords[activeYear] || nodeForBadge.cellCoord2022 || 'G2'}] ↔ 1040 {nodeForBadge.form1040LineLabel}</span>
                                                                 </span>
                                                             )}
 
                                                             {item.isSensitive && isSecurityTrimmed && (
-                                                                <span className="inline-flex items-center gap-1 px-1 py-0.2 rounded text-[9px] bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono">
+                                                                <span className="inline-flex items-center gap-1 px-1 py-0.2 rounded text-[10px] bg-purple-500/20 text-purple-300 border border-purple-500/30 font-mono">
                                                                     <Lock className="size-2" />
                                                                     <span>PII Masked</span>
                                                                 </span>
                                                             )}
                                                             {item.warning && (
-                                                                <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                                                                <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30">
                                                                     <AlertTriangle className="size-2.5 text-amber-400" />
                                                                     {item.warning}
                                                                 </span>
@@ -1010,7 +1027,7 @@ export default function TaxChecklist({
                                                                                             {field.label}
                                                                                         </div>
                                                                                         {isFieldHighlighted && activeNodeForField && (
-                                                                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] bg-cyan-500/25 text-cyan-200 border border-cyan-400/60 font-mono font-bold animate-in fade-in">
+                                                                                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/25 text-cyan-200 border border-cyan-400/60 font-mono font-bold animate-in fade-in">
                                                                                                 <Link2 className="size-2.5 text-cyan-300 animate-pulse" />
                                                                                                 <span>Linked: Sheet [{activeNodeForField.yearCoords[activeYear] || activeNodeForField.cellCoord2022}] ↔ 1040 {activeNodeForField.form1040LineLabel}</span>
                                                                                             </span>

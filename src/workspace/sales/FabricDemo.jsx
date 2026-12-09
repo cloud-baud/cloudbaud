@@ -427,12 +427,12 @@ generate_and_analyze()
                                 </div>
                                 <div className="w-1/3 space-y-3">
                                     <div className="bg-indigo-500/10 border border-indigo-500/20 p-3 rounded-lg">
-                                        <div className="text-xs font-semibold text-indigo-400 uppercase mb-1">Query Performance</div>
+                                        <div className="text-xs font-semibold text-indigo-400 mb-1">Query Performance</div>
                                         <div className="text-2xl font-bold text-white">42ms</div>
                                         <div className="text-xs text-muted-foreground">Scanned 146MB</div>
                                     </div>
                                     <div className="bg-green-500/10 border border-green-500/20 p-3 rounded-lg">
-                                        <div className="text-xs font-semibold text-green-400 uppercase mb-1">Cache Hit</div>
+                                        <div className="text-xs font-semibold text-green-400 mb-1">Cache Hit</div>
                                         <div className="text-2xl font-bold text-white">100%</div>
                                         <div className="text-xs text-muted-foreground">Hot Tier Storage</div>
                                     </div>

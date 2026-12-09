@@ -22,9 +22,9 @@ import {
   uploadTaxDocument,
   linkDocumentToCell,
 } from './api/taxService';
+import { useTaxYears } from './hooks/useTaxYears';
 
-// Initial Data
-const INITIAL_YEARS = [2025,2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017];
+// Initial Data (real tax rows preserved pending live Spoke migration)
 const INITIAL_DATA = [
     {
         id: 'w2',
@@ -184,8 +184,22 @@ const TaxDashboard = () => {
     // --- V2 State: Normalized Data ---
     const [coa, setCoa] = useState([]); // List of Account Objects
     const [entries, setEntries] = useState({}); // Map: "accountId-year" -> value
-    const [years, setYears] = useState(INITIAL_YEARS); // Still keep years configurable or derived?
+    const { years: syncedYears, addYear: persistTaxYear } = useTaxYears();
+    const [years, setYears] = useState(() => syncedYears || []); // Synced with useTaxYears
     const [legacyTaxData, setLegacyTaxData] = useState(INITIAL_DATA); // Legacy holder, replaced by 'sections' usage
+
+    useEffect(() => {
+        if (Array.isArray(syncedYears) && syncedYears.length > 0) {
+            setYears(syncedYears);
+            setColWidths(prev => {
+                const next = { ...prev };
+                syncedYears.forEach(y => {
+                    if (next[y] === undefined) next[y] = 120;
+                });
+                return next;
+            });
+        }
+    }, [syncedYears]);
     
     // Derived for UI Rendering (Group by Section)
     const sections = useMemo(() => {
@@ -264,7 +278,7 @@ const TaxDashboard = () => {
 
     const [colWidths, setColWidths] = useState(() => {
         const widths = { label: 200 };
-        INITIAL_YEARS.forEach(y => widths[y] = 120);
+        (syncedYears || []).forEach(y => widths[y] = 120);
         return widths;
     });
 
@@ -512,11 +526,15 @@ const TaxDashboard = () => {
         }
     };
 
-    const handleAddYear = () => {
-        const newYear = Math.max(...years) + 1;
-        setYears([newYear, ...years]);
+    const handleAddYear = async () => {
+        const newYear = (years.length > 0 ? Math.max(...years) : new Date().getFullYear()) + 1;
+        setYears(prev => (prev.includes(newYear) ? prev : [newYear, ...prev]));
         setColWidths(prev => ({ ...prev, [newYear]: 120 }));
-        // No need to update data rows specifically as accessing undefined key returns undefined, which we handle
+        try {
+            await persistTaxYear({ year: newYear });
+        } catch (err) {
+            console.warn('Failed to persist added tax year:', err);
+        }
     };
 
     const handleAddRow = () => {
@@ -1287,7 +1305,7 @@ const TaxDashboard = () => {
                                         )}>
                                             <Bot className="size-4" />
                                             CloudBot
-                                            <span className="text-[10px] uppercase font-mono bg-black/5 dark:bg-white/10 px-1 rounded ml-1">
+                                            <span className="text-[10px] font-mono bg-black/5 dark:bg-white/10 px-1 rounded ml-1">
                                                 {agentStatus.error ? 'Offline' : (agentStatus.isLoading ? 'Working' : 'Ready')}
                                             </span>
                                         </div>

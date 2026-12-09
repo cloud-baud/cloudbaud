@@ -91,7 +91,7 @@ function YearSidebar({ years, selectedYear, onSelectYear, onCreateYear, isCreati
     return (
         <aside className="w-48 flex-shrink-0 flex flex-col border-r border-border bg-muted/30 h-full">
             <div className="px-4 py-3 border-b border-border flex items-center justify-between">
-                <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Years</span>
+                <span className="text-xs font-semibold text-muted-foreground">Years</span>
                 <button
                     onClick={onCreateYear}
                     disabled={isCreating}

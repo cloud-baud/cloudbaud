@@ -207,7 +207,7 @@ const CompactStatCard = ({ label, value, icon: LucideIcon, color = "text-brand-b
       </div>
       <div className="flex items-baseline gap-2">
           <span className="text-sm font-bold text-slate-900 dark:text-white">{value}</span>
-          <span className="text-[11px] font-medium text-slate-500 uppercase tracking-wide">{label}</span>
+          <span className="text-[11px] font-medium text-slate-500 tracking-wide">{label}</span>
       </div>
   </div>
 );

@@ -48,9 +48,8 @@ const AuthRedirector = () => {
                 return;
             }
 
-            // 2. Logged-in landing: if user lands on / or /login, send to /collaboration
-            // This makes http://localhost:17117/ show as http://localhost:17117/collaboration when logged in
-            const isLandingRoute = location.pathname === '/' || location.pathname === '/login';
+            // 2. Logged-in landing: if user lands on /login, send to /collaboration
+            const isLandingRoute = location.pathname === '/login';
             if (isLandingRoute) {
                 redirectedRef.current = true;
                 console.log('[AuthRedirector] Logged user on landing route, redirecting to /collaboration...');

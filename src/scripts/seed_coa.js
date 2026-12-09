@@ -11,12 +11,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = repoRoot;
 
-// Connect to PROD (mvyavzjzdinelcufpzek)
-const projectUrl = process.env.VITE_SUPABASE_URL_PROD;
-const dbPassword = process.env.VITE_SUPABASE_DB_PASSWORD_PROD;
+// Connect to Spoke DB using server-only env vars
+const projectUrl = process.env.CLOUDBAUD_SUPABASE_SPOKE_URL || process.env.SUPABASE_URL_PROD;
+const dbPassword = process.env.CLOUDBAUD_SUPABASE_SPOKE_DB_PASSWORD || process.env.SUPABASE_DB_PASSWORD_PROD;
 
 if (!projectUrl || !dbPassword) {
-    console.error("❌ Missing Supabase credentials in .env.test (or .env)");
+    console.error("❌ Missing CLOUDBAUD_SUPABASE_SPOKE_URL or CLOUDBAUD_SUPABASE_SPOKE_DB_PASSWORD in .env");
     process.exit(1);
 }
 

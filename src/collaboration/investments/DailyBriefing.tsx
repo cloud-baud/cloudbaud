@@ -200,7 +200,7 @@ export default function DailyBriefing() {
           <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-6 py-4 lg:px-10">
             <div className="flex items-center gap-5">
               <div className="flex items-center gap-2.5">
-                <div className="grid h-8 w-8 place-items-center rounded-xl bg-slate-900 text-[11px] font-black tracking-widest text-white dark:bg-white dark:text-slate-900">
+                <div className="grid h-8 w-8 place-items-center rounded-xl bg-slate-900 text-[11px] font-black text-white dark:bg-white dark:text-slate-900">
                   CB
                 </div>
                 <span className="text-[15px] font-semibold tracking-tight">CloudBaud</span>
@@ -297,7 +297,7 @@ export default function DailyBriefing() {
 
                 <p className="mt-3 line-clamp-2 text-[12px] leading-5 text-slate-600 dark:text-slate-400">{m.note}</p>
                 <div className="mt-3 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
-                  <span className="font-mono text-[10px] uppercase tracking-wide text-slate-400">{m.source}</span>
+                  <span className="font-mono text-[10px] tracking-wide text-slate-400">{m.source}</span>
                   <span className="text-[10px] text-slate-400">live</span>
                 </div>
               </div>
@@ -346,7 +346,7 @@ export default function DailyBriefing() {
               <div className="mb-6 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-5 dark:border-slate-800">
                 <div>
                   <h2 className="text-[18px] font-semibold tracking-tight">Daily Briefing — Sep 29, 2026</h2>
-                  <p className="mt-1 font-mono text-[11px] uppercase tracking-wide text-slate-500">Markets • Crypto • Rates • Energy • Meta • Calendar</p>
+                  <p className="mt-1 font-mono text-[11px] tracking-wide text-slate-500">Markets • Crypto • Rates • Energy • Meta • Calendar</p>
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
@@ -355,7 +355,7 @@ export default function DailyBriefing() {
               </div>
 
               <div className="prose prose-slate max-w-none prose-p:text-[14px] prose-p:leading-6 prose-p:text-slate-700 dark:prose-invert dark:prose-p:text-slate-300 prose-headings:tracking-tight">
-                <h3 className="text-[13px] font-semibold uppercase tracking-widest text-slate-500">1. Markets Today</h3>
+                <h3 className="text-[13px] font-semibold text-slate-500">1. Markets Today</h3>
                 <p>
                   Equities closed lower to start the final week of Q3. S&P 500 finished at <span className="font-mono font-medium">7,683.69 (-0.77%)</span> and Nasdaq
                   at <span className="font-mono font-medium">26,820 (-0.90%)</span> as long-end yields re-accelerated. Breadth was weak: 71% of S&P constituents
@@ -365,33 +365,33 @@ export default function DailyBriefing() {
                   Intraday high 7,744.2 → close near lows. VIX +8.4% to 18.7. Net flow: systematic de-grossing into month-end rebalance.
                 </p>
 
-                <h3 className="mt-8 text-[13px] font-semibold uppercase tracking-widest text-slate-500">2. Bitcoin & Crypto</h3>
+                <h3 className="mt-8 text-[13px] font-semibold text-slate-500">2. Bitcoin & Crypto</h3>
                 <p>
                   Bitcoin at <span className="font-mono font-medium">$83,734 (-1.24%)</span> tracking Nasdaq beta of ~1.3. ETH $3,021 (-1.8%), SOL outperforming at
                   $142 (-0.4%). No liquidation cascade; open interest flat. Coinbase spot volume -12% d/d. Key level: $82k 50-day MA — a break opens $79.5k gap.
                 </p>
 
-                <h3 className="mt-8 text-[13px] font-semibold uppercase tracking-widest text-slate-500">3. Fed & Rates</h3>
+                <h3 className="mt-8 text-[13px] font-semibold text-slate-500">3. Fed & Rates</h3>
                 <p>
                   Fed Funds held at <span className="font-mono font-medium">3.75–4.00%</span>. Fed speakers last week leaned hawkish: Waller noted “no urgency to cut
                   while labor holds.” Market now prices 1 cut in 2026 vs 2 last week. Real 10Y yield ~2.35%, highest since Oct 2008.
                 </p>
 
-                <h3 className="mt-8 text-[13px] font-semibold uppercase tracking-widest text-slate-500">4. 10-Year & Dollar</h3>
+                <h3 className="mt-8 text-[13px] font-semibold text-slate-500">4. 10-Year & Dollar</h3>
                 <p>
                   US10Y closed at <span className="font-mono font-medium">5.241%</span>, a 19-year high (last seen Jul 2007). Bear steepener: 2s10s at -12bps from -34bps.
                   DXY at <span className="font-mono font-medium">101.21 (+0.33%)</span>. Mechanism: term premium repricing on larger Treasury issuance + stronger
                  -than-expected Q3 GDP nowcast (2.9%).
                 </p>
 
-                <h3 className="mt-8 text-[13px] font-semibold uppercase tracking-widest text-slate-500">5. Energy</h3>
+                <h3 className="mt-8 text-[13px] font-semibold text-slate-500">5. Energy</h3>
                 <p>
                   Brent <span className="font-mono font-medium">$106.10 (+0.89%)</span> / WTI <span className="font-mono font-medium">$94.00 (+1.1%)</span>. Spread
                   widens on Red Sea risk premium and OECD inventories at 5-year lows. US production 13.4mbpd flat. Refinery runs 91%. CloudBaud energy model: $100
                   Brent remains base case for Q4.
                 </p>
 
-                <h3 className="mt-8 text-[13px] font-semibold uppercase tracking-widest text-slate-500">6. Meta Platforms Deep Dive</h3>
+                <h3 className="mt-8 text-[13px] font-semibold text-slate-500">6. Meta Platforms Deep Dive</h3>
                 <p>
                   Meta closed $782.44, down 0.42% vs S&P -0.77% (alpha +35bps). Ad checks: Andromeda rollout lifting ROAS in e-com vertical. Consensus target{" "}
                   <span className="font-mono font-medium">$799.17</span> implies 2.1% upside. Bull case Jefferies $875 (AI ad tools + Advantage+ growth). Bear
@@ -407,7 +407,7 @@ export default function DailyBriefing() {
                   <span className="font-semibold">Watch:</span> Meta Connect Oct 8–9. Expect Orion consumer prototype pricing. Options flow shows $800 calls bid for Oct 10 expiry.
                 </div>
 
-                <h3 className="mt-8 text-[13px] font-semibold uppercase tracking-widest text-slate-500">7. What Next</h3>
+                <h3 className="mt-8 text-[13px] font-semibold text-slate-500">7. What Next</h3>
                 <p>
                   Jobs week is catalyst. JOLTS tomorrow (est. 7.2M), ADP Wed, ISM Thu, NFP Fri (est. +145k, 4.2% unemp). 10Y above 5.25% forces CTA selling in
                   NQ. Maintain barbell: short-duration cash 5.3% + quality megacap with FCF yield &gt; 4%.
@@ -426,7 +426,7 @@ export default function DailyBriefing() {
             {/* SIDEBAR */}
             <aside className="flex flex-col gap-4">
               <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900/70">
-                <h4 className="text-[12px] font-semibold uppercase tracking-widest text-slate-500">Upcoming Events</h4>
+                <h4 className="text-[12px] font-semibold text-slate-500">Upcoming Events</h4>
                 <div className="mt-4 space-y-4">
                   <div className="flex gap-3">
                     <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-[11px] font-bold text-white dark:bg-white dark:text-slate-900">
@@ -461,7 +461,7 @@ export default function DailyBriefing() {
                 </div>
 
                 <div className="mt-5 rounded-xl bg-slate-50 p-3 dark:bg-slate-800/50">
-                  <div className="font-mono text-[11px] font-medium uppercase tracking-wide text-slate-500">Jobs week playbook</div>
+                  <div className="font-mono text-[11px] font-medium tracking-wide text-slate-500">Jobs week playbook</div>
                   <p className="mt-1.5 text-[12px] leading-5 text-slate-600 dark:text-slate-400">
                     If JOLTS &gt; 7.4M → 10Y tests 5.35% → fade NQ longs. If &lt; 7.0M → risk-on, buy dips in META/MSFT.
                   </p>
@@ -469,7 +469,7 @@ export default function DailyBriefing() {
               </div>
 
               <div className="rounded-2xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900/70">
-                <h4 className="text-[12px] font-semibold uppercase tracking-widest text-slate-500">Quick Actions</h4>
+                <h4 className="text-[12px] font-semibold text-slate-500">Quick Actions</h4>
                 <div className="mt-4 grid gap-2">
                   <button
                     onClick={() => {
@@ -512,7 +512,9 @@ export default function DailyBriefing() {
 
                 <div className="mt-5 border-t border-slate-100 pt-4 dark:border-slate-800">
                   <div className="text-[12px] font-medium">Digest scheduler</div>
-                  <p className="mt-1 text-[11px] leading-4 text-slate-500">Runs at http://localhost:17117/collaboration/investments via cron.</p>
+                  <p className="mt-1 text-[11px] leading-4 text-brand-muted">
+                    Runs at {typeof window !== 'undefined' ? `${window.location.origin}/collaboration/investments` : '/collaboration/investments'} via cron.
+                  </p>
                   <div className="mt-3 flex gap-2">
                     <span className="rounded-full bg-slate-900 px-2.5 py-1 text-[11px] text-white dark:bg-white dark:text-slate-900">Daily 7:15 AM ET</span>
                     <span className="rounded-full border border-slate-200 px-2.5 py-1 text-[11px] text-slate-600 dark:border-slate-700 dark:text-slate-400">Slack #investments</span>
@@ -521,7 +523,7 @@ export default function DailyBriefing() {
               </div>
 
               <div className="rounded-2xl bg-[#0ea5e9] p-5 text-white">
-                <div className="text-[11px] font-semibold uppercase tracking-widest text-white/70">CloudBaud Intelligence</div>
+                <div className="text-[11px] font-semibold text-white/70">CloudBaud Intelligence</div>
                 <p className="mt-2 text-[13px] font-medium leading-5">
                   This page is generated from <span className="font-mono">/api/investments/daily</span>. Swap mock with live Bloomberg + FRED.
                 </p>
@@ -552,8 +554,8 @@ export default function DailyBriefing() {
             </div>
           </footer>
 
-          <div className="mx-auto mt-6 max-w-[1600px] pb-10 text-center font-mono text-[10px] uppercase tracking-widest text-slate-400">
-            CloudBaud.com • Investments • Sep 29 2026 • Built for localhost:17117 • No placeholder images • Pure Tailwind
+          <div className="mx-auto mt-6 max-w-[1600px] pb-10 text-center font-mono text-[10px] text-brand-muted">
+            Investments • Daily Briefing
           </div>
         </main>
       </div>

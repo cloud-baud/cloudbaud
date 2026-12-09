@@ -1,4 +1,9 @@
 import { supabase } from '@/shared/lib/supabase';
+import {
+    listSpokeEntities,
+    saveSpokeEntity,
+    updateSpokeEntity,
+} from '@/shared/lib/spokeEntitiesClient';
 
 // --- Auth Helper ---
 async function getUser() {
@@ -8,38 +13,24 @@ async function getUser() {
 }
 
 // ============================================================
-// WORKSPACE TREE
+// WORKSPACE TREE (saas.entities, entity_type = 'workspace')
 // ============================================================
 
-/**
- * Get the full workspace hierarchy tree.
- * Returns flat list ordered for tree rendering.
- */
 export async function getWorkspaceTree() {
     await getUser();
-    const { data, error } = await supabase
-        .from('workspaces')
-        .select('*')
-        .order('sort_order', { ascending: true });
-
-    if (error) throw error;
-    return data || [];
+    const items = await listSpokeEntities('workspace', { limit: 500 });
+    return items.sort((a, b) => Number(a.sort_order ?? 100) - Number(b.sort_order ?? 100));
 }
 
-/**
- * Build a nested tree from flat workspace list.
- * @param {Array} workspaces - flat list from getWorkspaceTree()
- * @returns {Object} nested tree with children arrays
- */
 export function buildTree(workspaces) {
     const map = {};
     const roots = [];
 
-    workspaces.forEach(ws => {
+    workspaces.forEach((ws) => {
         map[ws.id] = { ...ws, children: [] };
     });
 
-    workspaces.forEach(ws => {
+    workspaces.forEach((ws) => {
         if (ws.parent_id && map[ws.parent_id]) {
             map[ws.parent_id].children.push(map[ws.id]);
         } else if (!ws.parent_id) {
@@ -50,183 +41,128 @@ export function buildTree(workspaces) {
     return roots;
 }
 
-/**
- * Resolve a workspace UUID from a route path.
- * e.g. "/workspace/finance/taxes" → UUID of the Tax site
- */
 export async function resolveWorkspaceFromRoute(routePath) {
     await getUser();
-    const { data, error } = await supabase
-        .from('workspaces')
-        .select('id, name, type, slug, route')
-        .eq('route', routePath)
-        .single();
-
-    if (error) {
-        // Try partial match — strip trailing slashes and query params
-        const cleanPath = routePath.split('?')[0].replace(/\/$/, '');
-        const { data: fallback } = await supabase
-            .from('workspaces')
-            .select('id, name, type, slug, route')
-            .eq('route', cleanPath)
-            .single();
-        return fallback || null;
-    }
-    return data;
+    const items = await listSpokeEntities('workspace', { limit: 500 });
+    const exact = items.find((w) => w.route === routePath);
+    if (exact) return exact;
+    const cleanPath = String(routePath || '').split('?')[0].replace(/\/$/, '');
+    return items.find((w) => w.route === cleanPath) || null;
 }
 
 // ============================================================
-// WORKSPACE MEMBERS
+// WORKSPACE MEMBERS (saas.entities, entity_type = 'workspace_member')
 // ============================================================
 
-/**
- * Invite a CRM contact to a workspace.
- * @param {string} workspaceId - UUID of the workspace
- * @param {string} contactId - UUID of the CRM contact
- * @param {string} role - 'viewer' | 'editor' | 'admin'
- */
 export async function inviteContact(workspaceId, contactId, role = 'viewer') {
     const user = await getUser();
-    const { data, error } = await supabase
-        .from('workspace_members')
-        .insert({
-            workspace_id: workspaceId,
-            contact_id: contactId,
-            invited_by: user.id,
-            role,
-            status: 'pending',
-        })
-        .select()
-        .single();
-
-    if (error) throw error;
-    return data;
+    return saveSpokeEntity('workspace_member', {
+        workspace_id: workspaceId,
+        contact_id: contactId,
+        invited_by: user.id,
+        role,
+        status: 'pending',
+        invited_at: new Date().toISOString(),
+    }, {
+        name: `member-${workspaceId}-${contactId}`,
+        slug: `wsm-${workspaceId}-${contactId}`,
+        parent_id: workspaceId,
+    });
 }
 
-/**
- * Get all members of a workspace.
- * Joins with contacts table to get names.
- */
 export async function getWorkspaceMembers(workspaceId) {
     await getUser();
-    const { data, error } = await supabase
-        .from('workspace_members')
-        .select(`
-            *,
-            contact:contacts(id, name, email, company, title)
-        `)
-        .eq('workspace_id', workspaceId)
-        .in('status', ['pending', 'active'])
-        .order('invited_at', { ascending: false });
-
-    if (error) throw error;
-    return data || [];
+    const [members, contacts] = await Promise.all([
+        listSpokeEntities('workspace_member', { limit: 500 }),
+        listSpokeEntities('contact', { limit: 500 }),
+    ]);
+    const contactMap = new Map(contacts.map((c) => [c.id, c]));
+    return members
+        .filter((m) => m.workspace_id === workspaceId && ['pending', 'active'].includes(m.status))
+        .map((m) => ({
+            ...m,
+            contact: contactMap.get(m.contact_id) || null,
+        }))
+        .sort((a, b) => String(b.invited_at || '').localeCompare(String(a.invited_at || '')));
 }
 
-/**
- * Accept an invitation (called by the invited user).
- */
 export async function acceptInvite(memberId) {
     const user = await getUser();
-    const { data, error } = await supabase
-        .from('workspace_members')
-        .update({ status: 'active', user_id: user.id, accepted_at: new Date().toISOString() })
-        .eq('id', memberId)
-        .select()
-        .single();
-
-    if (error) throw error;
-    return data;
+    return updateSpokeEntity(memberId, 'workspace_member', {
+        status: 'active',
+        user_id: user.id,
+        accepted_at: new Date().toISOString(),
+    });
 }
 
-/**
- * Revoke access for a member.
- */
 export async function revokeAccess(memberId) {
     await getUser();
-    const { data, error } = await supabase
-        .from('workspace_members')
-        .update({ status: 'revoked' })
-        .eq('id', memberId)
-        .select()
-        .single();
-
-    if (error) throw error;
-    return data;
+    return updateSpokeEntity(memberId, 'workspace_member', { status: 'revoked' });
 }
 
 // ============================================================
-// WORKSPACE MESSAGES
+// WORKSPACE MESSAGES (saas.entities, entity_type = 'workspace_message')
 // ============================================================
 
-/**
- * Get messages for a workspace (with pagination).
- * @param {string} workspaceId - UUID
- * @param {number} limit - default 50
- * @param {number} offset - default 0
- */
 export async function getWorkspaceMessages(workspaceId, limit = 50, offset = 0) {
     await getUser();
-    const { data, error } = await supabase
-        .from('workspace_messages')
-        .select('*')
-        .eq('workspace_id', workspaceId)
-        .order('created_at', { ascending: true })
-        .range(offset, offset + limit - 1);
-
-    if (error) throw error;
-    return data || [];
+    const all = await listSpokeEntities('workspace_message', { limit: 500 });
+    const filtered = all
+        .filter((m) => m.workspace_id === workspaceId)
+        .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
+    return filtered.slice(offset, offset + limit);
 }
 
-/**
- * Send a message to a workspace.
- */
 export async function sendMessage(workspaceId, content, messageType = 'text') {
     const user = await getUser();
-    const { data, error } = await supabase
-        .from('workspace_messages')
-        .insert({
-            workspace_id: workspaceId,
-            sender_id: user.id,
-            content,
-            message_type: messageType,
-        })
-        .select()
-        .single();
-
-    if (error) throw error;
-    return data;
+    return saveSpokeEntity('workspace_message', {
+        workspace_id: workspaceId,
+        sender_id: user.id,
+        content,
+        message_type: messageType,
+    }, {
+        name: `msg-${workspaceId}-${Date.now()}`,
+        parent_id: workspaceId,
+    });
 }
 
-/**
- * Subscribe to real-time messages for a workspace.
- * Returns a channel that can be unsubscribed.
- */
 export function subscribeToMessages(workspaceId, onMessage) {
-    const channel = supabase
-        .channel(`workspace-${workspaceId}`)
-        .on(
-            'postgres_changes',
-            {
-                event: 'INSERT',
-                schema: 'public',
-                table: 'workspace_messages',
-                filter: `workspace_id=eq.${workspaceId}`,
-            },
-            (payload) => {
-                onMessage(payload.new);
-            }
-        )
-        .subscribe();
+    let lastSeenIds = new Set();
+    let active = true;
 
-    return channel;
+    const poll = async () => {
+        if (!active) return;
+        try {
+            const msgs = await getWorkspaceMessages(workspaceId, 50, 0);
+            if (lastSeenIds.size === 0) {
+                msgs.forEach((m) => lastSeenIds.add(m.id));
+            } else {
+                for (const m of msgs) {
+                    if (!lastSeenIds.has(m.id)) {
+                        lastSeenIds.add(m.id);
+                        onMessage(m);
+                    }
+                }
+            }
+        } catch {
+            // Ignore transient poll errors
+        }
+    };
+
+    void poll();
+    const timer = setInterval(poll, 5000);
+    return {
+        unsubscribe: () => {
+            active = false;
+            clearInterval(timer);
+        },
+    };
 }
 
-/**
- * Unsubscribe from a workspace channel.
- */
 export function unsubscribeFromMessages(channel) {
-    if (channel) {
+    if (channel && typeof channel.unsubscribe === 'function') {
+        channel.unsubscribe();
+    } else if (channel) {
         supabase.removeChannel(channel);
     }
 }

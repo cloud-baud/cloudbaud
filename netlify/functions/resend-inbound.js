@@ -84,8 +84,9 @@ export async function handler(event) {
       };
     }
 
-    const supabaseUrl = process.env.SUPABASE_URL;
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const appSlug = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
+    const supabaseUrl = process.env.CLOUDBAUD_SUPABASE_SPOKE_URL || process.env.SUPABASE_URL;
+    const serviceRoleKey = process.env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
 
     if (!supabaseUrl || !serviceRoleKey) {
       return {
@@ -115,28 +116,62 @@ export async function handler(event) {
     const receivedAt = data.received_at || payload.created_at || new Date().toISOString();
 
     const supabase = createClient(supabaseUrl, serviceRoleKey);
+    const commSlug = `comm-${String(messageId || Date.now()).replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 100)}`;
+    const commPayload = {
+      kind: 'communication',
+      provider: 'resend',
+      direction: 'inbound',
+      event_type: eventType,
+      message_id: messageId,
+      thread_key: deriveThreadKey({ messageId, inReplyTo, subject }),
+      from_email: fromEmail,
+      from_name: fromName,
+      to_emails: toEmails,
+      cc_emails: ccEmails,
+      bcc_emails: bccEmails,
+      subject,
+      text_body: textBody,
+      html_body: htmlBody,
+      raw_payload: payload,
+      received_at: receivedAt
+    };
 
     const { data: insertResult, error } = await supabase
-      .from('communications_inbox')
-      .insert({
-        provider: 'resend',
-        direction: 'inbound',
-        event_type: eventType,
-        message_id: messageId,
-        thread_key: deriveThreadKey({ messageId, inReplyTo, subject }),
-        from_email: fromEmail,
-        from_name: fromName,
-        to_emails: toEmails,
-        cc_emails: ccEmails,
-        bcc_emails: bccEmails,
-        subject,
-        text_body: textBody,
-        html_body: htmlBody,
-        raw_payload: payload,
-        received_at: receivedAt
-      })
+      .schema('saas')
+      .from('entities')
+      .upsert(
+        {
+          app_slug: appSlug,
+          entity_type: 'communication',
+          slug: commSlug,
+          name: subject,
+          is_active: true,
+          data: commPayload
+        },
+        { onConflict: 'app_slug,entity_type,slug' }
+      )
       .select('id')
       .single();
+
+    if (!error && insertResult?.id) {
+      await supabase
+        .schema('saas')
+        .from('events')
+        .insert({
+          app_slug: appSlug,
+          entity_id: insertResult.id,
+          entity_type: 'communication',
+          entity_slug: commSlug,
+          event_type: eventType,
+          actor: fromEmail || 'resend-webhook',
+          payload: {
+            kind: 'inbound_email',
+            message_id: messageId,
+            subject,
+            received_at: receivedAt
+          }
+        });
+    }
 
     if (error) {
       console.error('Failed to persist inbound email:', error);

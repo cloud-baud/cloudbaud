@@ -22,6 +22,8 @@ import {
   X
 } from 'lucide-react';
 import { getChartOfAccounts, getTaxEntries, getMyDocuments, updateTaxCell } from './api/taxService';
+import { fetchTaxDriveLinks, getCachedTaxDriveLinks, saveTaxDriveLinks, closeActiveTaxDriveLink } from './api/taxDriveLinksService';
+import { useTaxYears } from './hooks/useTaxYears';
 import AnnotationReviewPanel from './components/AnnotationReviewPanel';
 import TaxRibbon from './components/TaxRibbon';
 import Form1040ReturnPane from './components/Form1040ReturnPane';
@@ -32,78 +34,8 @@ import { CONNECTED_TAX_NODES, findConnectedNode } from './data/taxNamedRanges';
 const WorkbenchContext = createContext(null);
 const useWorkbench = () => useContext(WorkbenchContext);
 
-const DEFAULT_SAMPLE_THREADS = {
-  'th_worksheet_row_Comfort Foods_2020': {
-    id: 'th_worksheet_row_Comfort Foods_2020',
-    targetType: 'worksheet_row',
-    targetId: 'Comfort Foods',
-    targetTitle: 'Biz Income - Comfort Foods (-$44,581.92)',
-    year: 2020,
-    status: 'pending',
-    comments: [
-      {
-        id: 'c1',
-        authorName: 'David Ramsey',
-        authorRole: 'CPA (External)',
-        authorInitials: 'DR',
-        text: 'Please provide the 1099-K and expense summary for Comfort Foods to substantiate the active loss offset against W-2 wages.',
-        createdAt: '2026-08-18T08:30:00Z',
-        decision: null
-      },
-      {
-        id: 'c2',
-        authorName: 'Jishnu',
-        authorRole: 'Owner',
-        authorInitials: 'JN',
-        text: 'Uploaded the Q4 expense ledger and 1099 statement to Supporting Docs. Material participation confirmed >500 hrs.',
-        createdAt: '2026-08-18T09:15:00Z',
-        decision: null
-      }
-    ]
-  },
-  'th_document_doc_w2_2020': {
-    id: 'th_document_doc_w2_2020',
-    targetType: 'document',
-    targetId: 'doc_w2_2020',
-    targetTitle: 'Form W-2 Wages Statement (2020)',
-    year: 2020,
-    status: 'accepted',
-    comments: [
-      {
-        id: 'c3',
-        authorName: 'David Ramsey',
-        authorRole: 'CPA (External)',
-        authorInitials: 'DR',
-        text: 'Box 1 ($69,549.66) and Box 2 Federal Withholdings verified against draft 1040 Line 1a.',
-        createdAt: '2026-08-18T09:20:00Z',
-        decision: 'accepted'
-      }
-    ]
-  },
-  'th_form_line_CloudBaud LLC_2020': {
-    id: 'th_form_line_CloudBaud LLC_2020',
-    targetType: 'form_line',
-    targetId: 'CloudBaud LLC',
-    targetTitle: 'Form 1040 Line 8 - CloudBaud LLC ($365,772.34)',
-    year: 2020,
-    status: 'pending',
-    comments: [
-      {
-        id: 'c4',
-        authorName: 'David Ramsey',
-        authorRole: 'CPA (External)',
-        authorInitials: 'DR',
-        text: 'Reviewing Section 199A QBI deduction calculations. Need confirmation on wages paid from LLC.',
-        createdAt: '2026-08-18T09:25:00Z',
-        decision: null
-      }
-    ]
-  }
-};
-
 const ALL_INITIAL_THREADS = {
   ...EXTRACTED_SHEET_THREADS,
-  ...DEFAULT_SAMPLE_THREADS
 };
 
 import ExcelWorksheetGrid from './components/ExcelWorksheetGrid';
@@ -115,6 +47,7 @@ import TaxWorkflowProgressBar from './components/TaxWorkflowProgressBar';
 function WorksheetPane({ onSelectAndSwitch }) {
   const { 
     year,
+    years,
     setYear,
     accounts, 
     entries, 
@@ -133,13 +66,22 @@ function WorksheetPane({ onSelectAndSwitch }) {
     activeConnectedNode,
     setActiveConnectedNode,
     hoveredConnectedNode,
-    setHoveredConnectedNode
+    setHoveredConnectedNode,
+    googleSheetUrl,
+    googleSheetName,
+    googleDriveFolderUrl,
+    recentDriveSheets,
+    localWorkbook,
+    onOpenLocalWorkbook,
+    onCloseCurrentFile,
+    onSaveDriveLinks
   } = useWorkbench();
 
   return (
     <div className="h-full flex flex-col bg-[#0b0f19] text-white text-xs border-r border-white/10 overflow-hidden">
       <ExcelWorksheetGrid
         year={year}
+        years={years}
         onYearChange={setYear}
         accounts={accounts}
         entries={entries}
@@ -160,6 +102,14 @@ function WorksheetPane({ onSelectAndSwitch }) {
         setActiveConnectedNode={setActiveConnectedNode}
         hoveredConnectedNode={hoveredConnectedNode}
         setHoveredConnectedNode={setHoveredConnectedNode}
+        googleSheetUrl={googleSheetUrl}
+        googleSheetName={googleSheetName}
+        googleDriveFolderUrl={googleDriveFolderUrl}
+        recentDriveSheets={recentDriveSheets}
+        localWorkbook={localWorkbook}
+        onOpenLocalWorkbook={onOpenLocalWorkbook}
+        onCloseCurrentFile={onCloseCurrentFile}
+        onSaveDriveLinks={onSaveDriveLinks}
       />
     </div>
   );
@@ -179,6 +129,8 @@ function DocsPane({ onSelectAndSwitch }) {
     threads,
     openReviewPanel,
     year,
+    years,
+    setYear,
     isDocsCollapsed,
     setIsDocsCollapsed,
     onTransferValue,
@@ -191,6 +143,8 @@ function DocsPane({ onSelectAndSwitch }) {
   return (
     <SupportingDocsViewerPane
       year={year}
+      years={years}
+      onYearChange={setYear}
       selectedCat={selectedCat}
       setSelectedCat={setSelectedCat}
       selectedDoc={selectedDoc}
@@ -325,12 +279,20 @@ const TAX_YEAR_ENTRIES_MAP = {
   ]
 };
 
+function getBaselineEntriesForYear(targetYear, accs = []) {
+  if (TAX_YEAR_ENTRIES_MAP[targetYear]) {
+    return TAX_YEAR_ENTRIES_MAP[targetYear];
+  }
+  return (accs || []).map((acc) => ({ category_id: acc.id, amount: 0 }));
+}
+
 /* ========================================================
    MAIN COMPONENT: FINANCE THREE PANE
    ======================================================== */
 export default function FinanceThreePane() {
   const [searchParams, setSearchParams] = useSearchParams();
   const urlYear = searchParams.get('year');
+  const { years, addYear, saving: isAddingYear } = useTaxYears();
   
   // Persisted Active Tax Year (defaults to 2022 instead of 2020)
   const [year, setYearState] = useState(() => {
@@ -390,6 +352,20 @@ export default function FinanceThreePane() {
     });
   };
 
+  const effectiveYears = useMemo(() => {
+    const set = new Set(years || []);
+    if (Number.isInteger(year) && year >= 1990 && year <= 2100) {
+      set.add(year);
+    }
+    return Array.from(set).sort((a, b) => b - a);
+  }, [years, year]);
+
+  const handleAddTaxYear = async (newYear) => {
+    const result = await addYear({ year: newYear });
+    setYear(Number(newYear));
+    return result;
+  };
+
   const [accounts, setAccounts] = useState([
     { id: '1', name: 'W2 Wages', type: 'INCOME' },
     { id: 'tax_withheld', name: 'Taxes Withheld', type: 'TAX_PAYMENT' },
@@ -398,7 +374,14 @@ export default function FinanceThreePane() {
     { id: '4', name: 'Home Office & Utilities', type: 'EXPENSE' },
     { id: '5', name: 'Professional Services / CPA', type: 'EXPENSE' }
   ]);
-  const [entries, setEntries] = useState(() => TAX_YEAR_ENTRIES_MAP[year] || TAX_YEAR_ENTRIES_MAP[2022]);
+  const [entries, setEntries] = useState(() => getBaselineEntriesForYear(year, [
+    { id: '1', name: 'W2 Wages', type: 'INCOME' },
+    { id: 'tax_withheld', name: 'Taxes Withheld', type: 'TAX_PAYMENT' },
+    { id: '2', name: 'Comfort Foods', type: 'EXPENSE' },
+    { id: '3', name: 'CloudBaud LLC', type: 'INCOME' },
+    { id: '4', name: 'Home Office & Utilities', type: 'EXPENSE' },
+    { id: '5', name: 'Professional Services / CPA', type: 'EXPENSE' }
+  ]));
   const [docs, setDocs] = useState([
     { id: 'doc_w2_2020', name: 'Form W-2 Wage Statement.pdf', file_name: 'W2_Wages_2020.pdf', type: 'PDF', created_at: '2026-08-18' },
     { id: 'doc_1099_comfort', name: 'Comfort Foods 1099-K & Ledger.pdf', file_name: 'ComfortFoods_Q4.pdf', type: 'PDF', created_at: '2026-08-18' },
@@ -496,18 +479,19 @@ export default function FinanceThreePane() {
     (async () => {
       try {
         const accs = await getChartOfAccounts();
+        const activeAccounts = accs && accs.length > 0 ? accs : accounts;
         if (accs && accs.length > 0) setAccounts(accs);
         const ents = await getTaxEntries(year);
         if (ents && ents.length > 0) {
           setEntries(ents);
         } else {
-          setEntries(TAX_YEAR_ENTRIES_MAP[year] || TAX_YEAR_ENTRIES_MAP[2022]);
+          setEntries(getBaselineEntriesForYear(year, activeAccounts));
         }
         const myDocs = await getMyDocuments(year);
         if (myDocs && myDocs.length > 0) setDocs(myDocs);
       } catch (e) {
         console.warn('Using local finance baseline data for year', year, e);
-        setEntries(TAX_YEAR_ENTRIES_MAP[year] || TAX_YEAR_ENTRIES_MAP[2022]);
+        setEntries(getBaselineEntriesForYear(year, accounts));
       }
     })();
   }, [year]);
@@ -546,6 +530,105 @@ export default function FinanceThreePane() {
       return 'googlesheet';
     }
   });
+
+  const [driveLinks, setDriveLinks] = useState(() => getCachedTaxDriveLinks());
+  const [localWorkbook, setLocalWorkbook] = useState(null);
+
+  useEffect(() => {
+    return () => {
+      if (localWorkbook?.url && localWorkbook.url.startsWith('blob:')) {
+        URL.revokeObjectURL(localWorkbook.url);
+      }
+    };
+  }, [localWorkbook]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const loaded = await fetchTaxDriveLinks();
+      if (!cancelled && loaded) {
+        setDriveLinks({
+          sheetUrl: loaded.sheetUrl || '',
+          sheetName: loaded.sheetName || '',
+          driveFolderUrl: loaded.driveFolderUrl || '',
+          recentSheets: loaded.recentSheets || [],
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleSaveDriveLinks = async (payload) => {
+    const result = await saveTaxDriveLinks({
+      ...payload,
+      recentSheets: payload?.recentSheets ?? driveLinks.recentSheets,
+    });
+    if (result?.ok) {
+      setDriveLinks({
+        sheetUrl: result.sheetUrl || '',
+        sheetName: result.sheetName || '',
+        driveFolderUrl: result.driveFolderUrl || '',
+        recentSheets: result.recentSheets || [],
+      });
+    }
+    return result;
+  };
+
+  const handleOpenLocalWorkbook = (file) => {
+    if (!file) return;
+    const objectUrl = URL.createObjectURL(file);
+    setLocalWorkbook((prev) => {
+      if (prev?.url && prev.url.startsWith('blob:')) {
+        URL.revokeObjectURL(prev.url);
+      }
+      return { url: objectUrl, name: file.name };
+    });
+    setActiveSheet('xlsx_master');
+  };
+
+  const handleCloseCurrentFile = async () => {
+    if (activeSheet === 'xlsx_master' && localWorkbook) {
+      setLocalWorkbook((prev) => {
+        if (prev?.url && prev.url.startsWith('blob:')) {
+          URL.revokeObjectURL(prev.url);
+        }
+        return null;
+      });
+      setActiveSheet('googlesheet');
+      return;
+    }
+    const result = await closeActiveTaxDriveLink({
+      driveFolderUrl: driveLinks.driveFolderUrl,
+      recentSheets: driveLinks.recentSheets,
+    });
+    if (result?.ok) {
+      setDriveLinks({
+        sheetUrl: '',
+        sheetName: '',
+        driveFolderUrl: result.driveFolderUrl || driveLinks.driveFolderUrl || '',
+        recentSheets: result.recentSheets || driveLinks.recentSheets || [],
+      });
+    }
+    setActiveSheet('googlesheet');
+  };
+
+  const handleOpenFilePicker = () => {
+    setActiveSheet('googlesheet');
+    if (typeof window !== 'undefined') {
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('tax_ribbon_open_file'));
+      }, 0);
+    }
+  };
+
+  const activeFileName =
+    activeSheet === 'xlsx_master'
+      ? localWorkbook?.name || 'Consolidated Tax Items Jishnu & Deepika Nath.xlsx'
+      : activeSheet === 'googlesheet'
+        ? driveLinks.sheetName || (driveLinks.sheetUrl ? 'Linked Google Sheet' : '')
+        : '';
 
   const setActiveSheet = (sheet) => {
     setActiveSheetState(sheet);
@@ -596,7 +679,9 @@ export default function FinanceThreePane() {
 
   const ctx = {
     year,
+    years: effectiveYears,
     setYear,
+    onAddYear: handleAddTaxYear,
     accounts,
     entries,
     docs,
@@ -621,12 +706,20 @@ export default function FinanceThreePane() {
     setIsFormCollapsed,
     activeSheet,
     setActiveSheet,
+    googleSheetUrl: driveLinks.sheetUrl,
+    googleSheetName: driveLinks.sheetName,
+    googleDriveFolderUrl: driveLinks.driveFolderUrl,
+    recentDriveSheets: driveLinks.recentSheets,
+    localWorkbook,
+    onOpenLocalWorkbook: handleOpenLocalWorkbook,
+    onCloseCurrentFile: handleCloseCurrentFile,
+    onSaveDriveLinks: handleSaveDriveLinks,
     onTransferValue: handleTransferValue
   };
 
   return (
     <WorkbenchContext.Provider value={ctx}>
-      <div className="h-screen w-full flex flex-col bg-[#050811] overflow-hidden">
+      <div className="flex-1 min-h-0 h-full w-full flex flex-col bg-[#050811] overflow-hidden">
         {/* MOBILE TABS */}
         <div className="md:hidden flex border-b border-white/10 bg-[#0f172a] text-white text-[13px] shrink-0">
           {[
@@ -650,7 +743,9 @@ export default function FinanceThreePane() {
         <div className="w-full shrink-0 border-b border-white/10">
           <TaxRibbon
             activeYear={year}
-            years={[2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017]}
+            years={effectiveYears}
+            onAddYear={handleAddTaxYear}
+            isAddingYear={isAddingYear}
             viewMode="three_pane"
             activeSheet={activeSheet}
             onActiveSheetChange={setActiveSheet}
@@ -677,6 +772,12 @@ export default function FinanceThreePane() {
             setHoveredConnectedNode={setHoveredConnectedNode}
             entries={entries}
             accounts={accounts}
+            googleSheetUrl={driveLinks.sheetUrl}
+            googleDriveFolderUrl={driveLinks.driveFolderUrl}
+            activeFileName={activeFileName}
+            hasOpenFile={Boolean(driveLinks.sheetUrl || localWorkbook)}
+            onOpenFile={handleOpenFilePicker}
+            onCloseFile={handleCloseCurrentFile}
           />
         </div>
 

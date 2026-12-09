@@ -2,9 +2,9 @@ import { PublicClientApplication } from "@azure/msal-browser";
 
 export const createMsalConfig = (customClientId) => ({
     auth: {
-        clientId: customClientId || localStorage.getItem('azure_client_id') || import.meta.env.VITE_AZURE_CLIENT_ID || "YOUR_CLIENT_ID_HERE",
-        authority: "https://login.microsoftonline.com/common",
-        redirectUri: window.location.origin + "/portal/settings",
+        clientId: customClientId || localStorage.getItem('azure_client_id') || import.meta.env.VITE_AZURE_CLIENT_ID || "",
+        authority: import.meta.env.VITE_AZURE_AUTHORITY || "https://login.microsoftonline.com/common",
+        redirectUri: window.location.origin + (import.meta.env.VITE_AZURE_CALLBACK_ROUTE || "/portal/settings"),
     },
     cache: {
         cacheLocation: "sessionStorage",

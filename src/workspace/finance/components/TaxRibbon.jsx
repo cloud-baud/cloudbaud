@@ -4,13 +4,15 @@ import {
     Save, FileDown, Upload, Printer, Bold, Italic,
     AlignLeft, AlignCenter, AlignRight,
     Columns, Rows, Eraser, Lock, LockOpen, Filter, Undo, Redo,
-    FileText, ChevronLeft, FileSpreadsheet, ListChecks,
+    FileText, ChevronLeft, FileSpreadsheet, ListChecks, FolderOpen,
     PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
     ExternalLink, CheckCircle2, AlertCircle, ShieldCheck,
-    Globe, Car, Home, Sliders, RotateCcw, Link2, MessageSquare, Table, Sparkles
+    Globe, Car, Home, Sliders, RotateCcw, Link2, MessageSquare, Table, Sparkles,
+    Plus, X, XCircle
 } from 'lucide-react';
 import { Ribbon } from 'synolic.core/blueprints';
 import TaxAssumptionsModal from './TaxAssumptionsModal';
+import { DEFAULT_TAX_YEARS } from '../api/taxYearsService';
 import {
     DEFAULT_TAX_ASSUMPTIONS,
     loadTaxAssumptions,
@@ -18,9 +20,10 @@ import {
     getAssumptionsForYear
 } from '../data/taxAssumptions';
 import { CONNECTED_TAX_NODES } from '../data/taxNamedRanges';
+import { TAX_DRIVE_FOLDER_URL, TAX_SHEET_URL } from '@/shared/lib/appConfig';
 
 const DOC_BASE = '/src/workspace/data/Documents - Taxes';
-const GDRIVE_URL = "https://drive.google.com/drive/folders/1bsHTGlWMp1j0fp_d2eDqiho1Ol0cMnzG?usp=sharing";
+const GDRIVE_URL = TAX_DRIVE_FOLDER_URL;
 
 const YEAR_DOCUMENTS = {
     2025: { docs: [] },
@@ -102,11 +105,13 @@ export { DOC_BASE, YEAR_DOCUMENTS };
  */
 export default function TaxRibbon({
     activeYear = 2022,
-    years = [2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017],
+    years = DEFAULT_TAX_YEARS,
     viewMode = 'three_pane',
     activeSheet = 'googlesheet',
     onActiveSheetChange,
     onYearChange,
+    onAddYear,
+    isAddingYear = false,
     onDocPreview,
     onSave,
     onOpenReturn,
@@ -121,12 +126,50 @@ export default function TaxRibbon({
     setHoveredConnectedNode,
     entries = [],
     accounts = [],
-    googleSheetUrl = "https://docs.google.com/spreadsheets/d/1QubZfLE5OC8RuhhljIBvj7dUeWN3UwefYxrtH0HSiGY/edit?usp=sharing"
+    googleSheetUrl = TAX_SHEET_URL,
+    googleDriveFolderUrl = TAX_DRIVE_FOLDER_URL,
+    activeFileName = '',
+    hasOpenFile = false,
+    onOpenFile,
+    onCloseFile
 }) {
     const [activeRibbonTab, setActiveRibbonTab] = useState('home');
     const [isAssumptionsModalOpen, setIsAssumptionsModalOpen] = useState(false);
+    const [showAddYearInput, setShowAddYearInput] = useState(false);
+    const [newYearValue, setNewYearValue] = useState('');
+    const [yearFeedback, setYearFeedback] = useState(null);
     const [assumptionsMatrix, setAssumptionsMatrix] = useState(() => loadTaxAssumptions());
     const [activeYearAssumptions, setActiveYearAssumptions] = useState(() => getAssumptionsForYear(activeYear));
+
+    const minYear = years.length > 0 ? Math.min(...years) : 2017;
+    const maxYear = years.length > 0 ? Math.max(...years) : 2025;
+    const suggestedNewYear = maxYear + 1;
+
+    const formatTimeWithZone = (date = new Date()) => {
+        try {
+            return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+        } catch {
+            return date.toISOString();
+        }
+    };
+
+    const handleInlineAddYearSubmit = async (e) => {
+        e.preventDefault();
+        if (!onAddYear) return;
+        const parsed = parseInt(newYearValue || String(suggestedNewYear), 10);
+        if (!Number.isInteger(parsed) || parsed < 1990 || parsed > 2100) {
+            setYearFeedback({ type: 'error', text: 'Enter year 1990–2100' });
+            return;
+        }
+        try {
+            await onAddYear(parsed);
+            setShowAddYearInput(false);
+            setNewYearValue('');
+            setYearFeedback({ type: 'ok', text: `Added ${parsed} (${formatTimeWithZone()})` });
+        } catch (err) {
+            setYearFeedback({ type: 'error', text: err?.message || 'Add year failed' });
+        }
+    };
 
     // Sync active year assumptions
     useEffect(() => {
@@ -199,7 +242,6 @@ export default function TaxRibbon({
     );
 
     const RIBBON_TABS = [
-        { id: 'file', label: 'File' },
         { id: 'home', label: 'Home / Worksheet' },
         { id: 'assumptions', label: '⚙️ Assumptions & FX' },
         { id: 'docs', label: 'Checklist (65 Docs)' },
@@ -207,11 +249,62 @@ export default function TaxRibbon({
         { id: 'view', label: 'View & Panes' },
     ];
 
+    const effectiveDriveUrl = googleDriveFolderUrl || GDRIVE_URL;
+    const fileMenu = [
+        {
+            id: 'file-open',
+            label: 'Open / Switch File…',
+            icon: FolderOpen,
+            title: 'Open another Google Drive Sheet or local Excel workbook',
+            onClick: onOpenFile,
+            disabled: !onOpenFile,
+        },
+        {
+            id: 'file-close',
+            label: 'Close Current File',
+            icon: XCircle,
+            title: activeFileName
+                ? `Close "${activeFileName}" (keeps file untouched in Google Drive)`
+                : 'Close current file',
+            onClick: onCloseFile,
+            disabled: !hasOpenFile || !onCloseFile,
+        },
+        {
+            id: 'file-save',
+            label: 'Save Changes',
+            icon: Save,
+            variant: 'primary',
+            title: 'Save all changes to Worksheet and Document cache',
+            onClick: onSave,
+            disabled: !onSave,
+        },
+        {
+            id: 'file-upload',
+            label: 'Upload File',
+            icon: Upload,
+            title: 'Upload Supporting Document or Spreadsheet',
+            onClick: onUpload,
+            disabled: !onUpload,
+        },
+        ...(effectiveDriveUrl
+            ? [
+                {
+                    id: 'file-drive-folder',
+                    label: 'Google Drive Tax Folder',
+                    icon: ExternalLink,
+                    title: 'Open linked Google Drive tax folder',
+                    onClick: () => window.open(effectiveDriveUrl, '_blank', 'noopener,noreferrer'),
+                },
+            ]
+            : []),
+    ];
+
     const assumptionsModal = (
             <TaxAssumptionsModal
                 isOpen={isAssumptionsModalOpen}
                 onClose={() => setIsAssumptionsModalOpen(false)}
                 activeYear={activeYear}
+                years={years}
                 onAssumptionsSaved={(updated) => {
                     setAssumptionsMatrix(updated);
                     setActiveYearAssumptions(getAssumptionsForYear(activeYear, updated));
@@ -269,7 +362,7 @@ export default function TaxRibbon({
                     <button
                         onClick={() => setIsAssumptionsModalOpen(true)}
                         className="hidden xl:flex items-center gap-2 px-2 py-0.5 bg-[#10192e] hover:bg-[#16223e] border border-blue-500/30 rounded text-[11px] font-mono transition shadow-sm shrink-0"
-                        title="Click to view & edit full 9-Year Tax Assumptions Matrix (2017–2025)"
+                        title={`Click to view & edit full ${years.length}-Year Tax Assumptions Matrix (${minYear}–${maxYear})`}
                     >
                         <span className="text-blue-300 font-semibold flex items-center gap-1">
                             <span>🇨🇦</span>
@@ -282,9 +375,9 @@ export default function TaxRibbon({
                         </span>
                     </button>
 
-                    {/* Tax Year Picker Dropdown */}
+                    {/* Tax Year Picker Dropdown + Inline Add Year */}
                     <div className="flex items-center gap-1 bg-[#060a14] px-2 py-0.5 rounded border border-white/15 shrink-0">
-                        <span className="text-[10px] text-white/50 font-semibold uppercase hidden sm:inline">Year:</span>
+                        <span className="text-[10px] text-white/50 font-semibold hidden sm:inline">Year:</span>
                         <select
                             value={activeYear}
                             onChange={(e) => onYearChange?.(parseInt(e.target.value, 10))}
@@ -296,57 +389,74 @@ export default function TaxRibbon({
                                 </option>
                             ))}
                         </select>
+                        {onAddYear && !showAddYearInput && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setNewYearValue(String(suggestedNewYear));
+                                    setYearFeedback(null);
+                                    setShowAddYearInput(true);
+                                }}
+                                className="ml-0.5 p-0.5 rounded hover:bg-white/10 text-blue-300 hover:text-white transition cursor-pointer"
+                                title="Add tax year"
+                                aria-label="Add tax year"
+                            >
+                                <Plus className="size-3.5" />
+                            </button>
+                        )}
+                        {onAddYear && showAddYearInput && (
+                            <form onSubmit={handleInlineAddYearSubmit} className="flex items-center gap-1 ml-1 pl-1 border-l border-white/15">
+                                <input
+                                    type="number"
+                                    min={1990}
+                                    max={2100}
+                                    value={newYearValue}
+                                    onChange={(e) => setNewYearValue(e.target.value)}
+                                    placeholder={String(suggestedNewYear)}
+                                    aria-label="New tax year"
+                                    autoFocus
+                                    className="w-14 bg-[#0b101c] border border-white/20 rounded px-1 py-0.5 text-xs font-mono text-white outline-none focus:border-blue-400"
+                                />
+                                <button
+                                    type="submit"
+                                    disabled={isAddingYear}
+                                    className="px-1.5 py-0.5 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-[10px] font-semibold cursor-pointer"
+                                >
+                                    {isAddingYear ? '...' : 'Add'}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setShowAddYearInput(false);
+                                        setYearFeedback(null);
+                                    }}
+                                    aria-label="Close add tax year"
+                                    title="Close"
+                                    className="p-0.5 rounded hover:bg-white/10 text-white/60 hover:text-white cursor-pointer"
+                                >
+                                    <X className="size-3" />
+                                </button>
+                            </form>
+                        )}
                     </div>
+                    {yearFeedback && (
+                        <span
+                            className="text-[10px] px-1.5 py-0.5 rounded border shrink-0"
+                            style={{
+                                borderColor: 'var(--border)',
+                                background: 'var(--bg-elevated)',
+                                color: yearFeedback.type === 'error' ? 'var(--status-error)' : 'var(--accent)',
+                            }}
+                        >
+                            {yearFeedback.text}
+                        </span>
+                    )}
         </div>
     );
 
     // Command bar content for the active tab (rendered by the Synolic Ribbon)
     const tabBody = (
         <>
-                {/* ── FILE TAB ── */}
-                {activeRibbonTab === 'file' && (
-                    <div className="flex items-center gap-3">
-                        <button
-                            onClick={onSave}
-                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-xs font-semibold flex items-center gap-1.5 shadow-sm transition"
-                            title="Save all changes to Worksheet and Document cache"
-                        >
-                            <Save className="size-3.5" />
-                            <span>Save Changes</span>
-                        </button>
-
-                        <button
-                            onClick={onUpload}
-                            className="px-2.5 py-1 bg-white/10 hover:bg-white/15 text-white rounded text-xs font-medium flex items-center gap-1.5 transition border border-white/10"
-                            title="Upload Supporting Document or Spreadsheet"
-                        >
-                            <Upload className="size-3.5 text-blue-400" />
-                            <span>Upload File</span>
-                        </button>
-
-                        <div className="h-5 w-px bg-white/10" />
-
-                        <button
-                            onClick={() => window.print()}
-                            className="px-2.5 py-1 bg-white/5 hover:bg-white/10 text-white/80 rounded text-xs font-medium flex items-center gap-1.5 transition"
-                            title="Print active worksheet or return"
-                        >
-                            <Printer className="size-3.5 text-slate-400" />
-                            <span>Print</span>
-                        </button>
-
-                        <a
-                            href={GDRIVE_URL}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="px-2.5 py-1 bg-blue-600/20 hover:bg-blue-600/30 text-blue-300 border border-blue-500/30 rounded text-xs font-medium flex items-center gap-1.5 transition"
-                        >
-                            <ExternalLink className="size-3.5" />
-                            <span>Google Drive Tax Folder</span>
-                        </a>
-                    </div>
-                )}
-
                 {/* ── HOME / WORKSHEET TAB ── */}
                 {activeRibbonTab === 'home' && (
                     <div className="flex items-center justify-between gap-3 w-full overflow-x-auto no-scrollbar">
@@ -371,7 +481,7 @@ export default function TaxRibbon({
                                     >
                                         <MessageSquare className="size-3 text-blue-400" />
                                         <span>Comments</span>
-                                        <span className="px-1 py-0.2 rounded bg-blue-500/30 text-[9px] font-mono text-blue-200">146</span>
+                                        <span className="px-1 py-0.2 rounded bg-blue-500/30 text-[10px] font-mono text-blue-200">146</span>
                                     </button>
 
                                     <button
@@ -391,16 +501,18 @@ export default function TaxRibbon({
                                         <span>Show Highlights</span>
                                     </button>
 
-                                    <a
-                                        href={googleSheetUrl}
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        className="text-[11px] px-2 py-1 bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/30 rounded flex items-center gap-1 font-semibold transition"
-                                        title="Open live Google Spreadsheet in new tab"
-                                    >
-                                        <ExternalLink className="size-3" />
-                                        <span>Open Sheet</span>
-                                    </a>
+                                    {googleSheetUrl && (
+                                        <a
+                                            href={googleSheetUrl}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="text-[11px] px-2 py-1 bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border border-emerald-500/30 rounded flex items-center gap-1 font-semibold transition"
+                                            title="Open live Google Spreadsheet in new tab"
+                                        >
+                                            <ExternalLink className="size-3" />
+                                            <span>Open Sheet</span>
+                                        </a>
+                                    )}
                                 </div>
                             ) : (
                                 <div className="flex items-center gap-2">
@@ -460,7 +572,7 @@ export default function TaxRibbon({
                                             }`}
                                             title={node.description}
                                         >
-                                            <span className="font-mono text-[9px] text-amber-300 bg-amber-950/80 px-1 rounded border border-amber-400/30 font-bold">
+                                            <span className="font-mono text-[10px] text-amber-300 bg-amber-950/80 px-1 rounded border border-amber-400/30 font-bold">
                                                 {cellCoord}
                                             </span>
                                             <span className="truncate max-w-[90px]">{node.title.split('(')[0]}</span>
@@ -566,7 +678,7 @@ export default function TaxRibbon({
                             className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold flex items-center gap-1.5 shadow-sm transition"
                         >
                             <Sliders className="size-3.5" />
-                            <span>Open 9-Year Assumptions Matrix (2017–2025)</span>
+                            <span>Open {years.length}-Year Assumptions Matrix ({minYear}–{maxYear})</span>
                         </button>
                     </div>
                 )}
@@ -678,6 +790,7 @@ export default function TaxRibbon({
             {assumptionsModal}
             <Ribbon
                 storageKey="cloudbaud-tax-ribbon"
+                fileMenu={fileMenu}
                 activeTabId={activeRibbonTab}
                 onTabChange={setActiveRibbonTab}
                 rightAction={rightAction}

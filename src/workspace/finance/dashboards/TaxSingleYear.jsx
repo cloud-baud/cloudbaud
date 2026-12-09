@@ -1130,7 +1130,7 @@ const TaxSingleYear = () => {
                             ? <ChevronRight className="size-4 text-white/80" />
                             : <ChevronDown className="size-4 text-white/80" />
                         }
-                        <h2 className="font-bold text-white tracking-wide uppercase" style={{ fontSize: 'inherit' }}>
+                        <h2 className="font-bold text-white tracking-wide" style={{ fontSize: 'inherit' }}>
                             {section.title}
                         </h2>
                     </div>
@@ -1151,16 +1151,16 @@ const TaxSingleYear = () => {
                                     <th className="w-20 py-1 px-1 text-center">
                                         <FileText className="size-3.5 mx-auto text-slate-400" />
                                     </th>
-                                    <th className="w-28 py-1 px-1.5 text-center font-semibold text-slate-500 dark:text-slate-300 uppercase tracking-wider whitespace-nowrap" style={{ fontSize: '0.8em' }}>
+                                    <th className="w-28 py-1 px-1.5 text-center font-semibold text-slate-500 dark:text-slate-300 whitespace-nowrap" style={{ fontSize: '0.8em' }}>
                                         Line
                                     </th>
-                                    <th className="py-1 px-2 text-left font-semibold text-slate-500 dark:text-slate-300 uppercase tracking-wider" style={{ fontSize: '0.85em' }}>
+                                    <th className="py-1 px-2 text-left font-semibold text-slate-500 dark:text-slate-300" style={{ fontSize: '0.85em' }}>
                                         Tax Item
                                     </th>
-                                    <th className="py-1 px-2 text-right font-semibold text-slate-500 dark:text-slate-300 uppercase tracking-wider w-32 border-r border-slate-200 dark:border-white/10" style={{ fontSize: '0.85em' }}>
+                                    <th className="py-1 px-2 text-right font-semibold text-slate-500 dark:text-slate-300 w-32 border-r border-slate-200 dark:border-white/10" style={{ fontSize: '0.85em' }}>
                                         Jishnu (Draft)
                                     </th>
-                                    <th className="py-1 px-2 text-right font-semibold text-slate-500 dark:text-slate-300 uppercase tracking-wider w-32" style={{ fontSize: '0.85em' }}>
+                                    <th className="py-1 px-2 text-right font-semibold text-slate-500 dark:text-slate-300 w-32" style={{ fontSize: '0.85em' }}>
                                         David (CPA)
                                     </th>
                                 </tr>
@@ -1406,7 +1406,7 @@ const TaxSingleYear = () => {
                                         key={section.id}
                                         onClick={() => setActiveSection(section.id)}
                                         className={cn(
-                                            "flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold uppercase tracking-wide whitespace-nowrap transition-all border",
+                                            "flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold tracking-wide whitespace-nowrap transition-all border",
                                             isActive
                                                 ? "text-white shadow-md scale-[1.02] border-transparent"
                                                 : "bg-white dark:bg-white/[0.05] text-slate-600 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-slate-400 dark:hover:border-white/20"
@@ -1633,7 +1633,7 @@ const TaxSingleYear = () => {
                                 </div>
                             ) : (
                                 <div className="flex flex-col h-full overflow-auto p-3">
-                                    <h3 className="font-bold text-slate-500 dark:text-slate-300 uppercase tracking-wider mb-3 px-1">
+                                    <h3 className="font-bold text-slate-500 dark:text-slate-300 mb-3 px-1">
                                         📎 Supporting Documents ({totalDocs})
                                     </h3>
                                     <div className="flex flex-col gap-3">
@@ -1662,7 +1662,7 @@ const TaxSingleYear = () => {
                                                             : <ChevronDown className="size-4 shrink-0" style={{ color: section.color }} />
                                                         }
                                                         <div className="w-1 h-4 rounded-full" style={{ backgroundColor: section.color }} />
-                                                        <span className="font-bold uppercase tracking-wide" style={{ color: section.color }}>
+                                                        <span className="font-bold tracking-wide" style={{ color: section.color }}>
                                                             {section.title}
                                                         </span>
                                                         <span className="text-slate-400 font-mono ml-auto" style={{ fontSize: '0.75em' }}>{docs.length}</span>

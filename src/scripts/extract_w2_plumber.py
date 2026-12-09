@@ -1,3 +1,4 @@
+import os
 import pdfplumber
 import sys
 
@@ -23,5 +24,8 @@ def extract_w2_with_plumber(pdf_path):
         return None
 
 if __name__ == "__main__":
-    pdf_path = r"d:\repos\cloudbaud.com\src\data\Documents - Taxes\2017\2017 W2.pdf"
+    pdf_path = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("TAX_W2_PATH", "")
+    if not pdf_path or not os.path.isfile(pdf_path):
+        print("Usage: python extract_w2_plumber.py <path-to-w2.pdf> (or set TAX_W2_PATH)", file=sys.stderr)
+        sys.exit(1)
     extract_w2_with_plumber(pdf_path)

@@ -1,40 +1,53 @@
-import { createClient } from '@supabase/supabase-js'
+import { createClient } from '@supabase/supabase-js';
+import { loadRootEnv } from './loadRootEnv.js';
 
-const supabaseUrl = 'https://mvyavzjzdinelcufpzek.supabase.co';
-const supabaseKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im12eWF2emp6ZGluZWxjdWZwemVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTM5NDU1ODcsImV4cCI6MjA2OTUyMTU4N30.ooo-nyhz_Tr0TjvLeU3Y8s-OtMDW4K6OiF04i5vAPAw';
+loadRootEnv();
+
+const supabaseUrl = process.env.VITE_CLOUDBAUD_SUPABASE_HUB_URL || process.env.VITE_SUPABASE_HUB_URL || '';
+const supabaseKey =
+  process.env.CLOUDBAUD_SUPABASE_HUB_SECRET_KEY ||
+  process.env.VITE_CLOUDBAUD_SUPABASE_HUB_PUBLISHABLE_KEY ||
+  '';
+const email = process.env.TEST_USER_EMAIL || '';
+const password = process.env.TEST_USER_PASSWORD || '';
+const fullName = process.env.TEST_USER_NAME || 'Test User';
+
+if (!supabaseUrl || !supabaseKey || !email || !password) {
+  console.error(
+    'Missing required env vars: VITE_CLOUDBAUD_SUPABASE_HUB_URL, CLOUDBAUD_SUPABASE_HUB_SECRET_KEY (or publishable key), TEST_USER_EMAIL, TEST_USER_PASSWORD.'
+  );
+  process.exit(1);
+}
 
 const supabase = createClient(supabaseUrl, supabaseKey);
 
 async function createTestUser() {
-    const email = 'jishnu.nath@outlook.com';
-    const password = 'TempPassword123!';
+  console.log(`Attempting to sign up user: ${email}`);
 
-    console.log(`Attempting to sign up user: ${email}`);
+  const { data, error } = await supabase.auth.signUp({
+    email,
+    password,
+    options: {
+      data: {
+        full_name: fullName,
+      },
+    },
+  });
 
-    const { data, error } = await supabase.auth.signUp({
-        email,
-        password,
-        options: {
-            data: {
-                full_name: 'Jishnu Nath'
-            }
-        }
-    });
+  if (error) {
+    console.error('Error creating user:', error.message);
+    return;
+  }
 
-    if (error) {
-        console.error('Error creating user:', error.message);
-        return;
-    }
+  console.log('Sign up result:', data);
 
-    console.log('Sign up result:', data);
-
-    if (data.user && data.user.identities && data.user.identities.length === 0) {
-        console.log('User likely already exists.');
-    } else if (data.user && !data.session) {
-        console.log('User created successfully. Please check email for confirmation link if enabled.');
-    } else if (data.session) {
-        console.log('User created and logged in!');
-    }
+  if (data.user && data.user.identities && data.user.identities.length === 0) {
+    console.log('User likely already exists.');
+  } else if (data.user && !data.session) {
+    console.log('User created successfully. Please check email for confirmation link if enabled.');
+  } else if (data.session) {
+    console.log('User created and logged in!');
+  }
 }
 
 createTestUser();

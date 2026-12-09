@@ -28,10 +28,14 @@ Page Map (identified from text extraction):
   P31:    Reconciliation Worksheet
 """
 import os
+import sys
 from pypdf import PdfReader, PdfWriter
 
-SRC = r"d:\repos\cloudbaud.com\src\data\Documents - Taxes\2017\Nath2017Form1040.pdf"
-OUT_DIR = os.path.dirname(SRC)
+SRC = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("TAX_PDF_PATH", "")
+if not SRC or not os.path.isfile(SRC):
+    print("Usage: python split_return.py <path-to-tax-return.pdf> (or set TAX_PDF_PATH)")
+    sys.exit(1)
+OUT_DIR = sys.argv[2] if len(sys.argv) > 2 else os.path.dirname(SRC)
 
 reader = PdfReader(SRC)
 print(f"Source: {os.path.basename(SRC)} ({len(reader.pages)} pages)")

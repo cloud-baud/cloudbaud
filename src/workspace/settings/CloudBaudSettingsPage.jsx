@@ -1,0 +1,612 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import {
+  Bot,
+  Boxes,
+  Check,
+  Copy,
+  Database,
+  GitBranch,
+  Key,
+  Moon,
+  Palette,
+  RefreshCw,
+  ShieldAlert,
+  Sun,
+  Terminal,
+  User,
+} from 'lucide-react';
+import { ThemeBrandingWorkspace } from 'synolic.core/blueprints';
+import { useAuth } from '@/shared/contexts/AuthContext';
+import { supabaseHub } from '@/shared/lib/supabase';
+import SettingsNavigationPage from './SettingsNavigationPage';
+
+const BLADE_META = {
+  profile: {
+    label: 'Profile & Roles',
+    category: 'General',
+    icon: User,
+    adminOnly: false,
+    filters: [
+      { label: 'Account Info', slug: 'account-info' },
+      { label: 'Credentials', slug: 'credentials' },
+      { label: 'Session History', slug: 'session-history' },
+    ],
+  },
+  theme: {
+    label: 'Theme & Branding',
+    category: 'General',
+    icon: Palette,
+    adminOnly: false,
+    filters: [
+      { label: 'All Studio', slug: 'all' },
+      { label: 'Brand Identity', slug: 'branding' },
+      { label: 'Color & Theme', slug: 'colors' },
+      { label: 'Typography', slug: 'typography' },
+      { label: 'Layout & Shell', slug: 'layout' },
+    ],
+  },
+  navigation: {
+    label: 'Navigation Builder',
+    category: 'Shell',
+    icon: GitBranch,
+    adminOnly: false,
+    filters: [
+      { label: 'All Menus', slug: 'all' },
+      { label: 'App Menu', slug: 'app-menu' },
+      { label: 'Settings Menu', slug: 'settings-menu' },
+    ],
+  },
+  primitives: {
+    label: 'Primitives (Core)',
+    category: 'Admin',
+    icon: Boxes,
+    adminOnly: true,
+    filters: [
+      { label: 'Entities', slug: 'entities' },
+      { label: 'Relationships', slug: 'relationships' },
+      { label: 'Policies', slug: 'policies' },
+      { label: 'Events', slug: 'events' },
+    ],
+  },
+  env: {
+    label: 'Environment (.env)',
+    category: 'Admin',
+    icon: Key,
+    adminOnly: true,
+    filters: [
+      { label: 'Hub Keys', slug: 'hub-keys' },
+      { label: 'Spoke Proxy', slug: 'spoke-proxy' },
+      { label: 'Application Identity', slug: 'application-identity' },
+    ],
+  },
+  llm: {
+    label: 'LLM & Bots',
+    category: 'Admin',
+    icon: Bot,
+    adminOnly: true,
+    filters: [
+      { label: 'Gemini Model', slug: 'gemini-model' },
+      { label: 'Temperature', slug: 'temperature' },
+      { label: 'Token Limits', slug: 'token-limits' },
+      { label: 'Tools', slug: 'tools' },
+    ],
+  },
+  storage: {
+    label: 'Storage & DB',
+    category: 'Admin',
+    icon: Database,
+    adminOnly: false,
+    filters: [
+      { label: 'Buckets', slug: 'buckets' },
+      { label: 'Schemas', slug: 'schemas' },
+      { label: 'Replication', slug: 'replication' },
+      { label: 'Backups', slug: 'backups' },
+    ],
+  },
+  cli: {
+    label: 'CLI Connect',
+    category: 'Admin',
+    icon: Terminal,
+    adminOnly: true,
+    filters: [
+      { label: 'Access Tokens', slug: 'access-tokens' },
+      { label: 'API Keys', slug: 'api-keys' },
+      { label: 'Provisioning Scripts', slug: 'provisioning-scripts' },
+    ],
+  },
+};
+
+function toSlug(val) {
+  return String(val || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+}
+
+function formatTimeWithZone(isoOrDate) {
+  try {
+    const d = isoOrDate ? new Date(isoOrDate) : new Date();
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
+  } catch {
+    return String(isoOrDate || '');
+  }
+}
+
+export default function CloudBaudSettingsPage() {
+  const { blade: rawBlade, filter: rawFilter } = useParams();
+  const navigate = useNavigate();
+  const { user, session } = useAuth();
+
+  const activeBlade = BLADE_META[rawBlade] ? rawBlade : 'profile';
+  const meta = BLADE_META[activeBlade];
+
+  const activeFilterObj = useMemo(() => {
+    const opts = meta.filters;
+    if (!rawFilter) return opts[0];
+    const norm = rawFilter.trim().toLowerCase();
+    return opts.find((o) => o.slug === norm || toSlug(o.label) === norm) || opts[0];
+  }, [meta, rawFilter]);
+  const activeFilter = activeFilterObj.label;
+
+  // Canonicalize /settings or /settings/:blade to /settings/:blade/:defaultFilter (nav.route_and_page_mapping)
+  useEffect(() => {
+    if (!rawBlade || !BLADE_META[rawBlade] || !rawFilter) {
+      navigate(`/settings/${activeBlade}/${activeFilterObj.slug}`, { replace: true });
+    }
+  }, [rawBlade, rawFilter, activeBlade, activeFilterObj.slug, navigate]);
+
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+  const [copiedKey, setCopiedKey] = useState(null);
+  const [primitivePlane, setPrimitivePlane] = useState('hub');
+
+  const loadSettings = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const { data: sessionData } = await supabaseHub.auth.getSession();
+      const token = sessionData?.session?.access_token || session?.access_token || '';
+      if (!token) {
+        throw new Error('Sign in with a Hub session to load Settings from CBDC-HUB and CBDC-SPOKE.');
+      }
+      const res = await fetch('/api/settings', {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: 'no-store',
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json?.ok === false) {
+        throw new Error(json?.error || `HTTP ${res.status}`);
+      }
+      setData(json);
+    } catch (err) {
+      setError(err?.message || 'Failed to load Settings');
+    } finally {
+      setLoading(false);
+    }
+  }, [session?.access_token]);
+
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
+
+  const copyCommand = async (key, text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1800);
+    } catch {}
+  };
+
+  const Icon = meta.icon;
+  const isAdmin = Boolean(data?.user?.isAdmin);
+
+  const navScopeFilter =
+    activeFilter === 'App Menu'
+      ? 'App Menu'
+      : activeFilter === 'Settings Menu'
+      ? 'Settings Menu'
+      : 'All Menus';
+
+  if (activeBlade === 'navigation') {
+    return (
+      <div className="flex-1 min-h-0 flex flex-col">
+        <SettingsNavigationPage scopeFilter={navScopeFilter} />
+      </div>
+    );
+  }
+
+  if (activeBlade === 'theme') {
+    const resolvedRole = (data?.user?.roles || [])[0] || user?.user_metadata?.role || 'app_admin';
+    return (
+      <div className="flex-1 min-h-0 flex flex-col">
+        <ThemeBrandingWorkspace
+          selectedFilter={activeFilter}
+          routePath={`/settings/theme/${activeFilterObj.slug}`}
+          userEmail={data?.user?.email || user?.email}
+          userRole={resolvedRole}
+          storageKey="cbdc-theme-workspace"
+        />
+      </div>
+    );
+  }
+
+  const activePrimitiveKey = toSlug(activeFilter) || 'entities';
+  const currentPlaneData = primitivePlane === 'spoke' ? data?.primitives?.spoke : data?.primitives?.hub;
+  const activePrimitiveSlice = currentPlaneData?.[activePrimitiveKey] || null;
+
+  return (
+    <div className="flex-1 min-h-0 flex flex-col" style={{ background: 'var(--bg-primary)' }}>
+      {/* Office-Flush Header */}
+      <div
+        className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0"
+        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <Icon className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                Settings · {meta.label}
+              </h1>
+              <span
+                className="px-1.5 py-0.5 rounded text-xs"
+                style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+              >
+                {activeFilter}
+              </span>
+            </div>
+            <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+              {meta.category} blade · governed by settings.shell_housing &amp; settings.blades_order
+              {data?.checkedAt ? ` · synced ${formatTimeWithZone(data.checkedAt)}` : ''}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {meta.filters.map((opt) => {
+              const selected = opt.label === activeFilter;
+              return (
+                <button
+                  key={opt.slug}
+                  type="button"
+                  onClick={() => navigate(`/settings/${activeBlade}/${opt.slug}`)}
+                  className="px-2 py-1 rounded border text-xs cursor-pointer whitespace-nowrap"
+                  style={
+                    selected
+                      ? { background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }
+                      : { background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }
+                  }
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadSettings()}
+            disabled={loading}
+            className="h-7 px-2.5 rounded border text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Main Content */}
+      <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 text-xs">
+        {error && (
+          <div
+            className="px-3 py-2 rounded border flex items-center justify-between select-text"
+            style={{ borderColor: 'var(--status-error)', color: 'var(--status-error)', background: 'var(--bg-surface)' }}
+          >
+            <span>{error}</span>
+          </div>
+        )}
+
+        {meta.adminOnly && data && !isAdmin && (
+          <div
+            className="p-4 rounded border flex items-center gap-2.5"
+            style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--status-warn)' }}
+          >
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>
+              The {meta.label} blade is restricted to app_admin or sys_admin roles. Signed in as{' '}
+              <span className="font-mono">{data.user?.email}</span> ({(data.user?.roles || []).join(', ') || 'no role'}).
+            </span>
+          </div>
+        )}
+
+        {/* 1. Profile & Roles */}
+        {activeBlade === 'profile' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+                <div style={{ color: 'var(--text-muted)' }}>Account</div>
+                <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {data?.user?.fullName || user?.user_metadata?.full_name || 'CloudBaud User'}
+                </div>
+                <div className="font-mono" style={{ color: 'var(--text-muted)' }}>
+                  {data?.user?.email || user?.email || 'Not signed in'}
+                </div>
+              </div>
+              <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+                <div style={{ color: 'var(--text-muted)' }}>Resolved Hub Roles (udm.current_roles)</div>
+                <div className="font-mono font-semibold" style={{ color: 'var(--accent)' }}>
+                  {(data?.user?.roles || []).join(', ') || 'Pending Hub session'}
+                </div>
+                <div style={{ color: 'var(--text-muted)' }}>App: {data?.app?.domain || 'Configured via env'}</div>
+              </div>
+              <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+                <div style={{ color: 'var(--text-muted)' }}>Hub &amp; Spoke Refs</div>
+                <div className="font-mono" style={{ color: 'var(--text-primary)' }}>
+                  Hub: {data?.app?.hubRef || 'Unconfigured'}
+                </div>
+                <div className="font-mono" style={{ color: 'var(--text-muted)' }}>
+                  Spoke: {data?.app?.spokeRef || 'Unconfigured'}
+                </div>
+              </div>
+            </div>
+
+            <div className="border rounded overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+              <div className="px-3 py-2 border-b font-semibold" style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}>
+                Hub Role Catalog ({(data?.rolesCatalog || []).length.toLocaleString()})
+              </div>
+              {(data?.rolesCatalog || []).length === 0 ? (
+                <div className="px-3 py-2" style={{ color: 'var(--text-muted)' }}>
+                  {loading ? 'Loading roles from Hub udm.entities...' : 'No roles returned.'}
+                </div>
+              ) : (
+                <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                  {(data?.rolesCatalog || []).map((r) => (
+                    <div key={r.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                          {r.name || r.slug}
+                        </span>
+                        <span className="font-mono" style={{ color: 'var(--text-muted)' }}>
+                          {r.slug}
+                        </span>
+                      </span>
+                      <span
+                        className="px-1.5 py-0.5 rounded border shrink-0"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                      >
+                        {r.app_slug}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 4. Primitives (Core) */}
+        {activeBlade === 'primitives' && isAdmin && (
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPrimitivePlane('hub')}
+                className="px-2.5 py-1 rounded border cursor-pointer"
+                style={
+                  primitivePlane === 'hub'
+                    ? { background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }
+                    : { background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }
+                }
+              >
+                Hub (udm.*)
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrimitivePlane('spoke')}
+                className="px-2.5 py-1 rounded border cursor-pointer"
+                style={
+                  primitivePlane === 'spoke'
+                    ? { background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }
+                    : { background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }
+                }
+              >
+                Spoke (saas.*)
+              </button>
+            </div>
+
+            {currentPlaneData?.blocked ? (
+              <div className="p-3 rounded border" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--status-warn)' }}>
+                {currentPlaneData.reason}
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {['entities', 'relationships', 'policies', 'events'].map((tbl) => {
+                    const count = Number(currentPlaneData?.[tbl]?.count || 0);
+                    return (
+                      <div
+                        key={tbl}
+                        className="p-3 rounded border"
+                        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+                      >
+                        <div style={{ color: 'var(--text-muted)' }}>
+                          {primitivePlane === 'spoke' ? `saas.${tbl}` : `udm.${tbl}`}
+                        </div>
+                        <div className="text-base font-semibold mt-0.5" style={{ color: 'var(--text-primary)' }}>
+                          {count.toLocaleString()}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="border rounded overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+                  <div className="px-3 py-2 border-b font-semibold" style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}>
+                    Recent {primitivePlane === 'spoke' ? 'saas' : 'udm'}.{activePrimitiveKey}
+                  </div>
+                  {(activePrimitiveSlice?.rows || []).length === 0 ? (
+                    <div className="px-3 py-2" style={{ color: 'var(--text-muted)' }}>
+                      {loading ? 'Loading rows...' : activePrimitiveSlice?.error || 'No rows returned.'}
+                    </div>
+                  ) : (
+                    <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                      {activePrimitiveSlice.rows.map((row) => (
+                        <div key={row.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                          <span className="truncate font-mono" style={{ color: 'var(--text-primary)' }}>
+                            {row.policy_type || row.event_type || row.relationship_type || `${row.entity_type}: ${row.slug}`}
+                          </span>
+                          <span className="truncate shrink-0" style={{ color: 'var(--text-muted)' }}>
+                            {row.name || row.actor || row.scope || ''} · {formatTimeWithZone(row.updated_at || row.created_at)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* 5. Environment (.env) */}
+        {activeBlade === 'env' && isAdmin && (
+          <div className="border rounded overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+            <div className="px-3 py-2 border-b font-semibold" style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}>
+              Environment Key Presence Matrix (values never exposed — security.never_read_env_secrets_in_ide)
+            </div>
+            <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+              {(data?.envStatus || [])
+                .filter((e) => !activeFilter || activeFilter === e.group || !['Hub Keys', 'Spoke Proxy', 'Application Identity'].includes(activeFilter))
+                .map((e) => (
+                  <div key={e.key} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono truncate" style={{ color: 'var(--text-primary)' }}>
+                        {e.key}
+                      </span>
+                      <span style={{ color: 'var(--text-muted)' }}>{e.group}</span>
+                    </span>
+                    <span
+                      className="px-1.5 py-0.5 rounded border font-mono shrink-0"
+                      style={
+                        e.status === 'PASSED'
+                          ? { borderColor: 'var(--status-ok)', color: 'var(--status-ok)' }
+                          : { borderColor: 'var(--status-warn)', color: 'var(--status-warn)' }
+                      }
+                    >
+                      {e.status}
+                    </span>
+                  </div>
+                ))}
+            </div>
+          </div>
+        )}
+
+        {/* 6. LLM & Bots */}
+        {activeBlade === 'llm' && isAdmin && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+                <div style={{ color: 'var(--text-muted)' }}>Copilot Provider</div>
+                <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {data?.llm?.defaultProvider || 'Vidur AI'}
+                </div>
+              </div>
+              <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+                <div style={{ color: 'var(--text-muted)' }}>Temperature / Max Tokens</div>
+                <div className="font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  {data?.llm?.defaultTemperature ?? 0.2} / {Number(data?.llm?.maxTokens ?? 4096).toLocaleString()}
+                </div>
+              </div>
+              <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+                <div style={{ color: 'var(--text-muted)' }}>Enabled Tools</div>
+                <div className="font-mono" style={{ color: 'var(--accent)' }}>
+                  {(data?.llm?.toolsEnabled || []).join(', ')}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 7. Storage & DB */}
+        {activeBlade === 'storage' && (
+          <div className="border rounded overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+            <div className="px-3 py-2 border-b font-semibold" style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}>
+              Database &amp; Schema Isolation Posture ({activeFilter})
+            </div>
+            <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+              {(data?.storage?.schemas || []).map((s) => (
+                <div key={s.name} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-2">
+                    <span className="font-mono font-semibold" style={{ color: 'var(--accent)' }}>
+                      {s.name}
+                    </span>
+                    <span style={{ color: 'var(--text-primary)' }}>{s.plane}</span>
+                  </span>
+                  <span style={{ color: 'var(--text-muted)' }}>pgvector: {s.pgvector}</span>
+                </div>
+              ))}
+              <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2" style={{ color: 'var(--text-muted)' }}>
+                <span>Backups: {data?.storage?.backups || 'Supabase PITR'}</span>
+                <span>Replication: {data?.storage?.replication || 'Single-primary'}</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 8. CLI Connect */}
+        {activeBlade === 'cli' && isAdmin && (
+          <div className="space-y-3">
+            <div className="p-3 rounded border flex items-center justify-between gap-2" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+              <div>
+                <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Org CLI Credential ({data?.cli?.patKey || 'SUPABASE_PAT'})
+                </div>
+                <div style={{ color: 'var(--text-muted)' }}>
+                  Hub {data?.app?.hubRef || 'Unconfigured'} · Spoke {data?.app?.spokeRef || 'Unconfigured'}
+                </div>
+              </div>
+              <span
+                className="px-2 py-0.5 rounded border font-mono"
+                style={
+                  data?.cli?.patStatus === 'PASSED'
+                    ? { borderColor: 'var(--status-ok)', color: 'var(--status-ok)' }
+                    : { borderColor: 'var(--status-warn)', color: 'var(--status-warn)' }
+                }
+              >
+                {data?.cli?.patStatus || 'MISSING'}
+              </span>
+            </div>
+
+            <div className="border rounded overflow-hidden divide-y" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+              {(data?.cli?.commands || []).map((c) => (
+                <div key={c.label} className="px-3 py-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium" style={{ color: 'var(--text-primary)' }}>
+                      {c.label}
+                    </div>
+                    <div className="font-mono truncate" style={{ color: 'var(--text-muted)' }}>
+                      {c.command}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void copyCommand(c.label, c.command)}
+                    className="px-2 py-1 rounded border flex items-center gap-1 cursor-pointer shrink-0"
+                    style={{ borderColor: 'var(--border)', background: 'var(--bg-elevated)', color: 'var(--text-primary)' }}
+                  >
+                    {copiedKey === c.label ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedKey === c.label ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -36,13 +36,16 @@ import {
   Send
 } from 'lucide-react';
 import { updateTaxCell } from '../api/taxService';
+import { fetchTaxDriveLinks, getCachedTaxDriveLinks, saveTaxDriveLinks, deriveSheetLabel } from '../api/taxDriveLinksService';
 import { DataGrid } from 'synolic.core/blueprints';
 import SpreadsheetPreview from './SpreadsheetPreview';
 import { SUMMARY_TAB_NAMED_ROWS, SUMMARY_TAB_NAMED_RANGES, GOOGLE_SHEET_YEAR_COLUMNS, getNamedCell, CONNECTED_TAX_NODES, findConnectedNode } from '../data/taxNamedRanges';
 import { EXTRACTED_SHEET_THREADS } from '../data/extractedTaxSheetComments';
+import { DEFAULT_TAX_YEARS } from '../api/taxYearsService';
+import { TAX_SHEET_URL } from '@/shared/lib/appConfig';
 import { Link2 } from 'lucide-react';
 
-export const DEFAULT_GOOGLE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1QubZfLE5OC8RuhhljIBvj7dUeWN3UwefYxrtH0HSiGY/edit?usp=sharing";
+export const DEFAULT_GOOGLE_SHEET_URL = TAX_SHEET_URL;
 
 export function formatGoogleSheetEmbedUrl(rawUrl) {
   if (!rawUrl) return '';
@@ -56,6 +59,7 @@ export function formatGoogleSheetEmbedUrl(rawUrl) {
 
 export default function ExcelWorksheetGrid({
   year = 2022,
+  years = DEFAULT_TAX_YEARS,
   onYearChange,
   accounts = [],
   entries = [],
@@ -76,31 +80,138 @@ export default function ExcelWorksheetGrid({
   activeConnectedNode,
   setActiveConnectedNode,
   hoveredConnectedNode,
-  setHoveredConnectedNode
+  setHoveredConnectedNode,
+  googleSheetUrl: controlledGoogleSheetUrl,
+  googleSheetName: controlledGoogleSheetName,
+  googleDriveFolderUrl: controlledGoogleDriveFolderUrl,
+  recentDriveSheets: controlledRecentDriveSheets,
+  localWorkbook = null,
+  onOpenLocalWorkbook,
+  onCloseCurrentFile,
+  onSaveDriveLinks
 }) {
-  const [googleSheetUrl, setGoogleSheetUrl] = useState(() => {
-    try {
-      const saved = localStorage.getItem('cloudbaud_google_sheet_url');
-      if (saved && !saved.includes('1xiDL-_itpnVbIfufzP990O8CcyTz1h14')) {
-        return saved;
+  const [internalDriveLinks, setInternalDriveLinks] = useState(() => getCachedTaxDriveLinks());
+
+  useEffect(() => {
+    if (controlledGoogleSheetUrl !== undefined) return;
+    let cancelled = false;
+    (async () => {
+      const loaded = await fetchTaxDriveLinks();
+      if (!cancelled && loaded) {
+        setInternalDriveLinks({
+          sheetUrl: loaded.sheetUrl || '',
+          sheetName: loaded.sheetName || '',
+          driveFolderUrl: loaded.driveFolderUrl || '',
+          recentSheets: loaded.recentSheets || [],
+        });
       }
-      return DEFAULT_GOOGLE_SHEET_URL;
-    } catch {
-      return DEFAULT_GOOGLE_SHEET_URL;
-    }
-  });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [controlledGoogleSheetUrl]);
+
+  const googleSheetUrl = controlledGoogleSheetUrl !== undefined ? controlledGoogleSheetUrl : internalDriveLinks.sheetUrl;
+  const googleSheetName = controlledGoogleSheetName !== undefined
+    ? controlledGoogleSheetName
+    : (internalDriveLinks.sheetName || deriveSheetLabel(googleSheetUrl));
+  const googleDriveFolderUrl = controlledGoogleDriveFolderUrl !== undefined ? controlledGoogleDriveFolderUrl : internalDriveLinks.driveFolderUrl;
+  const recentDriveSheets = Array.isArray(controlledRecentDriveSheets)
+    ? controlledRecentDriveSheets
+    : (internalDriveLinks.recentSheets || []);
+
   const [isEditingSheetUrl, setIsEditingSheetUrl] = useState(false);
   const [sheetUrlInput, setSheetUrlInput] = useState(googleSheetUrl);
+  const [sheetNameInput, setSheetNameInput] = useState(googleSheetName);
+  const [driveFolderUrlInput, setDriveFolderUrlInput] = useState(googleDriveFolderUrl);
+  const [driveLinkSaving, setDriveLinkSaving] = useState(false);
+  const [driveLinkFeedback, setDriveLinkFeedback] = useState(null);
+  const localWorkbookInputRef = useRef(null);
 
-  const handleSaveSheetUrl = (newUrl) => {
-    const trimmed = newUrl.trim();
-    if (trimmed) {
-      setGoogleSheetUrl(trimmed);
-      try {
-        localStorage.setItem('cloudbaud_google_sheet_url', trimmed);
-      } catch {}
-      setIsEditingSheetUrl(false);
+  useEffect(() => {
+    setSheetUrlInput(googleSheetUrl || '');
+  }, [googleSheetUrl]);
+
+  useEffect(() => {
+    setSheetNameInput(googleSheetName || '');
+  }, [googleSheetName]);
+
+  useEffect(() => {
+    setDriveFolderUrlInput(googleDriveFolderUrl || '');
+  }, [googleDriveFolderUrl]);
+
+  const applySavedDriveResult = (result) => {
+    if (controlledGoogleSheetUrl === undefined) {
+      setInternalDriveLinks({
+        sheetUrl: result.sheetUrl || '',
+        sheetName: result.sheetName || '',
+        driveFolderUrl: result.driveFolderUrl || '',
+        recentSheets: result.recentSheets || internalDriveLinks.recentSheets || [],
+      });
     }
+    setIsEditingSheetUrl(false);
+    const ts = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZoneName: 'short' });
+    setDriveLinkFeedback({
+      type: 'ok',
+      text: `${result.persistedToSpoke ? 'Saved to Spoke' : 'Saved locally'} (${ts})`,
+    });
+  };
+
+  const handleSubmitDriveLinks = async (e) => {
+    if (e?.preventDefault) e.preventDefault();
+    setDriveLinkSaving(true);
+    setDriveLinkFeedback(null);
+    try {
+      const saver = onSaveDriveLinks || saveTaxDriveLinks;
+      const result = await saver({
+        sheetUrl: sheetUrlInput,
+        sheetName: sheetNameInput,
+        driveFolderUrl: driveFolderUrlInput,
+        recentSheets: recentDriveSheets,
+      });
+      if (!result?.ok) {
+        setDriveLinkFeedback({
+          type: 'error',
+          text: result?.error || 'Please enter a valid Google Drive URL.',
+        });
+        return;
+      }
+      applySavedDriveResult(result);
+    } finally {
+      setDriveLinkSaving(false);
+    }
+  };
+
+  const handleSelectRecentSheet = async (entry) => {
+    if (!entry?.sheet_url) return;
+    setDriveLinkSaving(true);
+    setDriveLinkFeedback(null);
+    try {
+      const saver = onSaveDriveLinks || saveTaxDriveLinks;
+      const result = await saver({
+        sheetUrl: entry.sheet_url,
+        sheetName: entry.label || '',
+        driveFolderUrl: entry.drive_folder_url || googleDriveFolderUrl,
+        recentSheets: recentDriveSheets,
+      });
+      if (!result?.ok) {
+        setDriveLinkFeedback({
+          type: 'error',
+          text: result?.error || 'Could not open selected Google Drive Sheet.',
+        });
+        return;
+      }
+      applySavedDriveResult(result);
+    } finally {
+      setDriveLinkSaving(false);
+    }
+  };
+
+  const handleLocalWorkbookFileChange = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    onOpenLocalWorkbook?.(file);
   };
 
   const [internalActiveSheet, setInternalActiveSheet] = useState(() => {
@@ -139,15 +250,18 @@ export default function ExcelWorksheetGrid({
     }
   });
 
-  // Listen to TaxRibbon commands for Comments and URL Editing
+  // Listen to TaxRibbon commands for Comments, Open File, and URL Editing
   useEffect(() => {
     const handleToggleComments = () => setShowCommentsSidebar(prev => !prev);
     const handleEditUrl = () => setIsEditingSheetUrl(prev => !prev);
+    const handleOpenFile = () => setIsEditingSheetUrl(true);
     window.addEventListener('tax_ribbon_toggle_comments', handleToggleComments);
     window.addEventListener('tax_ribbon_edit_sheet_url', handleEditUrl);
+    window.addEventListener('tax_ribbon_open_file', handleOpenFile);
     return () => {
       window.removeEventListener('tax_ribbon_toggle_comments', handleToggleComments);
       window.removeEventListener('tax_ribbon_edit_sheet_url', handleEditUrl);
+      window.removeEventListener('tax_ribbon_open_file', handleOpenFile);
     };
   }, []);
 
@@ -218,7 +332,7 @@ export default function ExcelWorksheetGrid({
   const uploadInputRef = useRef(null);
 
   // Multi-year columns list
-  const multiYears = [2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017];
+  const multiYears = years && years.length > 0 ? years : DEFAULT_TAX_YEARS;
   const columns = viewMode === 'multi' ? multiYears : [year];
 
   // Helper to compute canonical Google Sheet cell coordinates
@@ -435,28 +549,156 @@ export default function ExcelWorksheetGrid({
         onChange={handleUploadSpreadsheet}
         className="hidden"
       />
+      <input
+        ref={localWorkbookInputRef}
+        type="file"
+        accept=".xlsx,.xls,.csv"
+        onChange={handleLocalWorkbookFileChange}
+        className="hidden"
+      />
 
       {/* ── CONDITIONAL RENDER: LIVE GOOGLE SHEET vs CALCULATION GRID vs XLSX ── */}
       {activeSheet === 'googlesheet' ? (
         <div className="flex-1 w-full h-full min-h-0 bg-slate-950 relative overflow-hidden flex flex-col">
 
-          {/* Quick URL Setup / Update Bar */}
+          {/* Quick URL Setup / Switch / Open Bar */}
           {isEditingSheetUrl && (
-            <div className="bg-[#131b2e] border-b border-blue-500/30 px-3 py-2 flex items-center gap-2 text-xs shrink-0 flex-wrap animate-in fade-in slide-in-from-top-1">
-              <span className="text-white/70 font-medium shrink-0 text-[11px]">Google Sheet URL:</span>
-              <input
-                type="url"
-                value={sheetUrlInput}
-                onChange={(e) => setSheetUrlInput(e.target.value)}
-                placeholder="https://docs.google.com/spreadsheets/d/..."
-                className="flex-1 min-w-[280px] bg-slate-900 border border-white/20 rounded px-2 py-1 text-xs text-white font-mono placeholder:text-white/30 focus:outline-none focus:ring-1 focus:ring-blue-400"
-              />
-              <button
-                onClick={() => handleSaveSheetUrl(sheetUrlInput)}
-                className="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs shadow-sm transition"
-              >
-                Connect Sheet
-              </button>
+            <div
+              className="px-3 py-2 space-y-2 text-xs shrink-0 border-b"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <form onSubmit={handleSubmitDriveLinks} className="flex items-center gap-2 flex-wrap">
+                <input
+                  type="text"
+                  value={sheetNameInput}
+                  onChange={(e) => setSheetNameInput(e.target.value)}
+                  placeholder="Workbook label (optional)"
+                  className="w-44 rounded px-2 py-1 text-xs border focus:outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                <input
+                  type="url"
+                  value={sheetUrlInput}
+                  onChange={(e) => setSheetUrlInput(e.target.value)}
+                  placeholder="https://docs.google.com/spreadsheets/d/..."
+                  className="flex-1 min-w-[220px] rounded px-2 py-1 text-xs font-mono border focus:outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                <input
+                  type="url"
+                  value={driveFolderUrlInput}
+                  onChange={(e) => setDriveFolderUrlInput(e.target.value)}
+                  placeholder="Optional Drive folder URL"
+                  className="flex-1 min-w-[180px] rounded px-2 py-1 text-xs font-mono border focus:outline-none"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                <button
+                  type="submit"
+                  disabled={driveLinkSaving}
+                  className="px-3 py-1 rounded font-semibold text-xs transition cursor-pointer disabled:opacity-50"
+                  style={{
+                    backgroundColor: 'var(--accent)',
+                    color: 'var(--bg-primary)',
+                  }}
+                >
+                  {driveLinkSaving ? 'Opening...' : 'Save & Open'}
+                </button>
+                {onOpenLocalWorkbook && (
+                  <button
+                    type="button"
+                    onClick={() => localWorkbookInputRef.current?.click()}
+                    className="px-2.5 py-1 rounded border text-xs font-medium transition cursor-pointer inline-flex items-center gap-1"
+                    style={{
+                      backgroundColor: 'var(--bg-card)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <Upload className="size-3.5" />
+                    <span>Open Local .xlsx</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setIsEditingSheetUrl(false)}
+                  aria-label="Close Open / Switch File bar"
+                  title="Close"
+                  className="p-1 rounded border transition cursor-pointer"
+                  style={{
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  <X className="size-3.5" />
+                </button>
+                {driveLinkFeedback && (
+                  <span
+                    className="text-[11px] font-medium"
+                    style={{
+                      color: driveLinkFeedback.type === 'error' ? 'var(--status-err)' : 'var(--status-ok)',
+                    }}
+                  >
+                    {driveLinkFeedback.text}
+                  </span>
+                )}
+              </form>
+
+              {recentDriveSheets.length > 0 && (
+                <div
+                  className="border-t pt-1.5 divide-y"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  {recentDriveSheets.slice(0, 6).map((entry) => {
+                    const isCurrent = entry.sheet_url === googleSheetUrl;
+                    return (
+                      <div
+                        key={entry.sheet_url}
+                        className="py-1 flex items-center justify-between gap-2 text-xs"
+                        style={{ borderColor: 'var(--border)' }}
+                      >
+                        <div className="min-w-0 flex items-center gap-2 truncate">
+                          <FileSpreadsheet className="size-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                          <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                            {entry.label}
+                          </span>
+                          <span className="font-mono text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                            {entry.sheet_url}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={driveLinkSaving || isCurrent}
+                          onClick={() => handleSelectRecentSheet(entry)}
+                          className="px-2 py-0.5 rounded border text-[11px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
+                          style={{
+                            borderColor: 'var(--border)',
+                            backgroundColor: isCurrent ? 'var(--accent-soft)' : 'var(--bg-card)',
+                            color: isCurrent ? 'var(--accent)' : 'var(--text-primary)',
+                          }}
+                        >
+                          {isCurrent ? 'Active' : 'Open'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -486,12 +728,12 @@ export default function ExcelWorksheetGrid({
                       className="flex items-center gap-1.5 px-2 py-1 rounded bg-slate-900 border-2 border-amber-400/90 hover:border-amber-300 text-white text-[10px] font-mono transition hover:bg-slate-800 shadow-[0_0_8px_rgba(251,191,36,0.3)] cursor-pointer group"
                       title="Click to view & highlight in Calculation Grid"
                     >
-                      <span className="px-1 py-0.5 rounded bg-amber-500/30 text-amber-200 font-bold text-[9px] border border-amber-400/60">
+                      <span className="px-1 py-0.5 rounded bg-amber-500/30 text-amber-200 font-bold text-[10px] border border-amber-400/60">
                         Summary!{cellCoord}
                       </span>
                       <span className="text-emerald-300 font-bold">{item.amount}</span>
                       <span className="text-blue-300 font-semibold">[{item.namedCell}]</span>
-                      <span className="px-1 rounded bg-amber-500/20 text-[8px] text-amber-300 border border-amber-500/40 font-sans uppercase font-bold">
+                      <span className="px-1 rounded bg-amber-500/20 text-[10px] text-amber-300 border border-amber-500/40 font-sans font-bold">
                         Ready for CPA
                       </span>
                     </button>
@@ -501,14 +743,270 @@ export default function ExcelWorksheetGrid({
             </div>
           )}
 
-          {/* Main Layout: Google Sheet Embed + Google Sheets Comments Sidebar */}
-          <div className="flex-1 w-full h-full min-h-0 flex flex-row overflow-hidden bg-slate-950">
-            <iframe
-              src={formatGoogleSheetEmbedUrl(googleSheetUrl)}
-              title="Live Shared Tax Google Sheet - Jishnu & Deepika Nath (David Rumsey)"
-              className="flex-1 w-full h-full border-0 bg-white min-w-0"
-              allow="clipboard-read; clipboard-write; fullscreen"
-            />
+          {/* Main Layout: Google Sheet Embed (or Inline Connect Prompt) + Comments Sidebar */}
+          {(() => {
+            const embedUrl = formatGoogleSheetEmbedUrl(googleSheetUrl);
+            const sheetIdMatch = String(googleSheetUrl || '').match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+            const shortSheetId = sheetIdMatch?.[1] ? `${sheetIdMatch[1].slice(0, 12)}…` : '';
+            return (
+              <div
+                className="flex-1 w-full h-full min-h-0 flex flex-row overflow-hidden"
+                style={{ backgroundColor: 'var(--bg-surface)' }}
+              >
+                {embedUrl ? (
+                  <div className="flex-1 w-full h-full min-h-0 min-w-0 flex flex-col">
+                    <div
+                      className="px-3 py-1.5 border-b flex items-center justify-between gap-2 text-xs shrink-0"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <div className="min-w-0 flex items-center gap-2 truncate">
+                        <FileSpreadsheet className="size-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                        <span className="font-semibold truncate">{googleSheetName || 'Google Drive Sheet'}</span>
+                        {shortSheetId && (
+                          <span className="font-mono text-[11px] shrink-0" style={{ color: 'var(--text-muted)' }}>
+                            ({shortSheetId})
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setIsEditingSheetUrl((v) => !v)}
+                          className="px-2 py-0.5 rounded border text-[11px] font-medium transition cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--bg-card)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          Open / Switch
+                        </button>
+                        {onCloseCurrentFile && (
+                          <button
+                            type="button"
+                            onClick={onCloseCurrentFile}
+                            aria-label="Close current file"
+                            title="Close current file (keeps file untouched in Google Drive)"
+                            className="p-1 rounded border transition cursor-pointer"
+                            style={{
+                              backgroundColor: 'var(--bg-card)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            <X className="size-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <iframe
+                      src={embedUrl}
+                      title={googleSheetName || 'Live Shared Tax Google Sheet'}
+                      className="flex-1 w-full h-full border-0 min-w-0 min-h-0"
+                      style={{ backgroundColor: 'var(--bg-card)' }}
+                      allow="clipboard-read; clipboard-write; fullscreen"
+                    />
+                  </div>
+                ) : (
+                  <div
+                    className="flex-1 w-full h-full min-h-0 overflow-y-auto flex items-center justify-center p-4 sm:p-6"
+                    style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+                  >
+                    <form
+                      onSubmit={handleSubmitDriveLinks}
+                      className="w-full max-w-lg rounded border p-5 space-y-4"
+                      style={{
+                        backgroundColor: 'var(--bg-card)',
+                        borderColor: 'var(--border)',
+                      }}
+                    >
+                      <div className="flex items-start gap-3">
+                        <div
+                          className="p-2 rounded border shrink-0"
+                          style={{
+                            backgroundColor: 'var(--accent-soft)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--accent)',
+                          }}
+                        >
+                          <FileSpreadsheet className="size-5" />
+                        </div>
+                        <div className="min-w-0 space-y-1">
+                          <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                            Open or Connect Google Drive Sheet
+                          </h3>
+                          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                            Workbooks stay strictly in Google Drive (never hardcoded in source files). Paste any Sheet URL below or reopen a recent workbook.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-3">
+                        <label className="block space-y-1">
+                          <span className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                            Workbook Name (optional)
+                          </span>
+                          <input
+                            type="text"
+                            value={sheetNameInput}
+                            onChange={(e) => setSheetNameInput(e.target.value)}
+                            placeholder="e.g. Consolidated Tax Items - IRS Aligned"
+                            className="w-full rounded border px-3 py-2 text-xs focus:outline-none"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-primary)',
+                            }}
+                          />
+                        </label>
+
+                        <label className="block space-y-1">
+                          <span className="block text-xs font-medium" style={{ color: 'var(--text-primary)' }}>
+                            Google Drive Sheet URL
+                          </span>
+                          <input
+                            type="url"
+                            value={sheetUrlInput}
+                            onChange={(e) => setSheetUrlInput(e.target.value)}
+                            placeholder="https://docs.google.com/spreadsheets/d/..."
+                            required
+                            className="w-full rounded border px-3 py-2 text-xs font-mono focus:outline-none"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-primary)',
+                            }}
+                          />
+                        </label>
+
+                        <label className="block space-y-1">
+                          <span className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                            Google Drive Tax Folder URL (optional)
+                          </span>
+                          <input
+                            type="url"
+                            value={driveFolderUrlInput}
+                            onChange={(e) => setDriveFolderUrlInput(e.target.value)}
+                            placeholder="https://drive.google.com/drive/folders/..."
+                            className="w-full rounded border px-3 py-2 text-xs font-mono focus:outline-none"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-primary)',
+                            }}
+                          />
+                        </label>
+                      </div>
+
+                      {recentDriveSheets.length > 0 && (
+                        <div className="space-y-1.5 pt-1">
+                          <div className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                            Recent Google Drive Sheets
+                          </div>
+                          <div className="border rounded divide-y" style={{ borderColor: 'var(--border)' }}>
+                            {recentDriveSheets.map((entry) => (
+                              <div
+                                key={entry.sheet_url}
+                                className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs"
+                                style={{ borderColor: 'var(--border)' }}
+                              >
+                                <span className="truncate font-medium" style={{ color: 'var(--text-primary)' }}>
+                                  {entry.label}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={driveLinkSaving}
+                                  onClick={() => handleSelectRecentSheet(entry)}
+                                  className="px-2 py-0.5 rounded border text-[11px] font-medium shrink-0 cursor-pointer disabled:opacity-50"
+                                  style={{
+                                    backgroundColor: 'var(--bg-surface)',
+                                    borderColor: 'var(--border)',
+                                    color: 'var(--accent)',
+                                  }}
+                                >
+                                  Open
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {driveLinkFeedback && (
+                        <div
+                          className="text-xs font-medium px-2.5 py-1.5 rounded border"
+                          style={{
+                            borderColor: 'var(--border)',
+                            backgroundColor: 'var(--bg-surface)',
+                            color: driveLinkFeedback.type === 'error' ? 'var(--status-err)' : 'var(--status-ok)',
+                          }}
+                        >
+                          {driveLinkFeedback.text}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="submit"
+                          disabled={driveLinkSaving}
+                          className="px-3.5 py-2 rounded text-xs font-semibold transition cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+                          style={{
+                            backgroundColor: 'var(--accent)',
+                            color: 'var(--bg-primary)',
+                          }}
+                        >
+                          <Link2 className="size-3.5" />
+                          <span>{driveLinkSaving ? 'Opening...' : 'Connect Google Drive Sheet'}</span>
+                        </button>
+                        {onOpenLocalWorkbook && (
+                          <button
+                            type="button"
+                            onClick={() => localWorkbookInputRef.current?.click()}
+                            className="px-3 py-2 rounded border text-xs font-medium transition cursor-pointer inline-flex items-center gap-1.5"
+                            style={{
+                              backgroundColor: 'var(--bg-surface)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            <Upload className="size-3.5" />
+                            <span>Open Local .xlsx / .csv</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setActiveSheet('worksheet')}
+                          className="px-3 py-2 rounded border text-xs font-medium transition cursor-pointer inline-flex items-center gap-1.5"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <Table className="size-3.5" />
+                          <span>Calculation Grid</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveSheet('xlsx_master')}
+                          className="px-3 py-2 rounded border text-xs font-medium transition cursor-pointer inline-flex items-center gap-1.5"
+                          style={{
+                            backgroundColor: 'var(--bg-surface)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <FileSpreadsheet className="size-3.5" />
+                          <span>Consolidated XLSX</span>
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                )}
 
             {/* Live Google Sheets Comments Sidebar */}
             {showCommentsSidebar && (
@@ -517,7 +1015,7 @@ export default function ExcelWorksheetGrid({
                 <div className="px-3 py-2.5 border-b border-white/10 flex items-center justify-between bg-[#080d18] shrink-0">
                   <div className="flex items-center gap-2">
                     <MessageSquare className="size-4 text-blue-400" />
-                    <h3 className="font-bold text-xs text-white uppercase tracking-wider">Comments</h3>
+                    <h3 className="font-bold text-xs text-white">Comments</h3>
                     <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
                       {filteredComments.length}
                     </span>
@@ -625,7 +1123,7 @@ export default function ExcelWorksheetGrid({
                       <div key={th.id} className="pt-2 first:pt-0 space-y-1.5 bg-slate-900/60 p-2.5 rounded-lg border border-white/5 hover:border-blue-500/40 transition">
                         <div className="flex items-center justify-between text-[11px]">
                           <div className="flex items-center gap-1.5">
-                            <span className="size-5 rounded-full bg-blue-600/30 border border-blue-400/50 text-blue-300 font-bold text-[9px] flex items-center justify-center">
+                            <span className="size-5 rounded-full bg-blue-600/30 border border-blue-400/50 text-blue-300 font-bold text-[10px] flex items-center justify-center">
                               {th.comments[0]?.authorInitials || 'JN'}
                             </span>
                             <span className="font-semibold text-white text-xs">
@@ -649,13 +1147,65 @@ export default function ExcelWorksheetGrid({
               </div>
             )}
           </div>
+            );
+          })()}
         </div>
       ) : activeSheet === 'xlsx_master' ? (
-        <div className="flex-1 w-full h-full min-h-0 bg-[#03060c] overflow-hidden flex flex-col">
+        <div
+          className="flex-1 w-full h-full min-h-0 overflow-hidden flex flex-col"
+          style={{ backgroundColor: 'var(--bg-surface)' }}
+        >
+          <div
+            className="px-3 py-1.5 border-b flex items-center justify-between gap-2 text-xs shrink-0"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <div className="min-w-0 flex items-center gap-2 truncate">
+              <FileSpreadsheet className="size-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+              <span className="font-semibold truncate">
+                {localWorkbook?.name || 'Consolidated Tax Items Jishnu & Deepika Nath.xlsx'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {onOpenLocalWorkbook && (
+                <button
+                  type="button"
+                  onClick={() => localWorkbookInputRef.current?.click()}
+                  className="px-2 py-0.5 rounded border text-[11px] font-medium transition cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  Open Local .xlsx
+                </button>
+              )}
+              {localWorkbook && onCloseCurrentFile && (
+                <button
+                  type="button"
+                  onClick={onCloseCurrentFile}
+                  aria-label="Close local workbook"
+                  title="Close current local workbook"
+                  className="p-1 rounded border transition cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
           <SpreadsheetPreview
-            url="/src/workspace/data/Documents - Taxes/Consolidated Tax Items Jishnu & Deepika Nath.xlsx"
-            name="Consolidated Tax Items Jishnu & Deepika Nath.xlsx"
-            className="w-full h-full"
+            url={localWorkbook?.url || '/src/workspace/data/Documents - Taxes/Consolidated Tax Items Jishnu & Deepika Nath.xlsx'}
+            name={localWorkbook?.name || 'Consolidated Tax Items Jishnu & Deepika Nath.xlsx'}
+            className="w-full flex-1 min-h-0"
           />
         </div>
       ) : (
@@ -726,7 +1276,7 @@ export default function ExcelWorksheetGrid({
                     >
                       <span className={isRowConnected ? 'text-cyan-200 font-bold' : 'font-medium'}>{acc.name}</span>
                       {isRowConnected && activeNode && (
-                        <span className="text-[9px] text-cyan-300 font-mono bg-cyan-500/15 border border-cyan-400/30 px-1 rounded flex items-center gap-1 shrink-0">
+                        <span className="text-[10px] text-cyan-300 font-mono bg-cyan-500/15 border border-cyan-400/30 px-1 rounded flex items-center gap-1 shrink-0">
                           <Link2 className="size-2 text-cyan-400" />
                           <span>{activeNode.form1040LineLabel}</span>
                         </span>
@@ -805,7 +1355,7 @@ export default function ExcelWorksheetGrid({
                       style: { background: 'rgba(6,182,212,0.25)', boxShadow: 'inset 0 0 0 2px #22d3ee, 0 0 20px rgba(6,182,212,0.6)' },
                       title: `[${cellCoord}] Connected across 3 Panels: Worksheet ${cellCoord} ↔ Checklist ${node?.checklistNum || '2.1'} W-2 ↔ Form 1040 ${node?.form1040LineLabel || 'Line 1a'}`,
                       badge: (
-                        <span className="flex items-center gap-1 bg-cyan-950 border border-cyan-400 text-cyan-200 px-1 rounded text-[9px] font-mono">
+                        <span className="flex items-center gap-1 bg-cyan-950 border border-cyan-400 text-cyan-200 px-1 rounded text-[10px] font-mono">
                           <Link2 className="size-2 text-cyan-300 animate-pulse" />
                           <span className="font-bold">{node?.yearCoords?.[colYear] || node?.cellCoord2022 || cellCoord}</span>
                         </span>
@@ -821,7 +1371,7 @@ export default function ExcelWorksheetGrid({
                       title: `${acc.name} (${colYear}) [Summary!${cellCoord}] [${namedCell}] • Ready for CPA Review`,
                       badge: (
                         <span className="flex items-center gap-0.5">
-                          <span className="text-[8px] font-mono font-bold text-amber-200 bg-amber-950/90 border border-amber-400/70 px-1 rounded-sm">{cellCoord}</span>
+                          <span className="text-[10px] font-mono font-bold text-amber-200 bg-amber-950/90 border border-amber-400/70 px-1 rounded-sm">{cellCoord}</span>
                           <span className="size-1.5 rounded-full bg-amber-400 animate-pulse" title="Transferred • Ready for CPA Review" />
                         </span>
                       ),

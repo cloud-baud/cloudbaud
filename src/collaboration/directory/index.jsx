@@ -1,5 +1,10 @@
 import React, { useState, useEffect } from 'react';
-import { supabase } from '@/shared/lib/supabase';
+import {
+  listSpokeEntities,
+  saveSpokeEntity,
+  updateSpokeEntity,
+  archiveSpokeEntity,
+} from '@/shared/lib/spokeEntitiesClient';
 import { Plus, Search, Pencil, Mail, Eye, Phone, Shield, Check, X, Star } from 'lucide-react';
 
 // Category color map — works in both light and dark
@@ -27,57 +32,118 @@ export default function Directory() {
   const [categoryFilter, setCategoryFilter] = useState('all');
 
   const load = async () => {
-    const { data: ws } = await supabase.schema('udm').from('workspaces').select('*').order('name').limit(100);
-    setWorkspaces(ws || []);
-    const { data } = await supabase.schema('udm').from('allowed_access').select('*').order('created_at', { ascending: false });
-    const { data: profs } = await supabase.schema('udm').from('profiles').select('*');
-    const pmap = new Map((profs||[]).map(p=>[p.allowed_access_id, p]));
-    setRows((data||[]).map(a=>({ ...a, allowed_access_id: a.id, profile: pmap.get(a.id) })));
-    // try entitlements if table exists
     try {
-      const { data: ents } = await supabase.schema('udm').from('entitlements').select('*, workspaces!inner(slug, name)').eq('is_active', true);
+      const [ws, accessRows, profs, ents] = await Promise.all([
+        listSpokeEntities('workspace', { limit: 100 }),
+        listSpokeEntities('allowed_access', { limit: 500 }),
+        listSpokeEntities('profile', { limit: 500 }),
+        listSpokeEntities('entitlement', { limit: 500 }).catch(() => []),
+      ]);
+      const wsSorted = (ws || []).sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+      setWorkspaces(wsSorted);
+      const wsMap = new Map(wsSorted.map((w) => [w.id, w]));
+      const pmap = new Map((profs || []).map((p) => [p.allowed_access_id || p.id, p]));
+      setRows((accessRows || []).map((a) => ({ ...a, allowed_access_id: a.id, profile: pmap.get(a.id) || null })));
       const emap = new Map();
-      (ents||[]).forEach(e => { if (!emap.has(e.allowed_access_id)) emap.set(e.allowed_access_id, []); emap.get(e.allowed_access_id).push({ workspace_id: e.workspace_id, slug: e.workspaces.slug, name: e.workspaces.name }); });
-      const entObj = {}; emap.forEach((v,k)=> entObj[k]=v); setEntitlements(entObj);
-    } catch(e) {}
+      (ents || []).forEach((e) => {
+        if (e.is_active === false) return;
+        const w = wsMap.get(e.workspace_id);
+        if (!emap.has(e.allowed_access_id)) emap.set(e.allowed_access_id, []);
+        emap.get(e.allowed_access_id).push({
+          workspace_id: e.workspace_id,
+          slug: w?.slug || e.workspace_slug || '',
+          name: w?.name || e.workspace_name || '',
+        });
+      });
+      const entObj = {};
+      emap.forEach((v, k) => {
+        entObj[k] = v;
+      });
+      setEntitlements(entObj);
+    } catch (err) {
+      console.error('Failed to load directory:', err);
+    }
   };
   useEffect(()=>{load()},[]);
 
   const toggleActive = async (row) => {
-    const newStatus = !row.is_active;
-    if (!newStatus && !confirm(`Deactivate ${row.full_name || row.email_pattern}?`)) return;
-    const { data, error } = await supabase.schema('udm').from('allowed_access').update({ is_active: newStatus, is_favorite: newStatus ? row.is_favorite : false }).eq('id', row.allowed_access_id).select().single();
-    if (error) return alert(error.message);
-    setRows(rows.map(r=> r.allowed_access_id===data.id ? { ...r, is_active: data.is_active, is_favorite: data.is_favorite } : r));
-    if (!newStatus) window.dispatchEvent(new Event('favorites-updated'));
+    const newStatus = row.is_active === false;
+    try {
+      if (!newStatus) {
+        await archiveSpokeEntity(row.allowed_access_id, 'allowed_access');
+        setRows(rows.filter((r) => r.allowed_access_id !== row.allowed_access_id));
+        window.dispatchEvent(new Event('favorites-updated'));
+      } else {
+        const data = await updateSpokeEntity(row.allowed_access_id, 'allowed_access', {
+          is_active: true,
+        });
+        setRows(rows.map((r) => (r.allowed_access_id === row.allowed_access_id ? { ...r, ...data, is_active: true } : r)));
+      }
+    } catch (err) {
+      console.error('Failed to toggle access:', err);
+    }
   };
 
   const toggleFavorite = async (row) => {
     const newFav = !row.is_favorite;
-    const { data, error } = await supabase.schema('udm').from('allowed_access').update({ is_favorite: newFav, favorite_order: newFav ? Math.floor(Date.now()/1000) : 0 }).eq('id', row.allowed_access_id).select().single();
-    if (error) return alert(error.message);
-    setRows(rows.map(r=> r.allowed_access_id===data.id ? { ...r, is_favorite: data.is_favorite } : r));
-    window.dispatchEvent(new Event('favorites-updated'));
+    try {
+      const data = await updateSpokeEntity(row.allowed_access_id, 'allowed_access', {
+        is_favorite: newFav,
+        favorite_order: newFav ? Math.floor(Date.now() / 1000) : 0,
+      });
+      setRows(rows.map((r) => (r.allowed_access_id === row.allowed_access_id ? { ...r, is_favorite: data?.is_favorite ?? newFav } : r)));
+      window.dispatchEvent(new Event('favorites-updated'));
+    } catch (err) {
+      console.error('Failed to toggle favorite:', err);
+    }
   };
 
   const updateCategory = async (row, newCat) => {
-    const { data, error } = await supabase.schema('udm').from('allowed_access').update({ category: newCat }).eq('id', row.allowed_access_id).select().single();
-    if (error) return alert(error.message);
-    setRows(rows.map(r=> r.allowed_access_id===data.id ? { ...r, category: data.category } : r));
+    try {
+      const data = await updateSpokeEntity(row.allowed_access_id, 'allowed_access', { category: newCat });
+      setRows(rows.map((r) => (r.allowed_access_id === row.allowed_access_id ? { ...r, category: data?.category ?? newCat } : r)));
+    } catch (err) {
+      console.error('Failed to update category:', err);
+    }
   };
 
   const create = async (e) => {
     e.preventDefault();
-    const { data, error } = await supabase.schema('udm').from('allowed_access').insert([{ email_pattern: form.email_pattern.trim(), full_name: form.full_name.trim(), description: form.description.trim(), category: form.category, is_active: true }]).select().single();
-    if(error) return alert(error.message);
-    setRows([{ ...data, allowed_access_id: data.id, profile: null }, ...rows]);
-    setShowAdd(false); setForm({ email_pattern:'', full_name:'', description:'', category:'Personal'});
+    try {
+      const pattern = form.email_pattern.trim();
+      const data = await saveSpokeEntity(
+        'allowed_access',
+        {
+          email_pattern: pattern,
+          full_name: form.full_name.trim(),
+          description: form.description.trim(),
+          category: form.category,
+          is_active: true,
+        },
+        {
+          name: form.full_name.trim() || pattern,
+          slug: `access-${pattern.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        }
+      );
+      setRows([{ ...data, allowed_access_id: data.id, profile: null }, ...rows]);
+      setShowAdd(false);
+      setForm({ email_pattern: '', full_name: '', description: '', category: 'Personal' });
+    } catch (err) {
+      console.error('Failed to create access row:', err);
+    }
   };
 
   const saveProfile = async (row) => {
-    await supabase.schema('udm').from('allowed_access').update({ full_name: row.full_name, category: row.category }).eq('id', row.allowed_access_id);
-    setEditing(null);
-    load();
+    try {
+      await updateSpokeEntity(row.allowed_access_id, 'allowed_access', {
+        full_name: row.full_name,
+        category: row.category,
+      });
+      setEditing(null);
+      load();
+    } catch (err) {
+      console.error('Failed to save profile:', err);
+    }
   };
 
   const filtered = rows.filter(r => {

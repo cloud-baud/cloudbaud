@@ -2,10 +2,14 @@
 Analyze the 2017 tax return PDF to identify pages for each form/schedule.
 Extracts text from each page and prints a summary.
 """
+import os
 import sys
 from pypdf import PdfReader
 
-pdf_path = r"d:\repos\cloudbaud.com\src\data\Documents - Taxes\2017\Nath2017Form1040.pdf"
+pdf_path = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("TAX_PDF_PATH", "")
+if not pdf_path or not os.path.isfile(pdf_path):
+    print("Usage: python analyze_return.py <path-to-tax-return.pdf> (or set TAX_PDF_PATH)")
+    sys.exit(1)
 reader = PdfReader(pdf_path)
 
 print(f"Total pages: {len(reader.pages)}\n")

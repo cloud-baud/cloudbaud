@@ -1,9 +1,11 @@
 import tailwindcss from '@tailwindcss/vite';
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { handleTaxYearsRequest } from './netlify/functions/tax-years.js';
+import { handleEntitiesRequest } from './netlify/functions/entities.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -148,10 +150,75 @@ function smartUiResolver() {
   };
 }
 
+function cloudbaudFinanceTaxYearsPlugin(env) {
+  return {
+    name: 'cloudbaud-finance-tax-years-api',
+    configureServer(server) {
+      server.middlewares.use('/api/entities', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          let body = null;
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            if (raw.trim()) body = JSON.parse(raw);
+          }
+          const result = await handleEntitiesRequest({
+            method: req.method,
+            url: `/api/entities${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            body,
+            env,
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'Entities API middleware error' }));
+        }
+      });
+
+      server.middlewares.use('/api/tax-years', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          let body = null;
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            if (raw.trim()) body = JSON.parse(raw);
+          }
+          const result = await handleTaxYearsRequest({
+            method: req.method,
+            url: `/api/tax-years${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            body,
+            env,
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'Tax Years API middleware error' }));
+        }
+      });
+    },
+  };
+}
+
 // FINANCE / WORKSPACE - includes everything, fixes card
-export default defineConfig({
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, __dirname, '');
+  return {
   define: { __APP_VERSION__: JSON.stringify('0.0.2'), __BUILD_TIME__: JSON.stringify(new Date().toISOString()), 'process.env': {} },
-  plugins: [smartUiResolver(), tailwindcss(), react(), synolicResolverPlugin()],
+  plugins: [cloudbaudFinanceTaxYearsPlugin(env), smartUiResolver(), tailwindcss(), react(), synolicResolverPlugin()],
   resolve: {
     dedupe: ['react', 'react-dom', 'react-resizable-panels', 'lucide-react'],
     alias: [
@@ -171,6 +238,9 @@ export default defineConfig({
       { find: '@/collaboration', replacement: path.resolve(__dirname, 'src/collaboration') },
       { find: '@/shared', replacement: path.resolve(__dirname, 'src/shared') },
       { find: /^synolic\.core\/blueprints$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/blueprints.ts') },
+      { find: /^synolic\.core\/search$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/search.ts') },
+      { find: /^synolic\.core\/typography\.css$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/10-clients/web-app/src/styles/typography.css') },
+      { find: /^synolic\.core\/typography$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/typography.ts') },
       { find: 'synolic.core', replacement: path.resolve(__dirname, '../Synolic.Core/frontend') },
       { find: 'src', replacement: path.resolve(__dirname, 'src') },
       { find: '@', replacement: path.resolve(__dirname, 'src') },
@@ -186,4 +256,5 @@ export default defineConfig({
       allow: [__dirname, path.resolve(__dirname, '../Synolic.Core')]
     }
   },
+  };
 });

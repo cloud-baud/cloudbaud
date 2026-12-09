@@ -10,6 +10,18 @@
   force = true
 
 [[redirects]]
+  from = "/api/tax-years"
+  to = "/.netlify/functions/tax-years"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/entities"
+  to = "/.netlify/functions/entities"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200

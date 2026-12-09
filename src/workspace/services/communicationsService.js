@@ -1,4 +1,4 @@
-import { supabase } from '@/shared/lib/supabase';
+import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 
 const stripHtml = (html) => {
   if (!html) return '';
@@ -18,16 +18,8 @@ export const getMessagePreview = (message) => {
 };
 
 export const fetchInboundEmails = async () => {
-  const { data, error } = await supabase
-    .from('communications_inbox')
-    .select('id, provider, direction, event_type, message_id, thread_key, from_email, from_name, to_emails, cc_emails, bcc_emails, subject, text_body, html_body, received_at, created_at')
-    .eq('direction', 'inbound')
-    .order('received_at', { ascending: false })
-    .limit(200);
-
-  if (error) {
-    throw error;
-  }
-
-  return data || [];
+  const items = await listSpokeEntities('communication', { limit: 200 });
+  return items
+    .filter((m) => String(m.direction || '').toLowerCase() === 'inbound')
+    .sort((a, b) => String(b.received_at || b.created_at || '').localeCompare(String(a.received_at || a.created_at || '')));
 };

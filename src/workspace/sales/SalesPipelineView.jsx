@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Search,
   Target,
@@ -25,6 +25,7 @@ import {
   BarChart2,
 } from 'lucide-react';
 import { cn } from '@/shared/lib/utils';
+import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 import { Badge } from '@/shared/ui/badge';
 import { Button } from '@/shared/ui/button';
 import { ResponsiveContainer, FunnelChart, Funnel, LabelList, Tooltip } from 'recharts';
@@ -175,18 +176,7 @@ const STAGES = [
   },
 ];
 
-// ─────────────────────────────────────────────
-//  Sample Deals (Battery Network context)
-// ─────────────────────────────────────────────
-const DEALS = [
-  { id: 1, name: 'Battery Network - MSP Engagement', stage: 'develop',  value: 180000, owner: 'Rob', company: 'Battery Network', age: 14, priority: 'high' },
-  { id: 2, name: 'Grid Dynamics - Cloud Migration',  stage: 'solution',  value: 250000, owner: 'Sarah J.', company: 'Grid Dynamics', age: 8, priority: 'high' },
-  { id: 3, name: 'NovaPower - AI Analytics',          stage: 'qualify',   value: 95000,  owner: 'Mike T.', company: 'NovaPower', age: 21, priority: 'medium' },
-  { id: 4, name: 'VoltEdge - Fabric Platform',        stage: 'proof',     value: 320000, owner: 'Sarah J.', company: 'VoltEdge', age: 5, priority: 'high' },
-  { id: 5, name: 'EnergyCorp - Security Audit',       stage: 'prospect',  value: 60000,  owner: 'David R.', company: 'EnergyCorp', age: 30, priority: 'low' },
-  { id: 6, name: 'SolarTech - Data Warehouse',        stage: 'close',     value: 410000, owner: 'Jessica L.', company: 'SolarTech', age: 3, priority: 'high' },
-  { id: 7, name: 'AmperaBio – Digital Ops',           stage: 'postsale',  value: 130000, owner: 'Mike T.', company: 'AmperaBio', age: 45, priority: 'medium' },
-];
+const DEALS_FALLBACK_EMPTY = [];
 
 const PRIORITY_CONFIG = {
   high:   { label: 'High',   class: 'bg-rose-500/15 text-rose-400 border-rose-500/30' },
@@ -203,13 +193,37 @@ const fmt = (n) =>
 //  Main View
 // ─────────────────────────────────────────────
 const SalesPipelineView = () => {
+  const [deals, setDeals] = useState(DEALS_FALLBACK_EMPTY);
   const [activeStage, setActiveStage] = useState(STAGES[0].id);
   const [view, setView] = useState('pipeline'); // 'pipeline' | 'funnel' | 'deals'
   const [selectedDeal, setSelectedDeal] = useState(null);
 
+  useEffect(() => {
+    let active = true;
+    listSpokeEntities('deal', { limit: 200 })
+      .then((rows) => {
+        if (!active || !Array.isArray(rows)) return;
+        setDeals(
+          rows.map((d) => ({
+            ...d,
+            value: Number(d.value || 0),
+            age: Number(d.age || 0),
+            priority: d.priority || 'medium',
+            owner: d.owner || 'Unassigned',
+            stage: d.stage || 'prospect',
+            company: d.company || '',
+          }))
+        );
+      })
+      .catch(() => {
+        if (active) setDeals([]);
+      });
+    return () => { active = false; };
+  }, []);
+
   const stage = STAGES.find((s) => s.id === activeStage);
-  const stageDeals = DEALS.filter((d) => d.stage === activeStage);
-  const allDealsTotal = DEALS.reduce((s, d) => s + d.value, 0);
+  const stageDeals = deals.filter((d) => d.stage === activeStage);
+  const allDealsTotal = deals.reduce((s, d) => s + d.value, 0);
 
   return (
     <div className="flex flex-col h-full">
@@ -251,7 +265,7 @@ const SalesPipelineView = () => {
               {STAGES.map((s, idx) => {
                 const Icon = s.icon;
                 const isActive = activeStage === s.id;
-                const dealCount = DEALS.filter((d) => d.stage === s.id).length;
+                const dealCount = deals.filter((d) => d.stage === s.id).length;
                 return (
                   <React.Fragment key={s.id}>
                     <button
@@ -314,7 +328,7 @@ const SalesPipelineView = () => {
                   <div className="bg-emerald-500/10 border border-emerald-500/20 rounded-lg p-3">
                     <div className="flex items-center gap-2 mb-1">
                       <Target className="w-3.5 h-3.5 text-emerald-500" />
-                      <span className="text-xs font-semibold text-emerald-500 uppercase tracking-wide">Stage Goal</span>
+                      <span className="text-xs font-semibold text-emerald-500 tracking-wide">Stage Goal</span>
                     </div>
                     <p className="text-sm text-slate-700 dark:text-slate-200 font-medium">{stage.goal}</p>
                   </div>
@@ -323,7 +337,7 @@ const SalesPipelineView = () => {
                   <div className="space-y-2">
                     <div className="flex items-center gap-2 mb-2">
                       <Zap className="w-3.5 h-3.5 text-amber-500" />
-                      <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide">Key Actions</span>
+                      <span className="text-xs font-semibold text-slate-500 tracking-wide">Key Actions</span>
                     </div>
                     {stage.actions.map((action, i) => (
                       <div key={i} className="flex items-start gap-2 text-sm text-slate-600 dark:text-slate-300">
@@ -410,7 +424,7 @@ const SalesPipelineView = () => {
               <h3 className="font-bold text-slate-800 dark:text-slate-100 mb-4 text-sm">Pipeline Funnel — Value by Stage</h3>
               <div className="space-y-2">
                 {STAGES.map((s, idx) => {
-                  const stageVal = DEALS.filter((d) => d.stage === s.id).reduce((a, d) => a + d.value, 0);
+                  const stageVal = deals.filter((d) => d.stage === s.id).reduce((a, d) => a + d.value, 0);
                   const maxW = 100 - idx * 4;
                   return (
                     <button
@@ -442,8 +456,8 @@ const SalesPipelineView = () => {
             <div className="lg:col-span-2 space-y-2">
               <h3 className="font-bold text-slate-800 dark:text-slate-100 text-sm px-1">Stage Summary</h3>
               {STAGES.map((s) => {
-                const count = DEALS.filter((d) => d.stage === s.id).length;
-                const val = DEALS.filter((d) => d.stage === s.id).reduce((a, d) => a + d.value, 0);
+                const count = deals.filter((d) => d.stage === s.id).length;
+                const val = deals.filter((d) => d.stage === s.id).reduce((a, d) => a + d.value, 0);
                 return (
                   <button
                     key={s.id}
@@ -480,16 +494,23 @@ const SalesPipelineView = () => {
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800">
                   {['Deal', 'Company', 'Stage', 'Value', 'Owner', 'Days', 'Priority'].map((h) => (
-                    <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-slate-500 uppercase tracking-wide">
+                    <th key={h} className="px-4 py-3 text-left text-xs font-semibold text-slate-500 tracking-wide">
                       {h}
                     </th>
                   ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {DEALS.map((deal) => {
+                {deals.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-sm text-brand-muted">
+                      No active deals found.
+                    </td>
+                  </tr>
+                ) : (
+                  deals.map((deal) => {
                   const s = STAGES.find((st) => st.id === deal.stage);
-                  const pri = PRIORITY_CONFIG[deal.priority];
+                  const pri = PRIORITY_CONFIG[deal.priority] || PRIORITY_CONFIG.medium;
                   return (
                     <tr
                       key={deal.id}
@@ -518,7 +539,7 @@ const SalesPipelineView = () => {
                       </td>
                       <td className="px-4 py-3 text-slate-500">
                         <div className="flex items-center gap-1.5">
-                          <div className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-[9px] font-bold">
+                          <div className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700 flex items-center justify-center text-[10px] font-bold">
                             {deal.owner.charAt(0)}
                           </div>
                           {deal.owner}
@@ -537,7 +558,8 @@ const SalesPipelineView = () => {
                       </td>
                     </tr>
                   );
-                })}
+                })
+                )}
               </tbody>
             </table>
           </div>

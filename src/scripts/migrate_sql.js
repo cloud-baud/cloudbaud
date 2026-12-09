@@ -7,34 +7,31 @@ import dotenv from 'dotenv';
 const args = process.argv.slice(2);
 const isDev = args.includes('--dev');
 
-if (isDev) {
-    loadRootEnv();
-} else {
-    const prodEnvPath = path.resolve(process.cwd(), '.env.prod');
-    if (fs.existsSync(prodEnvPath)) {
-        dotenv.config({ path: prodEnvPath });
-        console.log(`[env] Loaded ${prodEnvPath}`);
-    } else {
-        loadRootEnv();
-    }
-}
+loadRootEnv();
 
 const { Client } = pg;
 
 const env = process.env;
 
-// Config
-const PROJECT_REF = isDev ? 'knhrygguhgfpimaogfkw' : 'mvyavzjzdinelcufpzek'; // Extracted from URLs in .env
-const DB_PASSWORD = isDev ? env.VITE_SUPABASE_DB_PASSWORD_TEST : env.VITE_SUPABASE_DB_PASSWORD_PROD;
+function extractRef(url) {
+    const m = String(url || '').match(/^https?:\/\/([a-z0-9-]+)\.supabase\.co/i);
+    return m ? m[1] : '';
+}
 
-// Use explicit Direct URL if available (Test Env), otherwise construct it
+// Config
+const targetUrl = isDev
+    ? (env.SUPABASE_URL_TEST || env.CLOUDBAUD_SUPABASE_SPOKE_URL)
+    : (env.CLOUDBAUD_SUPABASE_SPOKE_URL || env.SUPABASE_URL_PROD);
+const PROJECT_REF = env.SUPABASE_PROJECT_REF || extractRef(targetUrl);
+const DB_PASSWORD = env.CLOUDBAUD_SUPABASE_SPOKE_DB_PASSWORD || env.SUPABASE_DB_PASSWORD;
+
 // Use explicit Direct URL if available, otherwise construct it
 let connectionString = isDev
-    ? (env.DIRECT_URL_TEST || `postgres://postgres:${DB_PASSWORD}@db.${PROJECT_REF}.supabase.co:5432/postgres`)
-    : (env.DIRECT_URL_PROD || `postgres://postgres:${DB_PASSWORD}@db.${PROJECT_REF}.supabase.co:5432/postgres`);
+    ? (env.DIRECT_URL_TEST || (PROJECT_REF && DB_PASSWORD ? `postgres://postgres:${DB_PASSWORD}@db.${PROJECT_REF}.supabase.co:5432/postgres` : ''))
+    : (env.DIRECT_URL_PROD || (PROJECT_REF && DB_PASSWORD ? `postgres://postgres:${DB_PASSWORD}@db.${PROJECT_REF}.supabase.co:5432/postgres` : ''));
 
-if (!DB_PASSWORD && !env.DIRECT_URL_TEST && !env.DIRECT_URL_PROD) {
-    console.error('Missing DB Password / DIRECT_URL in .env.test (or .env)');
+if (!connectionString) {
+    console.error('Missing DB Password / DIRECT_URL or CLOUDBAUD_SUPABASE_SPOKE_URL in .env');
     process.exit(1);
 }
 // Updated to use direct connection string format: db.[ref].supabase.co

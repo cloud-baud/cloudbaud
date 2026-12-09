@@ -1,5 +1,10 @@
-
 import { supabase } from '@/shared/lib/supabase';
+import {
+    listSpokeEntities,
+    saveSpokeEntity,
+    updateSpokeEntity,
+    archiveSpokeEntity,
+} from '@/shared/lib/spokeEntitiesClient';
 
 // --- Auth Helper ---
 async function getUser() {
@@ -8,7 +13,7 @@ async function getUser() {
     return user;
 }
 
-// --- CRUD ---
+// --- CRUD via saas.entities (entity_type = 'contact') ---
 
 /**
  * Fetch contacts, optionally filtered by category.
@@ -16,18 +21,11 @@ async function getUser() {
  */
 export async function getContacts(category = null) {
     await getUser();
-    let query = supabase
-        .from('contacts')
-        .select('*')
-        .order('name', { ascending: true });
-
-    if (category) {
-        query = query.eq('category', category);
-    }
-
-    const { data, error } = await query;
-    if (error) throw error;
-    return data || [];
+    const rows = await listSpokeEntities('contact', { limit: 500 });
+    const filtered = category
+        ? rows.filter((c) => String(c.category || '').toLowerCase() === String(category).toLowerCase())
+        : rows;
+    return filtered.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
 }
 
 /**
@@ -35,14 +33,11 @@ export async function getContacts(category = null) {
  */
 export async function createContact(contact) {
     const user = await getUser();
-    const { data, error } = await supabase
-        .from('contacts')
-        .insert({ ...contact, user_id: user.id })
-        .select()
-        .single();
-
-    if (error) throw error;
-    return data;
+    const record = { ...contact, user_id: user.id };
+    return saveSpokeEntity('contact', record, {
+        name: contact.name || contact.email || 'Contact',
+        slug: contact.email ? `contact-${String(contact.email).toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : undefined,
+    });
 }
 
 /**
@@ -50,34 +45,20 @@ export async function createContact(contact) {
  */
 export async function updateContact(id, updates) {
     await getUser();
-    const { data, error } = await supabase
-        .from('contacts')
-        .update(updates)
-        .eq('id', id)
-        .select()
-        .single();
-
-    if (error) throw error;
-    return data;
+    return updateSpokeEntity(id, 'contact', updates);
 }
 
 /**
- * Delete a contact by ID.
+ * Soft-archive a contact by ID (additive-only: never hard DELETE).
  */
 export async function deleteContact(id) {
     await getUser();
-    const { error } = await supabase
-        .from('contacts')
-        .delete()
-        .eq('id', id);
-
-    if (error) throw error;
+    await archiveSpokeEntity(id, 'contact');
 }
 
 /**
- * Seed demo contacts for the current user (no-op if contacts already exist).
+ * Demo contact seeding is disabled (zero mock data policy).
  */
 export async function seedDemoContacts() {
-    const { error } = await supabase.rpc('seed_demo_contacts');
-    if (error) throw error;
+    throw new Error('Demo contact seeding is disabled; create real contacts in saas.entities.');
 }

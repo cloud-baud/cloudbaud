@@ -6,9 +6,10 @@ import { cn } from '@/shared/lib/utils';
 import ReactMarkdown from 'react-markdown';
 import AiControlPlane from './AiControlPlane';
 import { createContact } from '@/workspace/crm/contactsService';
+import { OLLAMA_BASE_URL, LOCAL_AGENT_URL } from '@/shared/lib/appConfig';
 
-const OLLAMA_BASE = 'http://localhost:11434';
-const BRIDGE_ENDPOINT = 'http://localhost:4001';
+const OLLAMA_BASE = OLLAMA_BASE_URL;
+const BRIDGE_ENDPOINT = LOCAL_AGENT_URL;
 
 function buildSystemPrompt(contextData) {
     const hasInboxContext = Boolean(contextData?.inbox?.available && Array.isArray(contextData?.inbox?.messages));
@@ -60,11 +61,15 @@ function buildInboxContextBlock(contextData) {
 }
 
 const OllamaChatPanel = ({ isOpen = true, onClose, onToggleCollapse,variant = 'embedded', trigger, contextData, onProcessComplete, onStatusChange }) => {
-    // Read config from Settings
-    const [config, setConfig] = useState({
-        endpoint: localStorage.getItem('ai_endpoint') || `${OLLAMA_BASE}/api/chat`,
-        model: localStorage.getItem('ai_model') || 'llama3.1:8b',
-        provider: localStorage.getItem('ai_provider') || 'ollama'
+    // Read config from Settings (upgrade legacy llama3.1:8b default to Qwen)
+    const [config, setConfig] = useState(() => {
+        const storedModel = localStorage.getItem('ai_model');
+        const resolvedModel = !storedModel || storedModel === 'llama3.1:8b' ? 'qwen2.5:7b' : storedModel;
+        return {
+            endpoint: localStorage.getItem('ai_endpoint') || `${OLLAMA_BASE}/api/chat`,
+            model: resolvedModel,
+            provider: localStorage.getItem('ai_provider') || 'ollama'
+        };
     });
 
     const defaultGreeting = `Hello! I am using **${config.model}** via **${config.provider}**.\n\nType \`/help\` to see all available slash commands.`;
@@ -794,7 +799,7 @@ Return ONLY the JSON object, no markdown, no explanation.`;
                             <h3 className="font-semibold text-sm">CloudBot</h3>
                             <div className="flex items-center gap-1.5">
                                 <span className={cn("size-2 rounded-full", error ? "bg-destructive" : (isLoading ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'))} />
-                                <span className="text-[10px] text-muted-foreground uppercase font-mono">
+                                <span className="text-[10px] text-muted-foreground font-mono">
                                     {error ? 'Offline' : status}
                                 </span>
                             </div>

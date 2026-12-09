@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { cn } from '@/shared/lib/utils';
 import { supabase } from '@/shared/lib/supabase';
+import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { DisplaySettingsDialog } from '@/shared/components/DisplaySettingsDialog';
 import CollabHeader from "@/components/layout/CollabHeader";
@@ -35,7 +36,11 @@ const operationsApps = [
 const VidurRightPane = ({ workspaceId, isCollapsed, onToggle, width, contextData }) => {
     const [activeTab, setActiveTab] = useState('vidur'); // vidur | team
     const [isOnline, setIsOnline] = useState(null);
-    const [model, setModel] = useState(() => localStorage.getItem('ai_model') || 'llama3.1:8b');
+    const resolveQwenModel = () => {
+        const stored = localStorage.getItem('ai_model');
+        return !stored || stored === 'llama3.1:8b' ? 'qwen2.5:7b' : stored;
+    };
+    const [model, setModel] = useState(resolveQwenModel);
 
     useEffect(() => {
         const check = async () => {
@@ -46,7 +51,7 @@ const VidurRightPane = ({ workspaceId, isCollapsed, onToggle, width, contextData
         };
         check();
         const id = setInterval(check, 15000);
-        const onStorage = () => setModel(localStorage.getItem('ai_model') || 'llama3.1:8b');
+        const onStorage = () => setModel(resolveQwenModel());
         window.addEventListener('storage', onStorage);
         return () => { clearInterval(id); window.removeEventListener('storage', onStorage); };
     }, []);
@@ -181,15 +186,21 @@ export default function WorkspaceLayout() {
 
     const loadFavorites = async () => {
         setLoadingFav(true);
-        const { data } = await supabase.schema('udm').from('allowed_access')
-            .select('id, email_pattern, full_name, description, is_favorite, favorite_order')
-            .eq('is_favorite', true).eq('is_active', true)
-            .order('favorite_order', { ascending: true });
-        const ids = (data || []).map(d => d.id);
-        const { data: profs } = ids.length ? await supabase.schema('udm').from('profiles').select('allowed_access_id, avatar_url').in('allowed_access_id', ids) : { data: [] };
-        const profMap = new Map((profs || []).map(p => [p.allowed_access_id, p]));
-        setPeopleFavorites((data || []).map(d => ({ ...d, profile: profMap.get(d.id) })));
-        setLoadingFav(false);
+        try {
+            const [accessRows, profs] = await Promise.all([
+                listSpokeEntities('allowed_access', { limit: 200 }),
+                listSpokeEntities('profile', { limit: 200 }),
+            ]);
+            const favs = (accessRows || [])
+                .filter((d) => d.is_favorite === true && d.is_active !== false)
+                .sort((a, b) => Number(a.favorite_order ?? 0) - Number(b.favorite_order ?? 0));
+            const profMap = new Map((profs || []).map((p) => [p.allowed_access_id || p.id, p]));
+            setPeopleFavorites(favs.map((d) => ({ ...d, profile: profMap.get(d.id) || null })));
+        } catch {
+            setPeopleFavorites([]);
+        } finally {
+            setLoadingFav(false);
+        }
     };
     useEffect(() => { loadFavorites(); }, []);
     useEffect(() => {
@@ -363,7 +374,7 @@ const SidebarLink = ({ icon: Icon, label, href, collapsed }) => {
 
 const Section = ({ title, children, collapsed, href }) => (
     <div className="space-y-1">
-        <h3 className={cn("px-3 text-xs font-semibold text-slate-400 dark:text-slate-500 mb-2 font-mono uppercase tracking-widest opacity-80", collapsed && "text-center text-[10px] px-0")}>
+        <h3 className={cn("px-3 text-xs font-semibold text-slate-400 dark:text-slate-500 mb-2 font-mono opacity-80", collapsed &&"text-center text-[10px] px-0")}>
             {href ? (<Link to={href} className="flex items-center justify-between hover:text-slate-900 dark:hover:text-white group"><span>{collapsed ? title.slice(0, 3) : title}</span><ChevronRight className="size-3 opacity-0 group-hover:opacity-100" /></Link>) : (collapsed ? title.slice(0, 3) : title)}
         </h3>
         {children}

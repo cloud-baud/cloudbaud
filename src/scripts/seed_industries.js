@@ -17,20 +17,24 @@ if (!isDev && !isProd) {
 
 console.log(`Target Environment: ${isDev ? 'DEVELOPMENT (TEST)' : 'PRODUCTION'}`);
 
-const supabaseUrl = isDev
-    ? (process.env.VITE_SUPABASE_URL_TEST || process.env.VITE_SUPABASE_URL)
-    : (process.env.VITE_SUPABASE_URL_PROD || process.env.VITE_SUPABASE_URL);
+const supabaseUrl =
+    process.env.CLOUDBAUD_SUPABASE_SPOKE_URL ||
+    process.env.VITE_CLOUDBAUD_SUPABASE_HUB_URL ||
+    process.env.SUPABASE_URL ||
+    '';
 
-// Select the appropriate Service Role Key (preferred) or Anon Key
-const serviceKey = isDev
-    ? process.env.VITE_SUPABASE_SERVICE_ROLE_KEY_TEST
-    : process.env.VITE_SUPABASE_SERVICE_ROLE_KEY_PROD;
+// Select the appropriate server-side Service Role Key (preferred) or Publishable Key
+const serviceKey =
+    process.env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    '';
 
-const anonKey = isDev
-    ? process.env.VITE_SUPABASE_ANON_KEY_TEST
-    : (process.env.VITE_SUPABASE_ANON_KEY_PROD || process.env.VITE_SUPABASE_ANON_KEY);
+const publishableKey =
+    process.env.CLOUDBAUD_SUPABASE_SPOKE_PUBLISHABLE_KEY ||
+    process.env.VITE_CLOUDBAUD_SUPABASE_HUB_PUBLISHABLE_KEY ||
+    '';
 
-const supabaseKey = serviceKey || anonKey;
+const supabaseKey = serviceKey || publishableKey;
 
 if (!supabaseUrl || !supabaseKey) {
     console.error('Missing Credentials. Please check .env.test (or .env).');

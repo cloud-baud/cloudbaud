@@ -1,17 +1,19 @@
-// ConsultingDashboard - NO inner logout, uses shared supabase singleton
-import React, { useState, useEffect, useMemo } from 'react';
-import { Briefcase, Plus, Search, MoreHorizontal, Pencil, Trash2, FolderKanban, Table as TableIcon, AlertTriangle } from 'lucide-react';
-import { cn } from '@/shared/lib/utils';
+// ConsultingDashboard — consulting pipeline backed by Synolic primitives.
+// Data: saas.entities (entity_type = 'consulting_project') via the Hub `spoke-data` edge function,
+// with every write audited in append-only saas.events. No inner logout; uses shared supabase singleton.
+// UI: inline editor pane + inline confirmations (ui.no_modal_dialogs_mobile_first), semantic theme tokens only.
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { Briefcase, Plus, Search, MoreHorizontal, Pencil, Archive, FolderKanban, Table as TableIcon, X, AlertTriangle } from 'lucide-react';
 import { Button } from '@/shared/ui/button';
 import { Input } from '@/shared/ui/input';
 import { Badge } from '@/shared/ui/badge';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/shared/ui/dropdown-menu';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/shared/ui/dialog';
 import { supabase } from '@/shared/lib/supabase.js'; // SINGLETON - do NOT createClient here
 
+const ENTITY_TYPE = 'consulting_project';
 const HUB_PUBLISHABLE_KEY = import.meta.env.VITE_CLOUDBAUD_SUPABASE_HUB_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_HUB_PUBLISHABLE_KEY || '';
-const HUB_URL = import.meta.env.VITE_CLOUDBAUD_SUPABASE_HUB_URL || import.meta.env.VITE_SUPABASE_HUB_URL || 'https://mvyavzjzdinelcufpzek.supabase.co';
-const EDGE_URL = `${HUB_URL}/functions/v1/spoke-data`;
+const HUB_URL = import.meta.env.VITE_CLOUDBAUD_SUPABASE_HUB_URL || import.meta.env.VITE_SUPABASE_HUB_URL || '';
+const EDGE_URL = HUB_URL ? `${HUB_URL}/functions/v1/spoke-data` : '';
 
 async function callSpoke(action, payload = {}) {
   const { data: { session } } = await supabase.auth.getSession();
@@ -21,155 +23,312 @@ async function callSpoke(action, payload = {}) {
     headers: {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${session.access_token}`,
-      'apikey': HUB_PUBLISHABLE_KEY
+      'apikey': HUB_PUBLISHABLE_KEY,
     },
-    body: JSON.stringify({ action, ...payload })
+    body: JSON.stringify({ action, entity_type: ENTITY_TYPE, ...payload }),
   });
-  const json = await res.json();
-  if (!res.ok) throw new Error(json.error || 'Spoke call failed');
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(json.error || `Spoke call failed (${res.status})`);
   return json.data;
 }
 
-export const STAGES = [
-  { id: 'prospect', label: 'Prospect', color: 'bg-slate-100 text-slate-600', prob: 10 },
-  { id: 'qualify', label: 'Qualify', color: 'bg-blue-50 text-blue-700 border-blue-200', prob: 25 },
-  { id: 'develop', label: 'Develop', color: 'bg-purple-50 text-purple-700 border-purple-200', prob: 45 },
-  { id: 'solution', label: 'Solution', color: 'bg-amber-50 text-amber-700 border-amber-200', prob: 65 },
-  { id: 'proof', label: 'Proof', color: 'bg-orange-50 text-orange-700 border-orange-200', prob: 85 },
-  { id: 'close', label: 'Close', color: 'bg-emerald-50 text-emerald-700 border-emerald-200', prob: 100 },
+const STAGES = [
+  { id: 'prospect', label: 'Prospect', prob: 10 },
+  { id: 'qualify', label: 'Qualify', prob: 25 },
+  { id: 'develop', label: 'Develop', prob: 45 },
+  { id: 'solution', label: 'Solution', prob: 65 },
+  { id: 'proof', label: 'Proof', prob: 85 },
+  { id: 'close', label: 'Close', prob: 100 },
 ];
+
+const EMPTY_FORM = { title: '', client: '', deal_value: '', stage: 'prospect', probability: 10, expected_close_date: '', status: 'Active' };
+
+const toForm = (p) => ({
+  title: p.title || '',
+  client: p.client || p.client_name || '',
+  deal_value: p.deal_value ?? '',
+  stage: p.stage || 'prospect',
+  probability: p.probability ?? 10,
+  expected_close_date: p.expected_close_date || '',
+  status: p.status || 'Active',
+});
+
+const toPayload = (f) => ({
+  title: f.title.trim(),
+  client: f.client.trim() || null,
+  client_name: f.client.trim() || null,
+  deal_value: f.deal_value === '' ? null : Number(f.deal_value),
+  stage: f.stage,
+  probability: Number(f.probability) || 0,
+  expected_close_date: f.expected_close_date || null,
+  status: f.status || 'Active',
+});
+
+const formatMoney = (v) => (v || v === 0 ? `$${Number(v).toLocaleString()}` : '—');
 
 const ConsultingDashboard = () => {
   const [viewMode, setViewMode] = useState('kanban');
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [user, setUser] = useState(null);
+  const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState('all');
-  const [isCreateOpen, setIsCreateOpen] = useState(false);
-  const [isEditOpen, setIsEditOpen] = useState(false);
-  const [editing, setEditing] = useState(null);
-  const [deleteId, setDeleteId] = useState(null);
-  const [form, setForm] = useState({ title: '', client: '', client_name: '', deal_value: '', stage: 'prospect', probability: 10, expected_close_date: '', status: 'Active', description: '' });
+  const [editor, setEditor] = useState(null); // null | { mode: 'create' } | { mode: 'edit', id }
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [saving, setSaving] = useState(false);
+  const [archiveId, setArchiveId] = useState(null);
 
-  useEffect(() => {
-    const init = async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      if (session?.user) { setUser(session.user); await fetchProjects(); }
-      else setLoading(false);
-      const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_e, sess) => {
-        if (sess?.user) { setUser(sess.user); await fetchProjects(); }
-        else { setUser(null); setProjects([]); }
-      });
-      return () => subscription.unsubscribe();
-    };
-    init();
-  }, []);
-
-  const fetchProjects = async () => {
+  const fetchProjects = useCallback(async () => {
     setLoading(true);
+    setError('');
     try {
-      const data = await callSpoke('list', { table: 'consulting_projects', schema: 'saas' });
-      setProjects(data || []);
+      setProjects((await callSpoke('list')) || []);
     } catch (e) {
-      console.error('SPOKE via Edge:', e);
+      setError(`Could not load projects: ${e.message}`);
     }
     setLoading(false);
-  };
+  }, []);
 
-  const filtered = useMemo(() => projects.filter(p => {
-    const ms = !search || p.title?.toLowerCase().includes(search.toLowerCase()) || (p.client||p.client_name||'').toLowerCase().includes(search.toLowerCase());
-    const mf = stageFilter==='all' || (p.stage||'prospect')===stageFilter;
+  useEffect(() => {
+    let subscription;
+    (async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session?.user) await fetchProjects();
+      else setLoading(false);
+      ({ data: { subscription } } = supabase.auth.onAuthStateChange(async (_e, sess) => {
+        if (sess?.user) await fetchProjects();
+        else setProjects([]);
+      }));
+    })();
+    return () => subscription?.unsubscribe();
+  }, [fetchProjects]);
+
+  const filtered = useMemo(() => projects.filter((p) => {
+    const q = search.toLowerCase();
+    const ms = !q || p.title?.toLowerCase().includes(q) || (p.client || p.client_name || '').toLowerCase().includes(q);
+    const mf = stageFilter === 'all' || (p.stage || 'prospect') === stageFilter;
     return ms && mf;
   }), [projects, search, stageFilter]);
 
-  const handleCreate = async () => {
-    if (!form.title.trim()) return alert('Title required');
-    const payload = { title: form.title.trim(), client: form.client.trim()||null, client_name: form.client.trim()||form.client_name.trim()||null, deal_value: form.deal_value ? Number(form.deal_value) : null, stage: form.stage, probability: Number(form.probability)||10, expected_close_date: form.expected_close_date||null, status: form.status||'Active' };
+  const openCreate = () => { setForm(EMPTY_FORM); setEditor({ mode: 'create' }); setError(''); };
+  const openEdit = (p) => { setForm(toForm(p)); setEditor({ mode: 'edit', id: p.id }); setError(''); };
+  const closeEditor = () => { setEditor(null); setForm(EMPTY_FORM); };
+
+  const upsertLocal = (row) => setProjects((prev) => {
+    const exists = prev.some((x) => x.id === row.id);
+    return exists ? prev.map((x) => (x.id === row.id ? row : x)) : [row, ...prev];
+  });
+
+  const handleSave = async () => {
+    if (!form.title.trim()) { setError('Title is required.'); return; }
+    setSaving(true);
+    setError('');
     try {
-      const data = await callSpoke('create', { table: 'consulting_projects', schema: 'saas', payload });
-      setProjects(prev => [data, ...prev]); setIsCreateOpen(false);
-      setForm({ title: '', client: '', client_name: '', deal_value: '', stage: 'prospect', probability: 10, expected_close_date: '', status: 'Active', description: '' });
-    } catch (e) { alert(`Create failed: ${e.message}`); }
+      const row = editor?.mode === 'edit'
+        ? await callSpoke('update', { id: editor.id, payload: toPayload(form) })
+        : await callSpoke('create', { payload: toPayload(form) });
+      upsertLocal(row);
+      closeEditor();
+    } catch (e) {
+      setError(`${editor?.mode === 'edit' ? 'Update' : 'Create'} failed: ${e.message}`);
+    }
+    setSaving(false);
   };
 
-  const handleUpdate = async () => {
-    if (!editing) return;
+  const handleStageChange = async (id, stage) => {
+    const prob = STAGES.find((s) => s.id === stage)?.prob;
     try {
-      const data = await callSpoke('update', { table: 'consulting_projects', schema: 'saas', id: editing.id, payload: form });
-      setProjects(prev => prev.map(p => p.id===editing.id ? data : p));
-      setIsEditOpen(false); setEditing(null);
-    } catch (e) { alert(`Update failed: ${e.message}`); }
+      upsertLocal(await callSpoke('update', { id, payload: { stage, probability: prob } }));
+    } catch (e) {
+      setError(`Stage change failed: ${e.message}`);
+    }
   };
 
-  const handleDelete = async () => {
-    if (!deleteId) return;
+  const handleArchive = async () => {
+    if (!archiveId) return;
     try {
-      await callSpoke('delete', { table: 'consulting_projects', schema: 'saas', id: deleteId });
-      setProjects(prev => prev.filter(p => p.id!==deleteId));
-      setDeleteId(null);
-    } catch (e) { alert(`Delete failed: ${e.message}`); }
+      await callSpoke('archive', { id: archiveId });
+      setProjects((prev) => prev.filter((p) => p.id !== archiveId));
+      if (editor?.id === archiveId) closeEditor();
+    } catch (e) {
+      setError(`Archive failed: ${e.message}`);
+    }
+    setArchiveId(null);
   };
+
+  const archiveTarget = projects.find((p) => p.id === archiveId);
 
   return (
-    <div className="p-4">
-      {/* HEADER - Logout REMOVED, only New remains. Global logout is top-right in app shell */}
-      <div className="flex justify-between items-center mb-6">
-        <div className="flex items-center gap-3">
-          <Briefcase className="w-6 h-6" />
-          <h1 className="text-xl font-bold">Consulting</h1>
-        </div>
-        <div className="flex gap-2">
-          <Button size="sm" onClick={() => setIsCreateOpen(true)} className="bg-indigo-600 hover:bg-indigo-700">
-            <Plus className="w-4 h-4 mr-1" />New
+    <div className="flex h-full min-h-0 flex-1">
+      <div className="flex min-w-0 flex-1 flex-col p-4">
+        <div className="mb-4 flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            <Briefcase className="h-6 w-6" />
+            <h1 className="text-xl font-bold">Consulting</h1>
+          </div>
+          <Button size="sm" onClick={openCreate}>
+            <Plus className="mr-1 h-4 w-4" />New
           </Button>
         </div>
-      </div>
 
-      <div className="flex gap-2 mb-4">
-        <div className="relative flex-1 max-w-sm">
-          <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
-          <Input placeholder="Search..." value={search} onChange={e=>setSearch(e.target.value)} className="pl-8 h-9" />
+        {error && (
+          <div role="alert" className="mb-3 flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-foreground">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+            <span className="flex-1 select-text">{error}</span>
+            <button type="button" aria-label="Dismiss error" onClick={() => setError('')} className="text-muted-foreground hover:text-foreground">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        {archiveTarget && (
+          <div className="mb-3 flex items-center gap-3 rounded-md border border-border bg-muted px-3 py-2 text-sm">
+            <span className="flex-1">Archive <strong>{archiveTarget.title}</strong>? It is hidden from the pipeline but kept for audit.</span>
+            <Button size="sm" variant="destructive" onClick={handleArchive}>Archive</Button>
+            <Button size="sm" variant="ghost" aria-label="Keep project" onClick={() => setArchiveId(null)}><X className="h-4 w-4" /></Button>
+          </div>
+        )}
+
+        <div className="mb-4 flex gap-2">
+          <div className="relative max-w-sm flex-1">
+            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+            <Input placeholder="Search..." value={search} onChange={(e) => setSearch(e.target.value)} className="h-9 pl-8" />
+          </div>
+          <select value={stageFilter} onChange={(e) => setStageFilter(e.target.value)} className="h-9 rounded-md border border-input bg-background px-2 text-sm">
+            <option value="all">All stages</option>
+            {STAGES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+          </select>
+          <Button variant={viewMode === 'kanban' ? 'default' : 'outline'} size="sm" aria-label="Kanban view" onClick={() => setViewMode('kanban')}><FolderKanban className="h-4 w-4" /></Button>
+          <Button variant={viewMode === 'table' ? 'default' : 'outline'} size="sm" aria-label="Table view" onClick={() => setViewMode('table')}><TableIcon className="h-4 w-4" /></Button>
         </div>
-        <select value={stageFilter} onChange={e=>setStageFilter(e.target.value)} className="h-9 rounded-md border px-2 text-sm">
-          <option value="all">All stages</option>{STAGES.map(s=> <option key={s.id} value={s.id}>{s.label}</option>)}
-        </select>
-        <Button variant={viewMode==='kanban'?'default':'outline'} size="sm" onClick={()=>setViewMode('kanban')}><FolderKanban className="w-4 h-4" /></Button>
-        <Button variant={viewMode==='table'?'default':'outline'} size="sm" onClick={()=>setViewMode('table')}><TableIcon className="w-4 h-4" /></Button>
+
+        <div className="min-h-0 flex-1 overflow-auto">
+          {loading
+            ? <div className="text-sm text-muted-foreground">Loading projects...</div>
+            : viewMode === 'kanban'
+              ? <KanbanView projects={filtered} onStageChange={handleStageChange} onEdit={openEdit} onArchive={setArchiveId} />
+              : <TableView projects={filtered} onStageChange={handleStageChange} onEdit={openEdit} onArchive={setArchiveId} />}
+        </div>
       </div>
 
-      {loading ? <div className="text-sm text-slate-500">Loading saas.consulting_projects...</div> : viewMode==='kanban' ? <KanbanView projects={filtered} onStageChange={async (id, stage)=>{ try { const data=await callSpoke('update', {table:'consulting_projects', schema:'saas', id, payload:{stage}}); setProjects(p=>p.map(x=>x.id===id?data:x)); } catch(e){ alert(e.message);} }} onEdit={p=>{ setEditing(p); setForm(p); setIsEditOpen(true); }} onDelete={setDeleteId} /> : <TableView projects={filtered} onStageChange={async (id, stage)=>{ try { const data=await callSpoke('update', {table:'consulting_projects', schema:'saas', id, payload:{stage}}); setProjects(p=>p.map(x=>x.id===id?data:x)); } catch(e){ alert(e.message);} }} onEdit={p=>{ setEditing(p); setForm(p); setIsEditOpen(true); }} onDelete={setDeleteId} />}
-
-      <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}><DialogContent className="sm:max-w-[560px]"><DialogHeader><DialogTitle>New Project - saas.consulting_projects</DialogTitle></DialogHeader><div className="grid gap-3 py-2"><Input placeholder="Title" value={form.title} onChange={e=>setForm({...form, title:e.target.value})} /><div className="grid grid-cols-2 gap-2"><Input placeholder="Client" value={form.client} onChange={e=>setForm({...form, client:e.target.value})} /><Input type="number" placeholder="Deal value" value={form.deal_value} onChange={e=>setForm({...form, deal_value:e.target.value})} /></div></div><Button onClick={handleCreate} className="bg-indigo-600 hover:bg-indigo-700">Create</Button></DialogContent></Dialog>
-      <Dialog open={isEditOpen} onOpenChange={setIsEditOpen}><DialogContent className="sm:max-w-[560px]"><DialogHeader><DialogTitle>Edit - {editing?.title}</DialogTitle></DialogHeader><div className="grid gap-3 py-2"><Input value={form.title} onChange={e=>setForm({...form, title:e.target.value})} /></div><Button onClick={handleUpdate} className="bg-indigo-600 hover:bg-indigo-700">Save</Button></DialogContent></Dialog>
-      <Dialog open={!!deleteId} onOpenChange={()=>setDeleteId(null)}><DialogContent className="sm:max-w-[400px]"><DialogHeader><DialogTitle className="flex items-center gap-2"><AlertTriangle className="w-5 h-5 text-amber-500" />Delete?</DialogTitle></DialogHeader><Button variant="destructive" onClick={handleDelete}>Delete</Button></DialogContent></Dialog>
+      {editor && (
+        <aside className="flex w-[340px] shrink-0 flex-col border-l border-border bg-card" aria-label="Project editor">
+          <div className="flex items-center justify-between border-b border-border px-3 py-2">
+            <h2 className="text-sm font-semibold">{editor.mode === 'edit' ? 'Edit project' : 'New project'}</h2>
+            <button type="button" aria-label="Close editor" onClick={closeEditor} className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground">
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <div className="grid gap-2 overflow-y-auto p-3 text-sm">
+            <Field label="Title"><Input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} autoFocus /></Field>
+            <Field label="Client"><Input value={form.client} onChange={(e) => setForm({ ...form, client: e.target.value })} /></Field>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Deal value"><Input type="number" value={form.deal_value} onChange={(e) => setForm({ ...form, deal_value: e.target.value })} /></Field>
+              <Field label="Probability %"><Input type="number" min={0} max={100} value={form.probability} onChange={(e) => setForm({ ...form, probability: e.target.value })} /></Field>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label="Stage">
+                <select value={form.stage} onChange={(e) => setForm({ ...form, stage: e.target.value, probability: STAGES.find((s) => s.id === e.target.value)?.prob ?? form.probability })} className="h-9 w-full rounded-md border border-input bg-background px-2 text-sm">
+                  {STAGES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+                </select>
+              </Field>
+              <Field label="Expected close"><Input type="date" value={form.expected_close_date} onChange={(e) => setForm({ ...form, expected_close_date: e.target.value })} /></Field>
+            </div>
+            <Field label="Status"><Input value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })} /></Field>
+            <Button onClick={handleSave} disabled={saving} className="mt-1">{saving ? 'Saving...' : editor.mode === 'edit' ? 'Save' : 'Create'}</Button>
+          </div>
+        </aside>
+      )}
     </div>
   );
 };
 
-const KanbanView = ({ projects, onStageChange, onEdit, onDelete }) => (
+const Field = ({ label, children }) => (
+  <label className="grid gap-1">
+    <span className="text-xs text-muted-foreground">{label}</span>
+    {children}
+  </label>
+);
+
+const ProjectMenu = ({ p, onStageChange, onEdit, onArchive }) => (
+  <DropdownMenu>
+    <DropdownMenuTrigger asChild>
+      <Button variant="ghost" size="icon" className="h-6 w-6" aria-label="Project actions"><MoreHorizontal className="h-3.5 w-3.5" /></Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent align="end" className="w-52">
+      <DropdownMenuItem onClick={() => onEdit(p)}>Edit</DropdownMenuItem>
+      <DropdownMenuItem onClick={() => onArchive(p.id)}>Archive</DropdownMenuItem>
+      <DropdownMenuLabel className="text-xs">Move stage</DropdownMenuLabel>
+      {STAGES.map((s) => <DropdownMenuItem key={s.id} onClick={() => onStageChange(p.id, s.id)}>{s.label}</DropdownMenuItem>)}
+    </DropdownMenuContent>
+  </DropdownMenu>
+);
+
+const KanbanView = ({ projects, onStageChange, onEdit, onArchive }) => (
   <div className="flex gap-3 overflow-x-auto pb-4">
-    {STAGES.map(stage => {
-      const items = projects.filter(p => (p.stage||'prospect')===stage.id);
+    {STAGES.map((stage) => {
+      const items = projects.filter((p) => (p.stage || 'prospect') === stage.id);
+      const total = items.reduce((sum, p) => sum + (Number(p.deal_value) || 0), 0);
       return (
-        <div key={stage.id} className="min-w-[300px] w-[300px] bg-white rounded-lg border flex flex-col max-h-[calc(100vh-200px)]">
-          <div className="p-3 border-b sticky top-0 bg-white rounded-t-lg"><div className="flex justify-between items-center"><span className="text-[11px] font-bold uppercase">{stage.label}</span><Badge className={cn("text-[10px] border", stage.color)}>{stage.prob}%</Badge></div><div className="text-[10px] text-slate-400 mt-1">{items.length} deals</div></div>
-          <div className="p-2 space-y-2 overflow-y-auto flex-1">
-            {items.map(p => (
-              <div key={p.id} onClick={()=>onEdit(p)} className="bg-slate-50 p-3 rounded-lg border shadow-sm hover:shadow-md cursor-pointer hover:border-indigo-300">
-                <div className="flex justify-between items-start"><h4 className="text-sm font-semibold pr-2">{p.title}</h4><div onClick={e=>e.stopPropagation()}><DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="h-6 w-6"><MoreHorizontal className="h-3.5 w-3.5" /></Button></DropdownMenuTrigger><DropdownMenuContent align="end" className="w-52"><DropdownMenuLabel className="text-[10px] uppercase">Move Stage</DropdownMenuLabel>{STAGES.map(s=> <DropdownMenuItem key={s.id} onClick={e=>{ e.stopPropagation(); onStageChange(p.id, s.id); }}>{s.label}</DropdownMenuItem>)}</DropdownMenuContent></DropdownMenu></div></div>
-                <p className="text-[11px] text-slate-500 mt-1">{p.client||p.client_name||'No client'} {p.deal_value?`• $${Number(p.deal_value).toLocaleString()}`:''}</p>
+        <div key={stage.id} className="flex w-[300px] min-w-[300px] flex-col rounded-lg border border-border bg-card">
+          <div className="sticky top-0 rounded-t-lg border-b border-border bg-card p-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold">{stage.label}</span>
+              <Badge variant="secondary" className="text-xs">{stage.prob}%</Badge>
+            </div>
+            <div className="mt-1 text-xs text-muted-foreground">{items.length.toLocaleString()} deals · {formatMoney(total)}</div>
+          </div>
+          <div className="flex-1 space-y-2 overflow-y-auto p-2">
+            {items.map((p) => (
+              <div key={p.id} onClick={() => onEdit(p)} className="cursor-pointer rounded-lg border border-border bg-background p-3 hover:border-primary">
+                <div className="flex items-start justify-between">
+                  <h4 className="pr-2 text-sm font-semibold">{p.title}</h4>
+                  <div onClick={(e) => e.stopPropagation()}>
+                    <ProjectMenu p={p} onStageChange={onStageChange} onEdit={onEdit} onArchive={onArchive} />
+                  </div>
+                </div>
+                <p className="mt-1 text-xs text-muted-foreground">{p.client || p.client_name || 'No client'}{p.deal_value ? ` • ${formatMoney(p.deal_value)}` : ''}</p>
               </div>
             ))}
           </div>
         </div>
-      )
+      );
     })}
   </div>
 );
 
-const TableView = ({ projects, onStageChange, onEdit, onDelete }) => (
-  <div className="bg-white rounded-lg border overflow-hidden"><table className="w-full text-sm"><thead className="bg-slate-50 text-[11px] uppercase text-slate-500"><tr><th className="text-left p-3">Title</th><th className="text-left p-3">Client</th><th className="text-left p-3">Stage</th><th className="text-left p-3">Value</th><th className="text-right p-3">Actions</th></tr></thead><tbody className="divide-y">{projects.map(p=> <tr key={p.id} className="hover:bg-slate-50"><td className="p-3 font-medium cursor-pointer hover:text-indigo-600" onClick={()=>onEdit(p)}>{p.title}</td><td className="p-3 text-xs">{p.client||p.client_name||'—'}</td><td className="p-3"><select value={p.stage||'prospect'} onChange={e=>onStageChange(p.id, e.target.value)} className="h-7 text-xs rounded border px-2">{STAGES.map(s=> <option key={s.id} value={s.id}>{s.label}</option>)}</select></td><td className="p-3 text-xs font-mono">{p.deal_value?`$${Number(p.deal_value).toLocaleString()}`:'—'}</td><td className="p-3 text-right"><Button variant="ghost" size="icon" className="h-7 w-7" onClick={()=>onEdit(p)}><Pencil className="w-3.5 h-3.5" /></Button><Button variant="ghost" size="icon" className="h-7 w-7 text-red-500" onClick={()=>onDelete(p.id)}><Trash2 className="w-3.5 h-3.5" /></Button></td></tr>)}</tbody></table></div>
+const TableView = ({ projects, onStageChange, onEdit, onArchive }) => (
+  <div className="overflow-hidden rounded-lg border border-border bg-card">
+    <table className="w-full text-sm">
+      <thead className="bg-muted text-xs text-muted-foreground">
+        <tr>
+          <th className="p-3 text-left">Title</th>
+          <th className="p-3 text-left">Client</th>
+          <th className="p-3 text-left">Stage</th>
+          <th className="p-3 text-left">Value</th>
+          <th className="p-3 text-right">Actions</th>
+        </tr>
+      </thead>
+      <tbody className="divide-y divide-border">
+        {projects.map((p) => (
+          <tr key={p.id} className="hover:bg-muted/50">
+            <td className="cursor-pointer p-3 font-medium hover:text-primary" onClick={() => onEdit(p)}>{p.title}</td>
+            <td className="p-3 text-xs">{p.client || p.client_name || '—'}</td>
+            <td className="p-3">
+              <select value={p.stage || 'prospect'} onChange={(e) => onStageChange(p.id, e.target.value)} className="h-7 rounded border border-input bg-background px-2 text-xs">
+                {STAGES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
+              </select>
+            </td>
+            <td className="p-3 font-mono text-xs">{formatMoney(p.deal_value)}</td>
+            <td className="p-3 text-right">
+              <Button variant="ghost" size="icon" className="h-7 w-7" aria-label="Edit project" onClick={() => onEdit(p)}><Pencil className="h-3.5 w-3.5" /></Button>
+              <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive" aria-label="Archive project" onClick={() => onArchive(p.id)}><Archive className="h-3.5 w-3.5" /></Button>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
 );
 
 export default ConsultingDashboard;

@@ -1,30 +1,43 @@
-import { createClient } from '@supabase/supabase-js'
+import { createClient } from '@supabase/supabase-js';
+import { loadRootEnv } from './loadRootEnv.js';
 
-const supabaseUrl = 'https://mvyavzjzdinelcufpzek.supabase.co';
-const supabaseKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im12eWF2emp6ZGluZWxjdWZwemVrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NTM5NDU1ODcsImV4cCI6MjA2OTUyMTU4N30.ooo-nyhz_Tr0TjvLeU3Y8s-OtMDW4K6OiF04i5vAPAw';
+loadRootEnv();
+
+const supabaseUrl =
+  process.env.CLOUDBAUD_SUPABASE_SPOKE_URL ||
+  process.env.VITE_CLOUDBAUD_SUPABASE_HUB_URL ||
+  '';
+const supabaseKey =
+  process.env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY ||
+  process.env.VITE_CLOUDBAUD_SUPABASE_HUB_PUBLISHABLE_KEY ||
+  '';
+
+if (!supabaseUrl || !supabaseKey) {
+  console.error(
+    'Missing CLOUDBAUD_SUPABASE_SPOKE_URL/CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY (or Hub equivalents) in .env'
+  );
+  process.exit(1);
+}
 
 const supabase = createClient(supabaseUrl, supabaseKey);
 
 async function verifyConnection() {
-    console.log("Verifying connection to Supabase...");
-    try {
-        const { data, error } = await supabase
-            .from('assessments')
-            .select('count', { count: 'exact', head: true });
+  console.log('Verifying connection to Supabase...');
+  try {
+    const { error } = await supabase
+      .schema('saas')
+      .from('entities')
+      .select('id', { count: 'exact', head: true });
 
-        if (error) {
-            console.error("Connection failed:", error.message);
-            // If table doesn't exist, it might throw a specific error, but that still proves connection to the instance.
-            if (error.code === '42P01') {
-                console.log("Connected to Supabase implementation, but 'assessments' table not found.");
-            }
-        } else {
-            console.log("Successfully connected to Supabase!");
-            console.log(`Found 'assessments' table. Record count: ${data === null ? 0 : 'Available (Head request)'}`);
-        }
-    } catch (err) {
-        console.error("Unexpected error:", err);
+    if (error) {
+      console.error('Connection failed:', error.message);
+      process.exit(1);
     }
+    console.log('Successfully connected to Supabase saas.entities!');
+  } catch (err) {
+    console.error('Unexpected error:', err);
+    process.exit(1);
+  }
 }
 
 verifyConnection();

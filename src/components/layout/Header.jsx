@@ -75,10 +75,10 @@ const Header = () => {
 
         <nav className="hidden lg:flex items-center justify-center gap-3 xl:gap-5 absolute left-1/2 -translate-x-1/2">
           {services.map(s=>(
-            <Link key={s.name} to={s.href} className={`text-[11px] xl:text-[12px] font-semibold uppercase tracking-widest whitespace-nowrap transition-colors ${isLight ? 'text-slate-700 hover:text-slate-900' : 'text-white hover:text-cyan-200'}`}>{s.name}</Link>
+            <Link key={s.name} to={s.href} className={`text-[11px] xl:text-[12px] font-semibold whitespace-nowrap transition-colors ${isLight ?'text-slate-700 hover:text-slate-900':'text-white hover:text-cyan-200'}`}>{s.name}</Link>
           ))}
           <DropdownMenu>
-            <DropdownMenuTrigger className={`flex items-center gap-1 text-[11px] xl:text-[12px] font-semibold uppercase tracking-widest outline-none ${isLight ? 'text-slate-700' : 'text-white'}`}>
+            <DropdownMenuTrigger className={`flex items-center gap-1 text-[11px] xl:text-[12px] font-semibold outline-none ${isLight ?'text-slate-700':'text-white'}`}>
               Industries <ChevronDown className="w-4 h-4 opacity-60" />
             </DropdownMenuTrigger>
             <DropdownMenuContent className="bg-slate-900 border-slate-800 text-slate-200 w-56">
@@ -93,7 +93,7 @@ const Header = () => {
         <div className="flex items-center justify-end gap-3">
           <div className="hidden sm:block"><ThemeToggle /></div>
           <Button asChild className="bg-[#00d1ff] hover:bg-[#00b8e6] text-black font-bold rounded-full px-5 h-8 text-[13px]">
-            <Link to={user ? "/workspace" : "/login"}>{user ? "Go to App" : "Login"}</Link>
+            <Link to="/login">Login</Link>
           </Button>
           <button className={`lg:hidden p-2 ${isLight ? 'text-slate-600' : 'text-slate-300'}`} onClick={()=>setIsMenuOpen(!isMenuOpen)}>
             {isMenuOpen ? <X className="h-6 w-6"/> : <Menu className="h-6 w-6"/>}
@@ -107,7 +107,7 @@ const Header = () => {
             {services.map(s=>(
               <Link key={s.name} to={s.href} className={`py-2 ${isLight ? 'text-slate-700' : 'text-slate-300'}`} onClick={()=>setIsMenuOpen(false)}>{s.name}</Link>
             ))}
-            <div className={`pt-4 border-t flex justify-between items-center ${isLight ? 'border-slate-200' : 'border-slate-800'}`}><span className="text-xs uppercase text-slate-500">Appearance</span><ThemeToggle/></div>
+            <div className={`pt-4 border-t flex justify-between items-center ${isLight ?'border-slate-200':'border-slate-800'}`}><span className="text-xs text-slate-500">Appearance</span><ThemeToggle/></div>
           </div>
         </div>
       )}

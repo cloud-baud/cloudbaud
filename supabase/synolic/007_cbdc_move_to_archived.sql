@@ -1,0 +1,621 @@
+-- ==============================================================================
+-- MANUAL-ONLY TEMPLATE (DO NOT RUN VIA MCP / FACTORY; EXECUTE ONLY AFTER STEP 4 LOCK + VERIFY)
+-- Synolic Step 5 — Move Mapped public.* Tables to archived (Reverse FK Dependency Order, §10)
+-- App: cloudbaud.com | Run ID: 2026-11-30-cloudbaud-apply-001
+-- NOTE: public.spatial_ref_sys (PostGIS) and auth.*/storage.*/realtime.* are EXCLUDED.
+--       Views/functions referencing moved tables follow OID — check pg_depend before running.
+-- ==============================================================================
+
+-- ------------------------------------------------------------------------------
+-- SECTION A: CBDC-SPOKE (avmfveeyeuldzfzjfvuv) — 12 public.* tables (children first, parents last)
+-- ------------------------------------------------------------------------------
+-- [1/12] public.business_addresses (0 rows) -> archived.public_business_addresses
+-- ALTER TABLE public."business_addresses" SET SCHEMA archived;
+-- ALTER TABLE archived."business_addresses" RENAME TO "public_business_addresses";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_business_addresses" FROM anon, authenticated, service_role;
+-- INSERT INTO saas.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_business_addresses', 'public_business_addresses',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','business_addresses','archived_schema','archived','archived_table','public_business_addresses','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-SPOKE','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO saas.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.business_addresses','to_archived_table','public_business_addresses')
+-- FROM saas.entities src JOIN saas.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_business_addresses'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.business_addresses'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO saas.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_business_addresses', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.business_addresses','archived_table','public_business_addresses','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','f9808c9ab726085ed2de0b6dd1545a16')
+-- WHERE NOT EXISTS (SELECT 1 FROM saas.events WHERE payload->>'idempotency_key' = 'f9808c9ab726085ed2de0b6dd1545a16');
+
+-- [2/12] public.business_officers (0 rows) -> archived.public_business_officers
+-- ALTER TABLE public."business_officers" SET SCHEMA archived;
+-- ALTER TABLE archived."business_officers" RENAME TO "public_business_officers";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_business_officers" FROM anon, authenticated, service_role;
+-- INSERT INTO saas.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_business_officers', 'public_business_officers',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','business_officers','archived_schema','archived','archived_table','public_business_officers','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-SPOKE','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO saas.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.business_officers','to_archived_table','public_business_officers')
+-- FROM saas.entities src JOIN saas.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_business_officers'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.business_officers'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO saas.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_business_officers', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.business_officers','archived_table','public_business_officers','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','2bfb3c6da779d1a14ed92b28c2b49955')
+-- WHERE NOT EXISTS (SELECT 1 FROM saas.events WHERE payload->>'idempotency_key' = '2bfb3c6da779d1a14ed92b28c2b49955');
+
+-- [3/12] public.geo_postal_codes (0 rows) -> archived.public_geo_postal_codes
+-- ALTER TABLE public."geo_postal_codes" SET SCHEMA archived;
+-- ALTER TABLE archived."geo_postal_codes" RENAME TO "public_geo_postal_codes";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_geo_postal_codes" FROM anon, authenticated, service_role;
+-- INSERT INTO saas.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_geo_postal_codes', 'public_geo_postal_codes',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','geo_postal_codes','archived_schema','archived','archived_table','public_geo_postal_codes','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-SPOKE','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO saas.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.geo_postal_codes','to_archived_table','public_geo_postal_codes')
+-- FROM saas.entities src JOIN saas.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_geo_postal_codes'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.geo_postal_codes'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO saas.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_geo_postal_codes', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.geo_postal_codes','archived_table','public_geo_postal_codes','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','4063ac3caa503b97c255665e1ebd2266')
+-- WHERE NOT EXISTS (SELECT 1 FROM saas.events WHERE payload->>'idempotency_key' = '4063ac3caa503b97c255665e1ebd2266');
+
+-- [4/12] public.geo_regions (20 rows) -> archived.public_geo_regions
+-- ALTER TABLE public."geo_regions" SET SCHEMA archived;
+-- ALTER TABLE archived."geo_regions" RENAME TO "public_geo_regions";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_geo_regions" FROM anon, authenticated, service_role;
+-- INSERT INTO saas.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_geo_regions', 'public_geo_regions',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','geo_regions','archived_schema','archived','archived_table','public_geo_regions','row_count_at_archive',20,'app_domain','cloudbaud.com','db','CBDC-SPOKE','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO saas.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.geo_regions','to_archived_table','public_geo_regions')
+-- FROM saas.entities src JOIN saas.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_geo_regions'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.geo_regions'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO saas.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_geo_regions', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.geo_regions','archived_table','public_geo_regions','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','d5db530a9d6521405278d07b015b6aef')
+-- WHERE NOT EXISTS (SELECT 1 FROM saas.events WHERE payload->>'idempotency_key' = 'd5db530a9d6521405278d07b015b6aef');
+
+-- [5/12] public.jurisdictions (1 rows) -> archived.public_jurisdictions
+-- ALTER TABLE public."jurisdictions" SET SCHEMA archived;
+-- ALTER TABLE archived."jurisdictions" RENAME TO "public_jurisdictions";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_jurisdictions" FROM anon, authenticated, service_role;
+-- INSERT INTO saas.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_jurisdictions', 'public_jurisdictions',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','jurisdictions','archived_schema','archived','archived_table','public_jurisdictions','row_count_at_archive',1,'app_domain','cloudbaud.com','db','CBDC-SPOKE','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO saas.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.jurisdictions','to_archived_table','public_jurisdictions')
+-- FROM saas.entities src JOIN saas.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_jurisdictions'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.jurisdictions'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO saas.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_jurisdictions', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.jurisdictions','archived_table','public_jurisdictions','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','14f9da808bc2e4b027f64a7f630b60c2')
+-- WHERE NOT EXISTS (SELECT 1 FROM saas.events WHERE payload->>'idempotency_key' = '14f9da808bc2e4b027f64a7f630b60c2');
+
+-- [6/12] public.geo_countries (22 rows) -> archived.public_geo_countries
+-- ALTER TABLE public."geo_countries" SET SCHEMA archived;
+-- ALTER TABLE archived."geo_countries" RENAME TO "public_geo_countries";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_geo_countries" FROM anon, authenticated, service_role;
+-- INSERT INTO saas.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_geo_countries', 'public_geo_countries',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','geo_countries','archived_schema','archived','archived_table','public_geo_countries','row_count_at_archive',22,'app_domain','cloudbaud.com','db','CBDC-SPOKE','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO saas.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.geo_countries','to_archived_table','public_geo_countries')
+-- FROM saas.entities src JOIN saas.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_geo_countries'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.geo_countries'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO saas.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_geo_countries', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.geo_countries','archived_table','public_geo_countries','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','0636e5d403320d02463cb33f99e5db52')
+-- WHERE NOT EXISTS (SELECT 1 FROM saas.events WHERE payload->>'idempotency_key' = '0636e5d403320d02463cb33f99e5db52');
+
+-- [7/12] public.industries (3 rows) -> archived.public_industries
+-- ALTER TABLE public."industries" SET SCHEMA archived;
+-- ALTER TABLE archived."industries" RENAME TO "public_industries";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_industries" FROM anon, authenticated, service_role;
+-- INSERT INTO saas.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_industries', 'public_industries',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','industries','archived_schema','archived','archived_table','public_industries','row_count_at_archive',3,'app_domain','cloudbaud.com','db','CBDC-SPOKE','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO saas.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.industries','to_archived_table','public_industries')
+-- FROM saas.entities src JOIN saas.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_industries'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.industries'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO saas.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_industries', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.industries','archived_table','public_industries','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','6c963a759774c4f815cbf359b2f44c31')
+-- WHERE NOT EXISTS (SELECT 1 FROM saas.events WHERE payload->>'idempotency_key' = '6c963a759774c4f815cbf359b2f44c31');
+
+-- [8/12] public.naics_codes (2125 rows) -> archived.public_naics_codes
+-- ALTER TABLE public."naics_codes" SET SCHEMA archived;
+-- ALTER TABLE archived."naics_codes" RENAME TO "public_naics_codes";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_naics_codes" FROM anon, authenticated, service_role;
+-- INSERT INTO saas.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_naics_codes', 'public_naics_codes',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','naics_codes','archived_schema','archived','archived_table','public_naics_codes','row_count_at_archive',2125,'app_domain','cloudbaud.com','db','CBDC-SPOKE','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO saas.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.naics_codes','to_archived_table','public_naics_codes')
+-- FROM saas.entities src JOIN saas.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_naics_codes'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.naics_codes'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO saas.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_naics_codes', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.naics_codes','archived_table','public_naics_codes','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','838799fbf892c45dd68a93b12dc60227')
+-- WHERE NOT EXISTS (SELECT 1 FROM saas.events WHERE payload->>'idempotency_key' = '838799fbf892c45dd68a93b12dc60227');
+
+-- [9/12] public.officer_events (0 rows) -> archived.public_officer_events
+-- ALTER TABLE public."officer_events" SET SCHEMA archived;
+-- ALTER TABLE archived."officer_events" RENAME TO "public_officer_events";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_officer_events" FROM anon, authenticated, service_role;
+-- INSERT INTO saas.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_officer_events', 'public_officer_events',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','officer_events','archived_schema','archived','archived_table','public_officer_events','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-SPOKE','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO saas.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.officer_events','to_archived_table','public_officer_events')
+-- FROM saas.entities src JOIN saas.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_officer_events'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.officer_events'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO saas.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_officer_events', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.officer_events','archived_table','public_officer_events','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','b7ade377bfa2f000e158b50630820b7b')
+-- WHERE NOT EXISTS (SELECT 1 FROM saas.events WHERE payload->>'idempotency_key' = 'b7ade377bfa2f000e158b50630820b7b');
+
+-- [10/12] public.org_monitors (0 rows) -> archived.public_org_monitors
+-- ALTER TABLE public."org_monitors" SET SCHEMA archived;
+-- ALTER TABLE archived."org_monitors" RENAME TO "public_org_monitors";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_org_monitors" FROM anon, authenticated, service_role;
+-- INSERT INTO saas.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_org_monitors', 'public_org_monitors',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','org_monitors','archived_schema','archived','archived_table','public_org_monitors','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-SPOKE','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO saas.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.org_monitors','to_archived_table','public_org_monitors')
+-- FROM saas.entities src JOIN saas.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_org_monitors'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.org_monitors'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO saas.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_org_monitors', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.org_monitors','archived_table','public_org_monitors','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','9c5215e24ddb1adcb26e1125112f247a')
+-- WHERE NOT EXISTS (SELECT 1 FROM saas.events WHERE payload->>'idempotency_key' = '9c5215e24ddb1adcb26e1125112f247a');
+
+-- [11/12] public.site_navigation (2 rows) -> archived.public_site_navigation
+-- ALTER TABLE public."site_navigation" SET SCHEMA archived;
+-- ALTER TABLE archived."site_navigation" RENAME TO "public_site_navigation";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_site_navigation" FROM anon, authenticated, service_role;
+-- INSERT INTO saas.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_site_navigation', 'public_site_navigation',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','site_navigation','archived_schema','archived','archived_table','public_site_navigation','row_count_at_archive',2,'app_domain','cloudbaud.com','db','CBDC-SPOKE','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO saas.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.site_navigation','to_archived_table','public_site_navigation')
+-- FROM saas.entities src JOIN saas.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_site_navigation'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.site_navigation'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO saas.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_site_navigation', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.site_navigation','archived_table','public_site_navigation','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','6db52181b0a1c4c71ad52f9d1eb87a0f')
+-- WHERE NOT EXISTS (SELECT 1 FROM saas.events WHERE payload->>'idempotency_key' = '6db52181b0a1c4c71ad52f9d1eb87a0f');
+
+-- [12/12] public.state_registrations (0 rows) -> archived.public_state_registrations
+-- ALTER TABLE public."state_registrations" SET SCHEMA archived;
+-- ALTER TABLE archived."state_registrations" RENAME TO "public_state_registrations";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_state_registrations" FROM anon, authenticated, service_role;
+-- INSERT INTO saas.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_state_registrations', 'public_state_registrations',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','state_registrations','archived_schema','archived','archived_table','public_state_registrations','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-SPOKE','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO saas.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.state_registrations','to_archived_table','public_state_registrations')
+-- FROM saas.entities src JOIN saas.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_state_registrations'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.state_registrations'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO saas.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_state_registrations', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.state_registrations','archived_table','public_state_registrations','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','9757736e502182d5739844f48cc7bafe')
+-- WHERE NOT EXISTS (SELECT 1 FROM saas.events WHERE payload->>'idempotency_key' = '9757736e502182d5739844f48cc7bafe');
+
+-- ------------------------------------------------------------------------------
+-- SECTION B: CBDC-HUB (mvyavzjzdinelcufpzek) — 20 public.* tables (children first, parents last)
+-- ------------------------------------------------------------------------------
+-- [1/20] public.branding (1 rows) -> archived.public_branding
+-- ALTER TABLE public."branding" SET SCHEMA archived;
+-- ALTER TABLE archived."branding" RENAME TO "public_branding";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_branding" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_branding', 'public_branding',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','branding','archived_schema','archived','archived_table','public_branding','row_count_at_archive',1,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.branding','to_archived_table','public_branding')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_branding'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.branding'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_branding', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.branding','archived_table','public_branding','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','65f1a45adefcccdd197239c15abb1214')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = '65f1a45adefcccdd197239c15abb1214');
+
+-- [2/20] public.demo_personas (3 rows) -> archived.public_demo_personas
+-- ALTER TABLE public."demo_personas" SET SCHEMA archived;
+-- ALTER TABLE archived."demo_personas" RENAME TO "public_demo_personas";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_demo_personas" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_demo_personas', 'public_demo_personas',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','demo_personas','archived_schema','archived','archived_table','public_demo_personas','row_count_at_archive',3,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.demo_personas','to_archived_table','public_demo_personas')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_demo_personas'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.demo_personas'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_demo_personas', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.demo_personas','archived_table','public_demo_personas','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','ca86de4b1d639b6ecac76fb37857f7c9')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = 'ca86de4b1d639b6ecac76fb37857f7c9');
+
+-- [3/20] public.feature_flags (3 rows) -> archived.public_feature_flags
+-- ALTER TABLE public."feature_flags" SET SCHEMA archived;
+-- ALTER TABLE archived."feature_flags" RENAME TO "public_feature_flags";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_feature_flags" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_feature_flags', 'public_feature_flags',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','feature_flags','archived_schema','archived','archived_table','public_feature_flags','row_count_at_archive',3,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.feature_flags','to_archived_table','public_feature_flags')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_feature_flags'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.feature_flags'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_feature_flags', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.feature_flags','archived_table','public_feature_flags','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','4a46780e13627ada29e9b85ff6729bd6')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = '4a46780e13627ada29e9b85ff6729bd6');
+
+-- [4/20] public.app_catalog (9 rows) -> archived.public_app_catalog
+-- ALTER TABLE public."app_catalog" SET SCHEMA archived;
+-- ALTER TABLE archived."app_catalog" RENAME TO "public_app_catalog";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_app_catalog" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_app_catalog', 'public_app_catalog',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','app_catalog','archived_schema','archived','archived_table','public_app_catalog','row_count_at_archive',9,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.app_catalog','to_archived_table','public_app_catalog')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_app_catalog'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.app_catalog'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_app_catalog', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.app_catalog','archived_table','public_app_catalog','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','03f7520679564af5242d003f035647ec')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = '03f7520679564af5242d003f035647ec');
+
+-- [5/20] public.assessment_templates (9 rows) -> archived.public_assessment_templates
+-- ALTER TABLE public."assessment_templates" SET SCHEMA archived;
+-- ALTER TABLE archived."assessment_templates" RENAME TO "public_assessment_templates";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_assessment_templates" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_assessment_templates', 'public_assessment_templates',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','assessment_templates','archived_schema','archived','archived_table','public_assessment_templates','row_count_at_archive',9,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.assessment_templates','to_archived_table','public_assessment_templates')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_assessment_templates'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.assessment_templates'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_assessment_templates', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.assessment_templates','archived_table','public_assessment_templates','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','8a5eabf3b557dd39daddb2b949c9a847')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = '8a5eabf3b557dd39daddb2b949c9a847');
+
+-- [6/20] public.auth_users_backup_20250828 (71 rows) -> archived.public_auth_users_backup_20250828
+-- ALTER TABLE public."auth_users_backup_20250828" SET SCHEMA archived;
+-- ALTER TABLE archived."auth_users_backup_20250828" RENAME TO "public_auth_users_backup_20250828";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_auth_users_backup_20250828" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_auth_users_backup_20250828', 'public_auth_users_backup_20250828',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','auth_users_backup_20250828','archived_schema','archived','archived_table','public_auth_users_backup_20250828','row_count_at_archive',71,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.auth_users_backup_20250828','to_archived_table','public_auth_users_backup_20250828')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_auth_users_backup_20250828'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.auth_users_backup_20250828'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_auth_users_backup_20250828', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.auth_users_backup_20250828','archived_table','public_auth_users_backup_20250828','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','952f9bd52495afcca85692a24f7df9bc')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = '952f9bd52495afcca85692a24f7df9bc');
+
+-- [7/20] public.chart_of_accounts (0 rows) -> archived.public_chart_of_accounts
+-- ALTER TABLE public."chart_of_accounts" SET SCHEMA archived;
+-- ALTER TABLE archived."chart_of_accounts" RENAME TO "public_chart_of_accounts";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_chart_of_accounts" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_chart_of_accounts', 'public_chart_of_accounts',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','chart_of_accounts','archived_schema','archived','archived_table','public_chart_of_accounts','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.chart_of_accounts','to_archived_table','public_chart_of_accounts')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_chart_of_accounts'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.chart_of_accounts'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_chart_of_accounts', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.chart_of_accounts','archived_table','public_chart_of_accounts','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','b88986d2814b894ac3f9b91c647dce97')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = 'b88986d2814b894ac3f9b91c647dce97');
+
+-- [8/20] public.business_entities (3 rows) -> archived.public_business_entities
+-- ALTER TABLE public."business_entities" SET SCHEMA archived;
+-- ALTER TABLE archived."business_entities" RENAME TO "public_business_entities";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_business_entities" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_business_entities', 'public_business_entities',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','business_entities','archived_schema','archived','archived_table','public_business_entities','row_count_at_archive',3,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.business_entities','to_archived_table','public_business_entities')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_business_entities'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.business_entities'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_business_entities', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.business_entities','archived_table','public_business_entities','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','e90b6e143019fb37c068d3a4f4447e63')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = 'e90b6e143019fb37c068d3a4f4447e63');
+
+-- [9/20] public.client_input_categories (22 rows) -> archived.public_client_input_categories
+-- ALTER TABLE public."client_input_categories" SET SCHEMA archived;
+-- ALTER TABLE archived."client_input_categories" RENAME TO "public_client_input_categories";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_client_input_categories" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_client_input_categories', 'public_client_input_categories',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','client_input_categories','archived_schema','archived','archived_table','public_client_input_categories','row_count_at_archive',22,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.client_input_categories','to_archived_table','public_client_input_categories')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_client_input_categories'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.client_input_categories'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_client_input_categories', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.client_input_categories','archived_table','public_client_input_categories','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','b5577ad0d7b3a52e4c590a9c8917dffb')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = 'b5577ad0d7b3a52e4c590a9c8917dffb');
+
+-- [10/20] public.cmdb_applications (14 rows) -> archived.public_cmdb_applications
+-- ALTER TABLE public."cmdb_applications" SET SCHEMA archived;
+-- ALTER TABLE archived."cmdb_applications" RENAME TO "public_cmdb_applications";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_cmdb_applications" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_cmdb_applications', 'public_cmdb_applications',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','cmdb_applications','archived_schema','archived','archived_table','public_cmdb_applications','row_count_at_archive',14,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.cmdb_applications','to_archived_table','public_cmdb_applications')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_cmdb_applications'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.cmdb_applications'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_cmdb_applications', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.cmdb_applications','archived_table','public_cmdb_applications','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','306b824c8b8ffb2492d5d9c5fbae14dd')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = '306b824c8b8ffb2492d5d9c5fbae14dd');
+
+-- [11/20] public.demo_analytics (0 rows) -> archived.public_demo_analytics
+-- ALTER TABLE public."demo_analytics" SET SCHEMA archived;
+-- ALTER TABLE archived."demo_analytics" RENAME TO "public_demo_analytics";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_demo_analytics" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_demo_analytics', 'public_demo_analytics',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','demo_analytics','archived_schema','archived','archived_table','public_demo_analytics','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.demo_analytics','to_archived_table','public_demo_analytics')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_demo_analytics'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.demo_analytics'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_demo_analytics', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.demo_analytics','archived_table','public_demo_analytics','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','a7e02dc78064ccea9b7c83aacdf618e1')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = 'a7e02dc78064ccea9b7c83aacdf618e1');
+
+-- [12/20] public.user_challenge_results (0 rows) -> archived.public_user_challenge_results
+-- ALTER TABLE public."user_challenge_results" SET SCHEMA archived;
+-- ALTER TABLE archived."user_challenge_results" RENAME TO "public_user_challenge_results";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_user_challenge_results" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_user_challenge_results', 'public_user_challenge_results',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','user_challenge_results','archived_schema','archived','archived_table','public_user_challenge_results','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.user_challenge_results','to_archived_table','public_user_challenge_results')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_user_challenge_results'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.user_challenge_results'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_user_challenge_results', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.user_challenge_results','archived_table','public_user_challenge_results','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','10a88162040436f56008f3f488944125')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = '10a88162040436f56008f3f488944125');
+
+-- [13/20] public.competencies (0 rows) -> archived.public_competencies
+-- ALTER TABLE public."competencies" SET SCHEMA archived;
+-- ALTER TABLE archived."competencies" RENAME TO "public_competencies";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_competencies" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_competencies', 'public_competencies',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','competencies','archived_schema','archived','archived_table','public_competencies','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.competencies','to_archived_table','public_competencies')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_competencies'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.competencies'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_competencies', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.competencies','archived_table','public_competencies','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','e63cf0b6dca744750a861a9a974cc392')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = 'e63cf0b6dca744750a861a9a974cc392');
+
+-- [14/20] public.industries (0 rows) -> archived.public_industries
+-- ALTER TABLE public."industries" SET SCHEMA archived;
+-- ALTER TABLE archived."industries" RENAME TO "public_industries";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_industries" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_industries', 'public_industries',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','industries','archived_schema','archived','archived_table','public_industries','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.industries','to_archived_table','public_industries')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_industries'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.industries'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_industries', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.industries','archived_table','public_industries','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','97e414e323efaf082192a976fe739f38')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = '97e414e323efaf082192a976fe739f38');
+
+-- [15/20] public.profiles (0 rows) -> archived.public_profiles
+-- ALTER TABLE public."profiles" SET SCHEMA archived;
+-- ALTER TABLE archived."profiles" RENAME TO "public_profiles";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_profiles" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_profiles', 'public_profiles',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','profiles','archived_schema','archived','archived_table','public_profiles','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.profiles','to_archived_table','public_profiles')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_profiles'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.profiles'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_profiles', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.profiles','archived_table','public_profiles','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','f86784fe66077e21b57d9d4469da72f6')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = 'f86784fe66077e21b57d9d4469da72f6');
+
+-- [16/20] public.site_navigation (4 rows) -> archived.public_site_navigation
+-- ALTER TABLE public."site_navigation" SET SCHEMA archived;
+-- ALTER TABLE archived."site_navigation" RENAME TO "public_site_navigation";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_site_navigation" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_site_navigation', 'public_site_navigation',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','site_navigation','archived_schema','archived','archived_table','public_site_navigation','row_count_at_archive',4,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.site_navigation','to_archived_table','public_site_navigation')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_site_navigation'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.site_navigation'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_site_navigation', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.site_navigation','archived_table','public_site_navigation','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','cb637001473fcd38042cf8efd222db3a')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = 'cb637001473fcd38042cf8efd222db3a');
+
+-- [17/20] public.tax_documents (0 rows) -> archived.public_tax_documents
+-- ALTER TABLE public."tax_documents" SET SCHEMA archived;
+-- ALTER TABLE archived."tax_documents" RENAME TO "public_tax_documents";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_tax_documents" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_tax_documents', 'public_tax_documents',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','tax_documents','archived_schema','archived','archived_table','public_tax_documents','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.tax_documents','to_archived_table','public_tax_documents')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_tax_documents'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.tax_documents'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_tax_documents', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.tax_documents','archived_table','public_tax_documents','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','7a5d5f9c43869eff0011bf89a2d7638d')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = '7a5d5f9c43869eff0011bf89a2d7638d');
+
+-- [18/20] public.tax_year_schema_defs (0 rows) -> archived.public_tax_year_schema_defs
+-- ALTER TABLE public."tax_year_schema_defs" SET SCHEMA archived;
+-- ALTER TABLE archived."tax_year_schema_defs" RENAME TO "public_tax_year_schema_defs";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_tax_year_schema_defs" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_tax_year_schema_defs', 'public_tax_year_schema_defs',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','tax_year_schema_defs','archived_schema','archived','archived_table','public_tax_year_schema_defs','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.tax_year_schema_defs','to_archived_table','public_tax_year_schema_defs')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_tax_year_schema_defs'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.tax_year_schema_defs'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_tax_year_schema_defs', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.tax_year_schema_defs','archived_table','public_tax_year_schema_defs','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','ca504fb980ada27a73140d78338aa4f8')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = 'ca504fb980ada27a73140d78338aa4f8');
+
+-- [19/20] public.timesheet_entries (0 rows) -> archived.public_timesheet_entries
+-- ALTER TABLE public."timesheet_entries" SET SCHEMA archived;
+-- ALTER TABLE archived."timesheet_entries" RENAME TO "public_timesheet_entries";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_timesheet_entries" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_timesheet_entries', 'public_timesheet_entries',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','timesheet_entries','archived_schema','archived','archived_table','public_timesheet_entries','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.timesheet_entries','to_archived_table','public_timesheet_entries')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_timesheet_entries'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.timesheet_entries'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_timesheet_entries', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.timesheet_entries','archived_table','public_timesheet_entries','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','519b70ec2486a3e5dff405b4cee84830')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = '519b70ec2486a3e5dff405b4cee84830');
+
+-- [20/20] public.user_invitations (0 rows) -> archived.public_user_invitations
+-- ALTER TABLE public."user_invitations" SET SCHEMA archived;
+-- ALTER TABLE archived."user_invitations" RENAME TO "public_user_invitations";
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE archived."public_user_invitations" FROM anon, authenticated, service_role;
+-- INSERT INTO udm.entities (app_slug, entity_type, slug, name, data)
+-- VALUES ('cloudbaud', 'archived_table', 'public_user_invitations', 'public_user_invitations',
+--   jsonb_build_object('kind','archived_table','source_schema','public','source_table','user_invitations','archived_schema','archived','archived_table','public_user_invitations','row_count_at_archive',0,'app_domain','cloudbaud.com','db','CBDC-HUB','run_id','2026-11-30-cloudbaud-apply-001'))
+-- ON CONFLICT (app_slug, entity_type, slug) DO NOTHING;
+-- INSERT INTO udm.relationships (app_slug, from_entity_id, to_entity_id, relationship_type, metadata)
+-- SELECT 'cloudbaud', src.id, arch.id, 'table_archived_to', jsonb_build_object('kind','table_archived_to','from_table','public.user_invitations','to_archived_table','public_user_invitations')
+-- FROM udm.entities src JOIN udm.entities arch
+--   ON arch.app_slug='cloudbaud' AND arch.entity_type='archived_table' AND arch.slug='public_user_invitations'
+-- WHERE src.app_slug='cloudbaud' AND src.entity_type='table' AND src.slug='public.user_invitations'
+-- ON CONFLICT (app_slug, from_entity_id, to_entity_id, relationship_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'archived_table', 'public_user_invitations', 'table_archived', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','table_archived','source_table','public.user_invitations','archived_table','public_user_invitations','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','reason','move_to_archived_after_migration_manual','idempotency_key','fa7c514dd3b11ea56803d6b887585b1c')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = 'fa7c514dd3b11ea56803d6b887585b1c');

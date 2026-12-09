@@ -20,9 +20,10 @@ export default async (req) => {
     expiresAt: new Date(Date.now() + 14*24*60*60*1000).toISOString(),
     used: false
   })
+  const origin = String(process.env.FINANCE_APP_URL || new URL(req.url).origin).replace(/\/$/, '')
   return Response.json({ 
     email, 
-    link: `https://finance.cloudbaud.com/invite/${token}`,
+    link: `${origin}/invite/${token}`,
     token 
   })
 }

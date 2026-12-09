@@ -33,6 +33,7 @@ import { Label } from "@/shared/ui/label";
 import { Input } from "@/shared/ui/input";
 import { AUTH_CONFIG_CHANGE_EVENT } from '@/components/auth/DynamicMsalProvider';
 import { supabase, envInfo } from "@/shared/lib/supabase";
+import { STORAGE_BUCKET_AVATARS } from "@/shared/lib/appConfig";
 import { hasHubAdminAccess } from '@/workspace/utils/rbac';
 // import PageShell from './PageShell';
 import { Database, ArrowRightLeft, Server } from 'lucide-react';
@@ -345,19 +346,19 @@ const SettingsPage = () => {
             const fileName = `${user.id}-${Date.now()}.${fileExt}`;
 
             const { error: uploadError } = await supabase.storage
-                .from('avatars')
+                .from(STORAGE_BUCKET_AVATARS)
                 .upload(fileName, file, { upsert: true });
 
             if (uploadError) {
                 // Check specifically for "Bucket not found"
                 if (uploadError.message?.includes("Bucket not found")) {
-                    throw new Error("Storage bucket 'avatars' missing. Please contact admin.");
+                    throw new Error(`Storage bucket '${STORAGE_BUCKET_AVATARS}' missing. Please contact admin.`);
                 }
                 throw uploadError;
             }
 
             // 3. Get URL & Update State
-            const { data } = supabase.storage.from('avatars').getPublicUrl(fileName);
+            const { data } = supabase.storage.from(STORAGE_BUCKET_AVATARS).getPublicUrl(fileName);
             setProfileForm(prev => ({ ...prev, avatar_url: data.publicUrl }));
 
             toast.success("Image uploaded!");
@@ -407,19 +408,19 @@ const SettingsPage = () => {
             const fileName = `logo-${user.id}-${Date.now()}.${fileExt}`;
 
             const { error: uploadError } = await supabase.storage
-                .from('avatars')
+                .from(STORAGE_BUCKET_AVATARS)
                 .upload(fileName, file, { upsert: true });
 
             if (uploadError) {
                 // Check specifically for "Bucket not found"
                 if (uploadError.message?.includes("Bucket not found")) {
-                    throw new Error("Storage bucket 'avatars' missing. Please contact admin.");
+                    throw new Error(`Storage bucket '${STORAGE_BUCKET_AVATARS}' missing. Please contact admin.`);
                 }
                 throw uploadError;
             }
 
             // 2. Get URL
-            const { data } = supabase.storage.from('avatars').getPublicUrl(fileName);
+            const { data } = supabase.storage.from(STORAGE_BUCKET_AVATARS).getPublicUrl(fileName);
 
             // 3. Update State
             setCustomLogo(data.publicUrl);
@@ -727,7 +728,7 @@ const SettingsPage = () => {
                                                     className="h-full w-full object-cover transition-opacity duration-300"
                                                 />
                                             ) : (
-                                                <div className="h-full w-full bg-gradient-to-br from-brand-blue to-purple-600 flex items-center justify-center text-white text-3xl font-bold uppercase">
+                                                <div className="h-full w-full bg-gradient-to-br from-brand-blue to-purple-600 flex items-center justify-center text-white text-3xl font-bold">
                                                     {user?.email?.[0] || 'U'}
                                                 </div>
                                             )}
@@ -783,7 +784,7 @@ const SettingsPage = () => {
                                                     <div className="absolute inset-0 flex items-center">
                                                         <span className="w-full border-t" />
                                                     </div>
-                                                    <div className="relative flex justify-center text-xs uppercase">
+                                                    <div className="relative flex justify-center text-xs">
                                                         <span className="bg-background px-2 text-muted-foreground">Or use URL</span>
                                                     </div>
                                                 </div>
@@ -1401,7 +1402,7 @@ const SettingsPage = () => {
 
                                                 {/* Visual Setup Guide */}
                                                 <div className="mt-6 border-t pt-4">
-                                                    <h5 className="text-xs font-semibold mb-3 text-muted-foreground uppercase tracking-wider">Quick Setup Guide (Click to Expand)</h5>
+                                                    <h5 className="text-xs font-semibold mb-3 text-muted-foreground">Quick Setup Guide (Click to Expand)</h5>
                                                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                                                         <div className="space-y-2 group cursor-pointer" onClick={() => setExpandedImage("/images/tutorials/azure-setup/step1.png")}>
                                                             <div className="aspect-video bg-slate-900 rounded-md overflow-hidden border border-slate-200 dark:border-slate-800 relative">
@@ -1636,7 +1637,7 @@ const SettingsPage = () => {
                                             <div className="flex h-9 w-full items-center gap-2 rounded-md border border-input bg-muted/50 px-3 py-1 text-sm cursor-not-allowed select-none">
                                                 <span className="size-2 rounded-full bg-emerald-500 shrink-0" />
                                                 <span className="font-medium">Ollama (Local)</span>
-                                                <span className="ml-auto text-[10px] font-bold uppercase tracking-widest text-muted-foreground bg-muted px-1.5 py-0.5 rounded">Locked</span>
+                                                <span className="ml-auto text-[10px] font-bold text-muted-foreground bg-muted px-1.5 py-0.5 rounded">Locked</span>
                                             </div>
                                             <p className="text-xs text-muted-foreground">All AI inference runs locally via Ollama. No cloud providers are used.</p>
                                         </div>
@@ -1700,7 +1701,9 @@ const SettingsPage = () => {
                                             </div>
                                             <div>
                                                 <div className="font-semibold text-purple-900 dark:text-purple-100">CloudBaud Enterprise Hub</div>
-                                                <div className="text-xs text-purple-600/80 dark:text-purple-400/80">https://hub.cloudbaud.com</div>
+                                                <div className="text-xs text-purple-600/80 dark:text-purple-400/80">
+                                                    {import.meta.env.VITE_CLOUDBAUD_SUPABASE_HUB_URL || (typeof window !== 'undefined' ? window.location.origin : '')}
+                                                </div>
                                             </div>
                                         </div>
                                         <Button variant="outline" size="sm">Change Hub</Button>

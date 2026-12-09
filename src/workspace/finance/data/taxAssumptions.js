@@ -112,7 +112,31 @@ export function saveTaxAssumptions(matrix) {
   }
 }
 
-export function getAssumptionsForYear(year, matrix = null) {
+export function createDefaultAssumptionsForYear(year, matrix = null) {
+  const numYear = Number(year);
   const data = matrix || loadTaxAssumptions();
-  return data[year] || DEFAULT_TAX_ASSUMPTIONS[year] || DEFAULT_TAX_ASSUMPTIONS[2022];
+  if (data[numYear]) return data[numYear];
+  if (DEFAULT_TAX_ASSUMPTIONS[numYear]) return DEFAULT_TAX_ASSUMPTIONS[numYear];
+
+  const availableYears = Object.keys(DEFAULT_TAX_ASSUMPTIONS)
+    .map(Number)
+    .filter(Number.isFinite)
+    .sort((a, b) => a - b);
+  const nearestYear =
+    availableYears.length === 0
+      ? 2025
+      : numYear >= availableYears[availableYears.length - 1]
+      ? availableYears[availableYears.length - 1]
+      : availableYears[0];
+  const template = data[nearestYear] || DEFAULT_TAX_ASSUMPTIONS[nearestYear] || DEFAULT_TAX_ASSUMPTIONS[2025];
+
+  return {
+    ...template,
+    year: Number.isFinite(numYear) ? numYear : template.year,
+    notes: `${Number.isFinite(numYear) ? numYear : template.year} projected baseline rates`,
+  };
+}
+
+export function getAssumptionsForYear(year, matrix = null) {
+  return createDefaultAssumptionsForYear(year, matrix);
 }

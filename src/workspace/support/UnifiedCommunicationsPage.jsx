@@ -34,7 +34,7 @@ const UnifiedCommunicationsPage = () => {
         <div>
           <h1 className="text-sm font-bold tracking-tight text-foreground flex items-center gap-2">
             Unified Communications
-            <span className="text-[9px] bg-blue-500/10 text-blue-400 font-bold px-1.5 py-0.5 rounded-full border border-blue-900/30">Cockpit</span>
+            <span className="text-[10px] bg-blue-500/10 text-blue-400 font-bold px-1.5 py-0.5 rounded-full border border-blue-900/30">Cockpit</span>
           </h1>
         </div>
         <div className="flex items-center gap-2">

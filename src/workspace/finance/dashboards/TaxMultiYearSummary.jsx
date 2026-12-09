@@ -19,10 +19,10 @@ import OllamaChatPanel from '../../workspace/OllamaChatPanel';
 import { 
     updateTaxCell, 
 } from '../api/taxService';
+import { useTaxYears } from '../hooks/useTaxYears';
 
 
-// Initial Data
-const INITIAL_YEARS = [2026,2025,2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017];
+// Initial Data (real tax rows preserved pending live Spoke migration)
 const INITIAL_DATA = [
     {
         id: 'checklist',
@@ -236,8 +236,22 @@ const TaxMultiYearSummary = () => {
     // --- V2 State: Normalized Data ---
     const [coa, setCoa] = useState([]); // List of Account Objects
     const [entries, setEntries] = useState({}); // Map: "accountId-year" -> value
-    const [years, setYears] = useState(INITIAL_YEARS); // Still keep years configurable or derived?
+    const { years: syncedYears } = useTaxYears();
+    const [years, setYears] = useState(() => syncedYears || []);
     const [legacyTaxData, setLegacyTaxData] = useState(INITIAL_DATA); // Legacy holder, replaced by 'sections' usage
+
+    useEffect(() => {
+        if (Array.isArray(syncedYears) && syncedYears.length > 0) {
+            setYears(syncedYears);
+            setColWidths(prev => {
+                const next = { ...prev };
+                syncedYears.forEach(y => {
+                    if (next[y] === undefined) next[y] = 120;
+                });
+                return next;
+            });
+        }
+    }, [syncedYears]);
     
     // --- View Mode State ---
     const [searchParams, setSearchParams] = useSearchParams();
@@ -383,7 +397,7 @@ const TaxMultiYearSummary = () => {
 
     const [colWidths, setColWidths] = useState(() => {
         const widths = { label: 200 };
-        INITIAL_YEARS.forEach(y => widths[y] = 120);
+        (syncedYears || []).forEach(y => widths[y] = 120);
         return widths;
     });
 
@@ -1789,7 +1803,7 @@ const TaxMultiYearSummary = () => {
                                         )}>
                                             <Bot className="size-4" />
                                             CloudBot
-                                            <span className="text-[10px] uppercase font-mono bg-black/5 dark:bg-white/10 px-1 rounded ml-1">
+                                            <span className="text-[10px] font-mono bg-black/5 dark:bg-white/10 px-1 rounded ml-1">
                                                 {agentStatus.error ? 'Offline' : (agentStatus.isLoading ? 'Working' : 'Ready')}
                                             </span>
                                         </div>
@@ -1846,7 +1860,7 @@ const TaxMultiYearSummary = () => {
                                         {extractedData && (
                                             <div className="p-4 border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900">
                                                 <div className="bg-white dark:bg-slate-800 border border-brand-blue/30 rounded p-3 shadow-sm">
-                                                    <h4 className="text-xs font-bold text-brand-blue uppercase mb-2 flex items-center gap-1">
+                                                    <h4 className="text-xs font-bold text-brand-blue mb-2 flex items-center gap-1">
                                                         <Sparkles className="size-3" /> Extraction Result
                                                     </h4>
                                                     <div className="text-sm space-y-1 mb-3">

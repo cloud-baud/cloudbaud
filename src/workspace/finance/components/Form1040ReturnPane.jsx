@@ -295,7 +295,7 @@ export default function Form1040ReturnPane({
           <FileCheck className="size-4 text-purple-400/80" />
         </div>
 
-        <span className="[writing-mode:vertical-rl] rotate-180 text-[11px] font-semibold text-white/60 tracking-wider whitespace-nowrap">
+        <span className="[writing-mode:vertical-rl] rotate-180 text-[11px] font-semibold text-white/60 whitespace-nowrap">
           Form 1040 Return • {year}
         </span>
 
@@ -621,7 +621,7 @@ export default function Form1040ReturnPane({
                             {/* Google Sheet Summary Tab Named Cell Tag */}
                             {line.namedCellPrefix && (
                               <span 
-                                className="font-mono text-[9px] text-blue-300/90 bg-blue-500/10 border border-blue-500/25 px-1 py-0.2 rounded shrink-0 select-all" 
+                                className="font-mono text-[10px] text-blue-300/90 bg-blue-500/10 border border-blue-500/25 px-1 py-0.2 rounded shrink-0 select-all"
                                 title={`Google Sheets Summary Tab Named Range: [${line.namedCellPrefix}_${year}] (Position-Invariant)`}
                               >
                                 [{line.namedCellPrefix}_{year}]
@@ -630,7 +630,7 @@ export default function Form1040ReturnPane({
 
                             {/* 3-Panel Connected Line Badge */}
                             {isNodeHighlighted && nodeForBadge && (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] bg-cyan-500/25 text-cyan-200 border border-cyan-400/60 font-mono font-bold animate-in fade-in shrink-0">
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/25 text-cyan-200 border border-cyan-400/60 font-mono font-bold animate-in fade-in shrink-0">
                                 <Link2 className="size-2.5 text-cyan-300 animate-pulse" />
                                 <span>Linked: Sheet [{nodeForBadge.yearCoords[year] || nodeForBadge.cellCoord2022 || 'G2'}] ↔ Checklist {nodeForBadge.checklistNum}</span>
                               </span>

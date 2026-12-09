@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { supabaseHUB } from '@/shared/lib/supabase'
+import { APP_SLUG } from '@/shared/lib/appConfig'
 
 const AuthContext = createContext({})
 export const useAuth = () => {
@@ -8,50 +9,114 @@ export const useAuth = () => {
   return ctx
 }
 
-// This fake user is why your site opens without login in dev.
-// It's intentional - you said you like auto-login for dev speed.
-const DEV_USER = {
-  id: '0c04376e-2bdf-4d6e-9d59-f21feac9b8a4',
-  email: 'jish.nath@cloudbaud.com',
-  user_metadata: { full_name: 'Jishnu Nath' },
-  role: 'authenticated'
+// Optional opt-in dev user strictly driven by VITE_DEV_AUTO_LOGIN + VITE_DEV_USER_EMAIL (never hardcoded PII)
+function getEnvDevUser() {
+  if (!import.meta.env.DEV || import.meta.env.VITE_DEV_AUTO_LOGIN !== 'true') return null
+  const devEmail = String(import.meta.env.VITE_DEV_USER_EMAIL || '').trim()
+  if (!devEmail) return null
+  const devRoles = String(import.meta.env.VITE_DEV_USER_ROLES || '')
+    .split(',')
+    .map((r) => r.trim().toLowerCase())
+    .filter(Boolean)
+  return {
+    id: String(import.meta.env.VITE_DEV_USER_ID || 'dev-local-user'),
+    email: devEmail,
+    user_metadata: { full_name: String(import.meta.env.VITE_DEV_USER_NAME || 'Developer') },
+    role: 'authenticated',
+    roles: devRoles,
+  }
 }
 
-// NEW: We use localStorage to remember that user clicked Sign Out.
-// Without this, dev auto-login would instantly log you back in.
 const SIGNED_OUT_KEY = 'cb_has_signed_out'
+
+function normalizeRoles(rawRoles) {
+  return Array.isArray(rawRoles)
+    ? rawRoles.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean)
+    : []
+}
+
+function withBaseRoles(sessionUser, prevUser = null) {
+  if (!sessionUser) return null
+  const existing = prevUser && prevUser.id === sessionUser.id ? normalizeRoles(prevUser.roles) : []
+  const tokenRoles = normalizeRoles(sessionUser.roles)
+  return {
+    ...sessionUser,
+    roles: tokenRoles.length > 0 ? tokenRoles : existing,
+  }
+}
 
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null)
   const [session, setSession] = useState(null)
   const [loading, setLoading] = useState(true)
 
-  // NEW HELPER: Only allow DEV_USER if we're in DEV AND user hasn't signed out.
-  // Why: Fixes Sign Out doing nothing in dev mode.
   const isDevAutoLoginAllowed = () => {
     return import.meta.env.DEV && localStorage.getItem(SIGNED_OUT_KEY) !== '1'
   }
 
   useEffect(() => {
-    supabaseHUB.auth.getSession().then(({ data: { session } }) => {
-      setSession(session)
-      // CHANGED: was `session?.user || (DEV ? DEV_USER : null)`
-      // Now checks flag so Sign Out sticks
-      setUser(session?.user || (isDevAutoLoginAllowed() ? DEV_USER : null))
+    let active = true
+    supabaseHUB.auth
+      .getSession()
+      .then(({ data: { session: nextSession } }) => {
+        if (!active) return
+        setSession(nextSession)
+        if (nextSession?.user) {
+          setUser((prev) => withBaseRoles(nextSession.user, prev))
+        } else {
+          setUser(isDevAutoLoginAllowed() ? getEnvDevUser() : null)
+        }
+        setLoading(false)
+      })
+      .catch(() => {
+        if (!active) return
+        setSession(null)
+        setUser(isDevAutoLoginAllowed() ? getEnvDevUser() : null)
+        setLoading(false)
+      })
+
+    const {
+      data: { subscription },
+    } = supabaseHUB.auth.onAuthStateChange((_event, nextSession) => {
+      if (!active) return
+      setSession(nextSession)
+      if (nextSession?.user) {
+        localStorage.removeItem(SIGNED_OUT_KEY)
+        setUser((prev) => withBaseRoles(nextSession.user, prev))
+      } else {
+        setUser(isDevAutoLoginAllowed() ? getEnvDevUser() : null)
+      }
       setLoading(false)
     })
-    const { data: { subscription } } = supabaseHUB.auth.onAuthStateChange(
-      async (event, session) => {
-        setSession(session)
-        // NEW: If real Supabase login happens, clear the flag
-        // Why: So next dev reload auto-login works again after a real login
-        if (session?.user) localStorage.removeItem(SIGNED_OUT_KEY)
-        setUser(session?.user || (isDevAutoLoginAllowed() ? DEV_USER : null))
-        setLoading(false)
-      }
-    )
-    return () => subscription.unsubscribe()
+
+    return () => {
+      active = false
+      subscription.unsubscribe()
+    }
   }, [])
+
+  useEffect(() => {
+    const userId = session?.user?.id
+    if (!userId || !session?.access_token) return
+    let active = true
+    const timerId = setTimeout(async () => {
+      try {
+        const { data, error } = await supabaseHUB
+          .schema('udm')
+          .rpc('current_roles', { p_app_slug: APP_SLUG })
+        if (!active || error || !Array.isArray(data)) return
+        const resolvedRoles = normalizeRoles(data)
+        setUser((prev) => (prev && prev.id === userId ? { ...prev, roles: resolvedRoles } : prev))
+      } catch {
+        // Graceful fallback when Hub RPC is unreachable
+      }
+    }, 0)
+
+    return () => {
+      active = false
+      clearTimeout(timerId)
+    }
+  }, [session?.access_token, session?.user?.id])
 
   // NEW: Helper to clear flag on any sign-in attempt
   const clearDevFlag = () => localStorage.removeItem(SIGNED_OUT_KEY)

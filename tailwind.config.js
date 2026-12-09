@@ -9,10 +9,10 @@ export default {
     container: { center: true, padding: ""2rem"", screens: { ""2xl"": ""1400px"" } },
     extend: {
       fontFamily: {
-        display: ['DM Serif Display', 'serif'],
-        body: ['DM Sans', 'sans-serif'],
-        sans: ['"DM Sans"', 'sans-serif'],
-        mono: ['"JetBrains Mono"', 'monospace'],
+        display: ["var(--font-sans)"],
+        body: ["var(--font-sans)"],
+        sans: ["var(--font-sans)"],
+        mono: ["var(--font-mono)"],
       },
       colors: {
         border: ""hsl(var(--border))"",

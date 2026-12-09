@@ -70,7 +70,7 @@ const TestimonialCarousel = () => {
 
                                 {/* Project Type Badge */}
                                 <div className="mt-6 pt-6 border-t border-gray-50">
-                                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-50 text-blue-700 uppercase tracking-wider">
+                                    <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-blue-50 text-blue-700">
                                         {testimonial.projectType}
                                     </span>
                                 </div>

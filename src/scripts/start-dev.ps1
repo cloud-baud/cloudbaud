@@ -75,13 +75,17 @@ catch {
 }
 
 # 4.2: Supabase
-$supaUrl = "https://knhrygguhgfpimaogfkw.supabase.co"
-try {
-    Invoke-WebRequest -Uri $supaUrl -Method HEAD -ErrorAction Stop | Out-Null
-    Write-Host "  ✓ Supabase (TEST) is reachable" -ForegroundColor Green
-}
-catch {
-    Write-Host "  ⚠ Supabase (TEST) is unreachable" -ForegroundColor Red
+$supaUrl = $env:VITE_CLOUDBAUD_SUPABASE_HUB_URL
+if ($supaUrl) {
+    try {
+        Invoke-WebRequest -Uri $supaUrl -Method HEAD -ErrorAction Stop | Out-Null
+        Write-Host "  ✓ Supabase is reachable" -ForegroundColor Green
+    }
+    catch {
+        Write-Host "  ⚠ Supabase is unreachable" -ForegroundColor Red
+    }
+} else {
+    Write-Host "  ⚠ VITE_CLOUDBAUD_SUPABASE_HUB_URL not set in environment" -ForegroundColor DarkYellow
 }
 
 # 4.3: PDF Worker

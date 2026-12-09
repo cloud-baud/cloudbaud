@@ -9,6 +9,7 @@ import {
   setStoredGoogleToken,
   extractSpreadsheetFileId
 } from '../services/googleCommentsSyncService';
+import { TAX_SHEET_URL } from '@/shared/lib/appConfig';
 
 /**
  * Custom React Hook for Two-Way Google Drive Comments Sync
@@ -19,7 +20,7 @@ import {
  * @param {Function} setThreads - State updater for threads
  */
 export function useGoogleSheetComments({
-  spreadsheetUrlOrId = '1QubZfLE5OC8RuhhljIBvj7dUeWN3UwefYxrtH0HSiGY',
+  spreadsheetUrlOrId = TAX_SHEET_URL,
   currentYear = 2022,
   threads = {},
   setThreads

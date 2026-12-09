@@ -292,7 +292,7 @@ const PortfolioDetailCard = ({ project }) => {
                                             <div key={i} className="bg-slate-900 rounded-lg overflow-hidden border border-slate-700 shadow-lg flex flex-col">
                                                 <div className="px-4 py-2 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
                                                     <span className="font-mono text-xs text-slate-400">{file.name}</span>
-                                                    <span className="text-[10px] text-slate-500 uppercase">{file.lang}</span>
+                                                    <span className="text-[10px] text-slate-500">{file.lang}</span>
                                                 </div>
                                                 <div className="p-4 overflow-x-auto flex-1">
                                                     <pre className="text-xs font-mono text-emerald-300 leading-relaxed">

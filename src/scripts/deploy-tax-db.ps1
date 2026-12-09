@@ -1,17 +1,39 @@
-# Deploy Tax Database Schema to Supabase TEST DB (Multi-Schema Architecture)
+# Deploy Tax Database Schema to Supabase Spoke DB (Multi-Schema Architecture)
 $ErrorActionPreference = "Stop"
 
-$dbUrl = "postgresql://postgres.knhrygguhgfpimaogfkw:TxfgDqdaG49DCvGd@aws-1-ap-south-1.pooler.supabase.com:5432/postgres"
+# Load .env at repo root if present (without echoing secret values)
+$envPath = Join-Path (Resolve-Path "$PSScriptRoot\..\..") ".env"
+if (Test-Path $envPath) {
+    Get-Content $envPath | ForEach-Object {
+        if ($_ -match '^\s*([A-Za-z0-9_]+)\s*=\s*(.*)\s*$') {
+            $k = $Matches[1]
+            $v = $Matches[2].Trim().Trim('"').Trim("'")
+            if (-not [Environment]::GetEnvironmentVariable($k)) {
+                [Environment]::SetEnvironmentVariable($k, $v)
+            }
+        }
+    }
+}
+
+$spokeUrl = $env:CLOUDBAUD_SUPABASE_SPOKE_URL
+$dbPassword = $env:CLOUDBAUD_SUPABASE_SPOKE_DB_PASSWORD
+$projectRef = if ($spokeUrl -match 'https?://([a-z0-9-]+)\.supabase\.co') { $Matches[1] } else { $env:SUPABASE_PROJECT_REF }
+$dbHost = if ($env:SUPABASE_POOLER_HOST) { $env:SUPABASE_POOLER_HOST } elseif ($projectRef) { "db.$projectRef.supabase.co" } else { "" }
+$dbUser = if ($env:SUPABASE_POOLER_HOST -and $projectRef) { "postgres.$projectRef" } else { "postgres" }
+
+if (-not $projectRef) {
+    Write-Error "Missing CLOUDBAUD_SUPABASE_SPOKE_URL or SUPABASE_PROJECT_REF in .env"
+    exit 1
+}
+
 $sqlFile = "src/data/tax_deploy_multi_schema.sql"
 $secureFile = "secure_finance_api.sql"
-$rpcFile = "src/data/tax_rpc_helpers.sql" 
+$rpcFile = "src/data/tax_rpc_helpers.sql"
 $popUserFunc = "src/data/populate_coa_func.sql"
 $seedFile = "src/data/seed_2017_data.sql"
 
-Write-Host "📊 Deploying Complete Finance Stack to TEST DB..." -ForegroundColor Cyan
-Write-Host "🔗 Target: knhrygguhgfpimaogfkw.supabase.co" -ForegroundColor Yellow
+Write-Host "Deploying Complete Finance Stack ($projectRef)..." -ForegroundColor Cyan
 
-# Read SQL files
 $sql = Get-Content $sqlFile -Raw
 $secureSql = Get-Content $secureFile -Raw
 $rpcSql = Get-Content $rpcFile -Raw
@@ -20,32 +42,20 @@ $seedSql = Get-Content $seedFile -Raw
 
 $combinedSql = $sql + "`n`n-- SECURITY`n" + $secureSql + "`n`n-- POPULATE FUNC`n" + $popUserSql + "`n`n-- RPC`n" + $rpcSql + "`n`n-- SEED`n" + $seedSql
 
-Write-Host "📄 Schema SQL loaded ($($sql.Length) bytes)" -ForegroundColor Green
-Write-Host "📄 RPC Helpers loaded ($($rpcSql.Length) bytes)" -ForegroundColor Green
-Write-Host "📄 2017 Seed Data loaded ($($seedSql.Length) bytes)" -ForegroundColor Green
-
-# Try to use psql if available
 $psqlPath = Get-Command psql -ErrorAction SilentlyContinue
 
-if ($psqlPath) {
-    Write-Host "✅ Using psql to execute..." -ForegroundColor Green
-    $env:PGPASSWORD = "TxfgDqdaG49DCvGd"
-    psql -h "aws-1-ap-south-1.pooler.supabase.com" -p 5432 -U "postgres.knhrygguhgfpimaogfkw" -d "postgres" -f $sqlFile
-    psql -h "aws-1-ap-south-1.pooler.supabase.com" -p 5432 -U "postgres.knhrygguhgfpimaogfkw" -d "postgres" -f $secureFile
-    psql -h "aws-1-ap-south-1.pooler.supabase.com" -p 5432 -U "postgres.knhrygguhgfpimaogfkw" -d "postgres" -f $popUserFunc
-    psql -h "aws-1-ap-south-1.pooler.supabase.com" -p 5432 -U "postgres.knhrygguhgfpimaogfkw" -d "postgres" -f $rpcFile
-    psql -h "aws-1-ap-south-1.pooler.supabase.com" -p 5432 -U "postgres.knhrygguhgfpimaogfkw" -d "postgres" -f $seedFile
-    Write-Host "✅ Schema and data deployed successfully!" -ForegroundColor Green
+if ($psqlPath -and $dbPassword) {
+    Write-Host "Using psql to execute..." -ForegroundColor Green
+    $env:PGPASSWORD = $dbPassword
+    psql -h $dbHost -p 5432 -U $dbUser -d "postgres" -f $sqlFile
+    psql -h $dbHost -p 5432 -U $dbUser -d "postgres" -f $secureFile
+    psql -h $dbHost -p 5432 -U $dbUser -d "postgres" -f $popUserFunc
+    psql -h $dbHost -p 5432 -U $dbUser -d "postgres" -f $rpcFile
+    psql -h $dbHost -p 5432 -U $dbUser -d "postgres" -f $seedFile
+    Write-Host "Schema and data deployed successfully!" -ForegroundColor Green
 }
 else {
-    Write-Host "⚠️  psql not found. Opening Supabase SQL Editor..." -ForegroundColor Yellow
-    Write-Host ""
-    Write-Host "📋 Combined SQL (Full Finance Stack) has been copied to clipboard!" -ForegroundColor Green
-    Write-Host "👉 Paste it into the Supabase SQL Editor and click RUN" -ForegroundColor Cyan
-    
-    # Copy combined SQL to clipboard
+    Write-Host "psql or DB password not configured. Copying SQL to clipboard and opening Supabase SQL Editor..." -ForegroundColor Yellow
     Set-Clipboard -Value $combinedSql
-    
-    # Open Supabase SQL Editor
-    Start-Process "https://supabase.com/dashboard/project/knhrygguhgfpimaogfkw/sql/new"
+    Start-Process "https://supabase.com/dashboard/project/$projectRef/sql/new"
 }

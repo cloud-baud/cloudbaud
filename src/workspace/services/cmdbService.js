@@ -1,62 +1,46 @@
-import { supabase } from '@/shared/lib/supabase';
+import {
+    listSpokeEntities,
+    saveSpokeEntity,
+    updateSpokeEntity,
+    archiveSpokeEntity,
+} from '@/shared/lib/spokeEntitiesClient';
 
 export const CmdbService = {
-    // READ: Get all apps
+    // READ: Get all apps from saas.entities (entity_type = 'cmdb_application')
     getApps: async () => {
-        const { data, error } = await supabase
-            .from('cmdb_applications')
-            .select('*')
-            .order('app_id', { ascending: true });
-        
-        if (error) throw error;
-        return data;
+        const items = await listSpokeEntities('cmdb_application', { limit: 500 });
+        return items.sort((a, b) => String(a.app_id || a.name || '').localeCompare(String(b.app_id || b.name || '')));
     },
 
     // CREATE: Add new app
     createApp: async (appData) => {
-        const { data, error } = await supabase
-            .from('cmdb_applications')
-            .insert([appData])
-            .select()
-            .single();
-
-        if (error) throw error;
-        return data;
+        return saveSpokeEntity('cmdb_application', appData, {
+            name: appData?.name || appData?.domain || appData?.app_id || 'CMDB App',
+            slug: appData?.domain ? `cmdb-${String(appData.domain).toLowerCase().replace(/[^a-z0-9]+/g, '-')}` : undefined,
+        });
     },
 
     // UPDATE: Update app details
     updateApp: async (id, updates) => {
-        const { data, error } = await supabase
-            .from('cmdb_applications')
-            .update(updates)
-            .eq('id', id)
-            .select()
-            .single();
-
-        if (error) throw error;
-        return data;
+        return updateSpokeEntity(id, 'cmdb_application', updates);
     },
 
-    // DELETE: Remove app
+    // ARCHIVE: Soft-archive app (additive-only)
     deleteApp: async (id) => {
-        const { error } = await supabase
-            .from('cmdb_applications')
-            .delete()
-            .eq('id', id);
-
-        if (error) throw error;
+        await archiveSpokeEntity(id, 'cmdb_application');
         return true;
     },
 
-    // SYNC: Upsert app based on domain (for syncing external metadata)
+    // SYNC: Upsert app based on domain
     upsertAppByDomain: async (domain, appData) => {
-        const { data, error } = await supabase
-            .from('cmdb_applications')
-            .upsert(appData, { onConflict: 'domain' })
-            .select()
-            .single();
-
-        if (error) throw error;
-        return data;
-    }
+        const cleanDomain = String(domain || appData?.domain || '').trim().toLowerCase();
+        return saveSpokeEntity(
+            'cmdb_application',
+            { ...appData, domain: cleanDomain },
+            {
+                name: appData?.name || cleanDomain || 'CMDB App',
+                slug: cleanDomain ? `cmdb-${cleanDomain.replace(/[^a-z0-9]+/g, '-')}` : undefined,
+            }
+        );
+    },
 };

@@ -1,0 +1,308 @@
+// Server-side /api/theme endpoint for CloudBaud (Netlify Functions v2 + Vite dev middleware)
+// Policies: settings.theme_studio_from_synolic_core, settings.theme.all_roles,
+// security.api_routes_hub_auth_required, idempotency_must_be_synolic_level, events.immutable_append_only.
+
+import crypto from 'crypto';
+
+const APP_SLUG = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
+const APP_DOMAIN = String(process.env.APP_DOMAIN || process.env.VITE_APP_DOMAIN || 'cloudbaud.com').trim().toLowerCase();
+const ENTITY_TYPE = 'theme_config';
+const ENTITY_SLUG = 'brand-theme-default';
+const POLICY_TYPE = 'settings.theme.all_roles';
+
+function getHeader(headers, name) {
+  if (!headers) return '';
+  if (typeof headers.get === 'function') return headers.get(name) || headers.get(name.toLowerCase()) || '';
+  const target = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === target) return Array.isArray(v) ? v[0] || '' : String(v || '');
+  }
+  return '';
+}
+
+function resolveEnv(env = process.env) {
+  return {
+    hubUrl: String(env.VITE_CLOUDBAUD_SUPABASE_HUB_URL || env.VITE_SUPABASE_HUB_URL || '')
+      .trim()
+      .replace(/\/$/, ''),
+    hubKey: String(env.VITE_CLOUDBAUD_SUPABASE_HUB_PUBLISHABLE_KEY || env.VITE_SUPABASE_HUB_PUBLISHABLE_KEY || '').trim(),
+    spokeUrl: String(env.CLOUDBAUD_SUPABASE_SPOKE_URL || '')
+      .trim()
+      .replace(/\/$/, ''),
+    spokeKey: String(env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY || '').trim(),
+  };
+}
+
+function spokeHeaders(spokeKey, write = false) {
+  return {
+    apikey: spokeKey,
+    Authorization: `Bearer ${spokeKey}`,
+    'Accept-Profile': 'saas',
+    ...(write
+      ? {
+          'Content-Profile': 'saas',
+          'Content-Type': 'application/json',
+          Prefer: 'return=representation',
+        }
+      : {}),
+  };
+}
+
+async function verifyHubCaller(headers, cfg) {
+  const auth = getHeader(headers, 'authorization');
+  const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+  if (!token) {
+    return { ok: false, status: 401, error: 'Hub JWT Bearer token required.' };
+  }
+
+  const userRes = await fetch(`${cfg.hubUrl}/auth/v1/user`, {
+    headers: { apikey: cfg.hubKey, Authorization: `Bearer ${token}` },
+  });
+  if (!userRes.ok) {
+    return { ok: false, status: 401, error: `Invalid or expired Hub session (HTTP ${userRes.status}).` };
+  }
+  const user = await userRes.json();
+  const email = String(user?.email || '').trim().toLowerCase();
+  if (!email) {
+    return { ok: false, status: 401, error: 'Hub session user has no email.' };
+  }
+
+  let roles = [];
+  try {
+    const rpcRes = await fetch(`${cfg.hubUrl}/rest/v1/rpc/current_roles`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.hubKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Profile': 'udm',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_app_slug: APP_SLUG }),
+    });
+    if (rpcRes.ok) {
+      const parsed = await rpcRes.json();
+      if (Array.isArray(parsed)) {
+        roles = parsed.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean);
+      }
+    }
+  } catch {}
+
+  if (roles.length === 0) {
+    if (email === `admin@${APP_DOMAIN}`) roles = ['app_admin'];
+    else if (email === 'admin@synolic.tech') roles = ['sys_admin'];
+  }
+
+  return { ok: true, email, userId: user.id || null, roles };
+}
+
+function sha256Hex(raw) {
+  return crypto.createHash('sha256').update(String(raw)).digest('hex');
+}
+
+export async function handleThemeRequest({ method, headers, body, env = process.env }) {
+  const cfg = resolveEnv(env);
+  if (!cfg.hubUrl || !cfg.hubKey || !cfg.spokeUrl || !cfg.spokeKey) {
+    return { status: 500, body: { ok: false, error: 'CloudBaud Hub/Spoke credentials are not configured on the server.' } };
+  }
+
+  const upperMethod = String(method || 'GET').toUpperCase();
+  if (upperMethod !== 'GET' && upperMethod !== 'POST') {
+    return { status: 405, body: { ok: false, error: 'GET or POST only.' } };
+  }
+
+  const caller = await verifyHubCaller(headers, cfg);
+  if (!caller.ok) {
+    return { status: caller.status, body: { ok: false, error: caller.error } };
+  }
+
+  if (upperMethod === 'GET') {
+    const qs = `select=id,name,slug,is_active,data,updated_at&app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}&slug=eq.${ENTITY_SLUG}&is_active=eq.true&limit=1`;
+    const res = await fetch(`${cfg.spokeUrl}/rest/v1/entities?${qs}`, {
+      headers: spokeHeaders(cfg.spokeKey, false),
+    });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      return { status: res.status, body: { ok: false, error: txt || `HTTP ${res.status}` } };
+    }
+    const rows = (await res.json().catch(() => [])) || [];
+    const row = Array.isArray(rows) ? rows[0] || null : null;
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        row,
+        config: row?.data ?? null,
+        meta: {
+          entityId: row?.id,
+          updatedAt: row?.updated_at ?? null,
+          source: 'supabase',
+        },
+      },
+    };
+  }
+
+  // POST: Upsert theme_config in saas.entities, settings.theme.all_roles in saas.policies, and log in saas.events
+  const config = body?.config && typeof body.config === 'object' ? body.config : null;
+  if (!config) {
+    return { status: 400, body: { ok: false, error: 'Request body must contain a config object.' } };
+  }
+
+  const nowIso = new Date().toISOString();
+  const signature = JSON.stringify({
+    brand: config.brand || {},
+    mode: config.mode,
+    preset: config.preset,
+    accent: config.accent,
+    surfaceContrast: config.surfaceContrast,
+    typography: config.typography || {},
+    layout: config.layout || {},
+  });
+  const operationKey = sha256Hex(`${APP_SLUG}|theme.branding.update|upsert_theme_config|${ENTITY_SLUG}:${signature}`);
+  const runId = `theme_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const attemptKey = sha256Hex(`${runId}|${operationKey}|1`);
+  const eventKey = sha256Hex(`${runId}|${operationKey}|theme.branding.updated|1`);
+
+  const lookupRes = await fetch(
+    `${cfg.spokeUrl}/rest/v1/entities?select=id&app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}&slug=eq.${ENTITY_SLUG}&limit=1`,
+    { headers: spokeHeaders(cfg.spokeKey, false) }
+  );
+  if (!lookupRes.ok) {
+    const txt = await lookupRes.text().catch(() => '');
+    return { status: lookupRes.status, body: { ok: false, error: txt || 'Failed querying saas.entities' } };
+  }
+  const existingRows = (await lookupRes.json().catch(() => [])) || [];
+  const existingId = Array.isArray(existingRows) && existingRows[0]?.id ? existingRows[0].id : null;
+
+  const entityPayload = {
+    app_slug: APP_SLUG,
+    entity_type: ENTITY_TYPE,
+    slug: ENTITY_SLUG,
+    name: `${config?.brand?.name || 'CloudBaud'} Theme`,
+    is_active: true,
+    data: {
+      schema_version: 1,
+      ...config,
+      operation_key: operationKey,
+    },
+    updated_at: nowIso,
+  };
+
+  const entityRes = await fetch(
+    existingId
+      ? `${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(existingId)}`
+      : `${cfg.spokeUrl}/rest/v1/entities`,
+    {
+      method: existingId ? 'PATCH' : 'POST',
+      headers: spokeHeaders(cfg.spokeKey, true),
+      body: JSON.stringify(entityPayload),
+    }
+  );
+  if (!entityRes.ok) {
+    const txt = await entityRes.text().catch(() => '');
+    return { status: entityRes.status, body: { ok: false, error: txt || 'Failed saving saas.entities' } };
+  }
+  const savedEntities = (await entityRes.json().catch(() => [])) || [];
+  const savedEntity = Array.isArray(savedEntities) ? savedEntities[0] || null : savedEntities;
+
+  const policyRule = {
+    enforced: true,
+    entity_slug: ENTITY_SLUG,
+    mode: config.mode,
+    preset: config.preset,
+    accent: config.accent,
+    logo_color_mode: config?.brand?.logoColorMode,
+    logo_size_px: config?.brand?.logoSizePx,
+    font_size_px: config?.typography?.fontSizePx,
+    icon_size_px: config?.layout?.iconSizePx,
+    tier1_height_px: config?.layout?.tier1Height,
+    tier2_height_px: config?.layout?.tier2Height,
+    surface_contrast: config.surfaceContrast,
+    typography: config.typography,
+    layout: config.layout,
+    zero_scrollbars: true,
+    typography_consistency: true,
+  };
+
+  const policyLookupRes = await fetch(
+    `${cfg.spokeUrl}/rest/v1/policies?select=id&app_slug=eq.${APP_SLUG}&policy_type=eq.${POLICY_TYPE}&limit=1`,
+    { headers: spokeHeaders(cfg.spokeKey, false) }
+  );
+  const existingPolicies = policyLookupRes.ok ? (await policyLookupRes.json().catch(() => [])) || [] : [];
+  const existingPolicyId = Array.isArray(existingPolicies) && existingPolicies[0]?.id ? existingPolicies[0].id : null;
+
+  const policyPayload = {
+    app_slug: APP_SLUG,
+    policy_type: POLICY_TYPE,
+    scope: 'branding_and_layout',
+    is_active: true,
+    rule: policyRule,
+    updated_at: nowIso,
+  };
+
+  const policyRes = await fetch(
+    existingPolicyId
+      ? `${cfg.spokeUrl}/rest/v1/policies?id=eq.${encodeURIComponent(existingPolicyId)}`
+      : `${cfg.spokeUrl}/rest/v1/policies`,
+    {
+      method: existingPolicyId ? 'PATCH' : 'POST',
+      headers: spokeHeaders(cfg.spokeKey, true),
+      body: JSON.stringify(policyPayload),
+    }
+  );
+  if (!policyRes.ok) {
+    const txt = await policyRes.text().catch(() => '');
+    return { status: policyRes.status, body: { ok: false, error: txt || 'Failed saving saas.policies' } };
+  }
+
+  await fetch(`${cfg.spokeUrl}/rest/v1/events`, {
+    method: 'POST',
+    headers: spokeHeaders(cfg.spokeKey, true),
+    body: JSON.stringify({
+      app_slug: APP_SLUG,
+      entity_id: savedEntity?.id || existingId || null,
+      entity_type: ENTITY_TYPE,
+      entity_slug: ENTITY_SLUG,
+      event_type: 'theme.branding.updated',
+      actor: body?.actorEmail || caller.email || 'app_admin',
+      payload: {
+        operation_key: operationKey,
+        attempt_key: attemptKey,
+        event_key: eventKey,
+        preset: config.preset,
+        mode: config.mode,
+        accent: config.accent,
+        timestamp: nowIso,
+      },
+    }),
+  }).catch(() => {});
+
+  return {
+    status: 200,
+    body: {
+      ok: true,
+      message: `Saved "${config.preset}" (${config.mode}) to saas.entities & saas.policies`,
+      meta: {
+        entityId: savedEntity?.id || existingId,
+        updatedAt: savedEntity?.updated_at || nowIso,
+        source: 'supabase',
+      },
+    },
+  };
+}
+
+export default async (req) => {
+  let body = null;
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    body = await req.json().catch(() => null);
+  }
+  const result = await handleThemeRequest({
+    method: req.method,
+    headers: req.headers,
+    body,
+    env: process.env,
+  });
+  return new Response(JSON.stringify(result.body), {
+    status: result.status,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  });
+};

@@ -1,0 +1,83 @@
+-- ==============================================================================
+-- MANUAL-GATE TEMPLATE (DO NOT EXECUTE UNTIL VERIFICATION GATE PASSES)
+-- Synolic Step 4 — Lock public Schema (Reversible, §9)
+-- App: cloudbaud.com | Run ID: 2026-11-30-cloudbaud-apply-001
+-- Impersonation: actor=admin@cloudbaud.com, by=synolic.factory, reason=lock_public_schema_after_migration
+--
+-- PRE-LOCK CHECKLIST (ALL MUST BE TRUE BEFORE RUNNING):
+--   [ ] Every public.* table has a Table Entity in saas.entities / udm.entities
+--   [ ] App code has 0 remaining writes/reads to legacy public.* tables
+--   [ ] DB pg_dump / PITR snapshot exists and restore-tested on a separate project
+-- ==============================================================================
+
+-- ------------------------------------------------------------------------------
+-- SECTION A: CBDC-SPOKE (avmfveeyeuldzfzjfvuv) — Run in Spoke SQL Editor
+-- ------------------------------------------------------------------------------
+-- Level 1: No NEW tables in public
+-- REVOKE CREATE ON SCHEMA public FROM anon, authenticated;
+
+-- Level 2: Old mapped public.* tables become READ-ONLY (one by one; public.spatial_ref_sys excluded)
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."business_addresses" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."business_officers" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."geo_countries" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."geo_postal_codes" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."geo_regions" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."industries" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."jurisdictions" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."naics_codes" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."officer_events" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."org_monitors" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."site_navigation" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."state_registrations" FROM anon, authenticated, service_role;
+
+-- Level 3: Log lock policy + event in saas.*
+-- INSERT INTO saas.policies (app_slug, policy_type, scope, rule)
+-- VALUES ('cloudbaud', 'public_schema_locked', 'database_architecture', '{"value":true,"rule":"No new tables in public. Old tables read-only. New writes go to saas.","app_domain":"cloudbaud.com"}'::jsonb)
+-- ON CONFLICT (app_slug, policy_type) DO NOTHING;
+-- INSERT INTO saas.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'app', 'cloudbaud', 'public_schema_locked', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','public_schema_locked','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','idempotency_key','19dba80a1babd77ed20a8f0758e572e4','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','impersonation_reason','lock_public_schema_after_migration')
+-- WHERE NOT EXISTS (SELECT 1 FROM saas.events WHERE payload->>'idempotency_key' = '19dba80a1babd77ed20a8f0758e572e4');
+
+-- ------------------------------------------------------------------------------
+-- SECTION B: CBDC-HUB (mvyavzjzdinelcufpzek) — Run in Hub SQL Editor
+-- ------------------------------------------------------------------------------
+-- Level 1: No NEW tables in public
+-- REVOKE CREATE ON SCHEMA public FROM anon, authenticated;
+
+-- Level 2: Old mapped public.* tables become READ-ONLY
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."app_catalog" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."assessment_templates" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."auth_users_backup_20250828" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."branding" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."business_entities" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."chart_of_accounts" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."client_input_categories" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."cmdb_applications" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."competencies" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."demo_analytics" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."demo_personas" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."feature_flags" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."industries" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."profiles" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."site_navigation" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."tax_documents" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."tax_year_schema_defs" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."timesheet_entries" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."user_challenge_results" FROM anon, authenticated, service_role;
+-- REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."user_invitations" FROM anon, authenticated, service_role;
+
+-- Level 3: Log lock policy + event in udm.*
+-- INSERT INTO udm.policies (app_slug, policy_type, scope, rule)
+-- VALUES ('cloudbaud', 'public_schema_locked', 'database_architecture', '{"value":true,"rule":"No new tables in public. Old tables read-only. New writes go to udm.","app_domain":"cloudbaud.com"}'::jsonb)
+-- ON CONFLICT (app_slug, policy_type) DO NOTHING;
+-- INSERT INTO udm.events (app_slug, entity_type, entity_slug, event_type, actor, payload)
+-- SELECT 'cloudbaud', 'app', 'cloudbaud', 'public_schema_locked', 'admin@cloudbaud.com',
+--   jsonb_build_object('kind','public_schema_locked','run_id','2026-11-30-cloudbaud-apply-001','app_domain','cloudbaud.com','idempotency_key','282e4ae9f788f72403cc11df83894f3e','impersonated_as','admin@cloudbaud.com','impersonated_by','synolic.factory','impersonation_reason','lock_public_schema_after_migration')
+-- WHERE NOT EXISTS (SELECT 1 FROM udm.events WHERE payload->>'idempotency_key' = '282e4ae9f788f72403cc11df83894f3e');
+
+-- ------------------------------------------------------------------------------
+-- REVERSIBLE UNLOCK ROLLBACK (only if app breaks; never UPDATE old policy)
+-- ------------------------------------------------------------------------------
+-- GRANT CREATE ON SCHEMA public TO anon, authenticated;
+-- GRANT INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public."<TABLE>" TO anon, authenticated;

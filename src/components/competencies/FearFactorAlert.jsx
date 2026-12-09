@@ -37,7 +37,7 @@ const FearFactorAlert = ({ fearFactor }) => {
             <div className="bg-slate-900/60 border border-red-500/20 rounded-xl p-6">
               <div className="flex items-center gap-3 mb-3">
                 <DollarSign className="w-5 h-5 text-red-400" />
-                <span className="text-sm font-semibold text-red-400 uppercase tracking-wider">Financial Impact</span>
+                <span className="text-sm font-semibold text-red-400">Financial Impact</span>
               </div>
               <p className="text-slate-300 leading-relaxed">{cost}</p>
             </div>
@@ -48,7 +48,7 @@ const FearFactorAlert = ({ fearFactor }) => {
             <div className="bg-slate-900/60 border border-red-500/20 rounded-xl p-6">
               <div className="flex items-center gap-3 mb-3">
                 <Clock className="w-5 h-5 text-red-400" />
-                <span className="text-sm font-semibold text-red-400 uppercase tracking-wider">What This Means</span>
+                <span className="text-sm font-semibold text-red-400">What This Means</span>
               </div>
               <p className="text-slate-300 leading-relaxed">{consequence}</p>
             </div>

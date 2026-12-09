@@ -6,8 +6,9 @@ import {
 } from 'lucide-react';
 import { cn } from '@/shared/lib/utils';
 import { Button } from '@/shared/ui/button';
+import { OLLAMA_BASE_URL } from '@/shared/lib/appConfig';
 
-const OLLAMA_BASE = 'http://localhost:11434';
+const OLLAMA_BASE = OLLAMA_BASE_URL;
 
 // ── Curated Model Library ──────────────────────────────────────────
 const MODEL_LIBRARY = [
@@ -280,7 +281,7 @@ const AiControlPlane = ({ activeModel, onModelChange, onClose }) => {
                                 isOnline === null ? "bg-amber-500 animate-pulse" :
                                 isOnline ? "bg-emerald-500" : "bg-red-500"
                             )} />
-                            <span className="text-[10px] text-muted-foreground font-mono uppercase">
+                            <span className="text-[10px] text-muted-foreground font-mono">
                                 {isOnline === null ? 'Checking...' : isOnline ? `Ollama ${ollamaVersion || ''}` : 'Offline'}
                             </span>
                         </div>
@@ -361,10 +362,10 @@ const AiControlPlane = ({ activeModel, onModelChange, onClose }) => {
                                                     <div className="flex items-center gap-2">
                                                         <span className="font-semibold text-sm truncate">{model.name}</span>
                                                         {isActive && (
-                                                            <span className="text-[9px] font-bold text-brand-blue bg-brand-blue/10 px-1.5 py-0.5 rounded uppercase">Active</span>
+                                                            <span className="text-[10px] font-bold text-brand-blue bg-brand-blue/10 px-1.5 py-0.5 rounded">Active</span>
                                                         )}
                                                         {isRunning && (
-                                                            <span className="text-[9px] font-bold text-emerald-500 bg-emerald-500/10 px-1.5 py-0.5 rounded uppercase flex items-center gap-0.5">
+                                                            <span className="text-[10px] font-bold text-emerald-500 bg-emerald-500/10 px-1.5 py-0.5 rounded flex items-center gap-0.5">
                                                                 <Activity className="size-2.5" /> Loaded
                                                             </span>
                                                         )}
@@ -481,7 +482,7 @@ const AiControlPlane = ({ activeModel, onModelChange, onClose }) => {
                                             {/* Tags */}
                                             <div className="flex flex-wrap gap-1 mt-2">
                                                 {model.tags.map(tag => (
-                                                    <span key={tag} className="text-[9px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-mono">
+                                                    <span key={tag} className="text-[10px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-mono">
                                                         {tag}
                                                     </span>
                                                 ))}
@@ -503,7 +504,7 @@ const AiControlPlane = ({ activeModel, onModelChange, onClose }) => {
                                                             style={{ width: `${progress.percent}%` }}
                                                         />
                                                     </div>
-                                                    <p className="text-[9px] text-muted-foreground font-mono truncate">
+                                                    <p className="text-[10px] text-muted-foreground font-mono truncate">
                                                         {progress.status}
                                                     </p>
                                                 </div>
@@ -521,7 +522,7 @@ const AiControlPlane = ({ activeModel, onModelChange, onClose }) => {
                     <>
                         {/* Connection Card */}
                         <div className="rounded-lg border border-border bg-card p-4">
-                            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">Connection</h3>
+                            <h3 className="text-xs font-semibold text-muted-foreground mb-3">Connection</h3>
                             <div className="space-y-3">
                                 <div className="flex items-center justify-between">
                                     <span className="text-sm">Status</span>
@@ -556,7 +557,7 @@ const AiControlPlane = ({ activeModel, onModelChange, onClose }) => {
 
                         {/* Running Models */}
                         <div className="rounded-lg border border-border bg-card p-4">
-                            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-3">Running Models</h3>
+                            <h3 className="text-xs font-semibold text-muted-foreground mb-3">Running Models</h3>
                             {runningModels.length === 0 ? (
                                 <p className="text-sm text-muted-foreground">No models currently loaded in memory.</p>
                             ) : (

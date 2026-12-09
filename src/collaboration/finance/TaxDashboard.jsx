@@ -17,9 +17,9 @@ import OllamaChatPanel from '../OllamaChatPanel';
 import { 
     updateTaxCell, 
 } from '../../workspace/finance/api/taxService';
+import { useTaxYears } from '../../workspace/finance/hooks/useTaxYears';
 
-// Initial Data
-const INITIAL_YEARS = [2025,2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017];
+// Initial Data (real personal tax baseline preserved pending Spoke DB migration)
 const INITIAL_DATA = [
     {
         id: 'w2',
@@ -177,9 +177,10 @@ const TaxDashboard = () => {
     useEffect(() => { if (isLoading) console.log("Dashboard loading..."); }, [isLoading]);
 
     // --- V2 State: Normalized Data ---
+    const { years: dynamicTaxYears } = useTaxYears();
     const [coa, setCoa] = useState([]); // List of Account Objects
     const [entries, setEntries] = useState({}); // Map: "accountId-year" -> value
-    const [years, setYears] = useState(INITIAL_YEARS); // Still keep years configurable or derived?
+    const [years, setYears] = useState([]); // Hydrated from Spoke tax_year entities
     const [legacyTaxData, setLegacyTaxData] = useState(INITIAL_DATA); // Legacy holder, replaced by 'sections' usage
     
     // Derived for UI Rendering (Group by Section)
@@ -257,11 +258,19 @@ const TaxDashboard = () => {
 
 
 
-    const [colWidths, setColWidths] = useState(() => {
-        const widths = { label: 200 };
-        INITIAL_YEARS.forEach(y => widths[y] = 120);
-        return widths;
-    });
+    const [colWidths, setColWidths] = useState(() => ({ label: 200 }));
+
+    useEffect(() => {
+        if (!Array.isArray(dynamicTaxYears) || dynamicTaxYears.length === 0) return;
+        setYears((prev) => (prev.length > 0 ? prev : dynamicTaxYears));
+        setColWidths((prev) => {
+            const next = { ...prev };
+            dynamicTaxYears.forEach((y) => {
+                if (next[y] === undefined) next[y] = 120;
+            });
+            return next;
+        });
+    }, [dynamicTaxYears]);
 
     const [rowHeights, setRowHeights] = useState({});
 
@@ -1282,7 +1291,7 @@ const TaxDashboard = () => {
                                         )}>
                                             <Bot className="size-4" />
                                             CloudBot
-                                            <span className="text-[10px] uppercase font-mono bg-black/5 dark:bg-white/10 px-1 rounded ml-1">
+                                            <span className="text-[10px] font-mono bg-black/5 dark:bg-white/10 px-1 rounded ml-1">
                                                 {agentStatus.error ? 'Offline' : (agentStatus.isLoading ? 'Working' : 'Ready')}
                                             </span>
                                         </div>

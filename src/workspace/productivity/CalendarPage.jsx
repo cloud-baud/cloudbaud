@@ -386,7 +386,7 @@ const CalendarPage = () => {
 
         for (let i = 0; i < 7; i++) {
             days.push(
-                <div className="text-center font-medium text-muted-foreground py-2 border-b border-border/50 bg-secondary/20 uppercase text-xs tracking-wider" key={i}>
+                <div className="text-center font-medium text-muted-foreground py-2 border-b border-border/50 bg-secondary/20 text-xs" key={i}>
                     {format(addDays(startDate, i), dateFormat)}
                 </div>
             );

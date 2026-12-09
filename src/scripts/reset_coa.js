@@ -15,11 +15,11 @@ const resetCOA = async () => {
     // 2. Determine Connection Details (Default to TEST for local development)
     // Reuse logic from scripts/deploy_tax_db.js
     const env = process.env;
-    const projectUrl = env.VITE_SUPABASE_URL_TEST || env.VITE_SUPABASE_URL;
-    const dbPassword = env.VITE_SUPABASE_DB_PASSWORD_TEST || env.VITE_SUPABASE_DB_PASSWORD_PROD;
+    const projectUrl = env.CLOUDBAUD_SUPABASE_SPOKE_URL || env.SUPABASE_URL;
+    const dbPassword = env.CLOUDBAUD_SUPABASE_SPOKE_DB_PASSWORD || env.SUPABASE_DB_PASSWORD;
 
     if (!projectUrl || !dbPassword) {
-        console.error("❌ Missing Supabase credentials in .env.test (or .env)");
+        console.error("❌ Missing CLOUDBAUD_SUPABASE_SPOKE_URL or CLOUDBAUD_SUPABASE_SPOKE_DB_PASSWORD in .env");
         process.exit(1);
     }
 

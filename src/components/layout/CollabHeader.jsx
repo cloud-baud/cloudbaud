@@ -1,11 +1,12 @@
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Search, Bell, Plus, LogOut, User, ChevronDown, Menu, X } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import CloudBaudLogo from '@/components/common/CloudBaudLogo';
 import ThemeToggle from './ThemeToggle';
 import { useAuth } from '@/shared/contexts/AuthContext';
+import { readNavItems } from '@/shared/lib/synolicPrimitives';
 import { cn } from '@/shared/lib/utils';
 import {
   DropdownMenu,
@@ -16,14 +17,6 @@ import {
 } from '@/shared/ui/dropdown-menu';
 import { Button } from '@/shared/ui/button';
 
-const menuItems = [
-  { label: 'Products', href: '/collaboration/products' },
-  { label: 'Consulting', href: '/collaboration/consulting' },
-  { label: 'Teaching', href: '/collaboration/teaching' },
-  { label: 'Real Estate', href: '/collaboration/real-estate' },
-  { label: 'Investments', href: '/collaboration/investments' },
-];
-
 export default function CollabHeader({ onCreateWorkspace }) {
   const { resolvedTheme } = useTheme();
   const location = useLocation();
@@ -31,6 +24,19 @@ export default function CollabHeader({ onCreateWorkspace }) {
   const { user, signOut } = useAuth();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [q, setQ] = useState('');
+  const [menuItems, setMenuItems] = useState([]);
+
+  useEffect(() => {
+    let active = true;
+    readNavItems('collaboration').then((items) => {
+      if (active && items.length > 0) {
+        setMenuItems(items.map((item) => ({ label: item.label, href: item.href })));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const isLight = resolvedTheme === 'light';
 
@@ -97,7 +103,7 @@ export default function CollabHeader({ onCreateWorkspace }) {
                 key={item.label}
                 to={item.href}
                 className={cn(
-                  "px-3 py-2 rounded-full text-[12px] font-semibold uppercase tracking-widest transition-colors",
+                  "px-3 py-2 rounded-full text-[12px] font-semibold transition-colors",
                   active
                     ? isLight ? "bg-slate-900 text-white" : "bg-white text-black"
                     : isLight ? "text-slate-600 hover:text-slate-900 hover:bg-slate-100" : "text-slate-400 hover:text-white hover:bg-white/10"
@@ -148,7 +154,7 @@ export default function CollabHeader({ onCreateWorkspace }) {
                 <div className="text-[11px] text-muted-foreground truncate">{user?.email}</div>
               </div>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={()=> navigate('/collaboration/settings')}>
+              <DropdownMenuItem onClick={()=> navigate('/settings')}>
                 <User className="mr-2 size-4" /> Profile
               </DropdownMenuItem>
               <DropdownMenuItem onClick={handleLogout} className="text-red-500 focus:text-red-500">

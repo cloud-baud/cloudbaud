@@ -1,7 +1,12 @@
+import os
+import sys
 import PyPDF2
 import re
 
-pdf_path = r"d:\repos\cloudbaud.com\src\data\Documents - Taxes\2017\Nath2017Form1040.pdf"
+pdf_path = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("TAX_PDF_PATH", "")
+if not pdf_path or not os.path.isfile(pdf_path):
+    print("Usage: python extract_tax_pdf.py <path-to-tax-return.pdf> (or set TAX_PDF_PATH)")
+    sys.exit(1)
 
 print("=" * 80)
 print("2017 TAX RETURN EXTRACTION - GROUND TRUTH")

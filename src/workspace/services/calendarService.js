@@ -1,103 +1,80 @@
-import { supabase } from '@/shared/lib/supabase';
+import {
+    listSpokeEntities,
+    saveSpokeEntity,
+    updateSpokeEntity,
+    archiveSpokeEntity,
+} from '@/shared/lib/spokeEntitiesClient';
 
 export const CalendarService = {
-    // READ: Get events within a date range
+    // READ: Get events within a date range (from saas.entities, entity_type = 'calendar_event')
     getEvents: async (startDate, endDate) => {
-        const { data, error } = await supabase
-            .from('calendar_events')
-            .select('*')
-            // Find overlapping events: start <= range_end AND end >= range_start
-            .lte('start_time', endDate)
-            .gte('end_time', startDate);
-        
-        if (error) throw error;
-        return data;
+        const items = await listSpokeEntities('calendar_event', { limit: 500 });
+        const startMs = startDate ? new Date(startDate).getTime() : -Infinity;
+        const endMs = endDate ? new Date(endDate).getTime() : Infinity;
+        return items.filter((ev) => {
+            const evStart = ev.start_time ? new Date(ev.start_time).getTime() : 0;
+            const evEnd = ev.end_time ? new Date(ev.end_time).getTime() : evStart;
+            return evStart <= endMs && evEnd >= startMs;
+        });
     },
 
     // CREATE: Add a new event
     createEvent: async (event) => {
-        const { data, error } = await supabase
-            .from('calendar_events')
-            .insert([event])
-            .select()
-            .single();
-            
-        if (error) throw error;
-        return data;
+        return saveSpokeEntity('calendar_event', event, {
+            name: event?.title || 'Calendar Event',
+        });
     },
 
     // UPDATE: Update an existing event
     updateEvent: async (id, updates) => {
-        const { data, error } = await supabase
-            .from('calendar_events')
-            .update(updates)
-            .eq('id', id)
-            .select()
-            .single();
-
-        if (error) throw error;
-        return data;
+        return updateSpokeEntity(id, 'calendar_event', updates);
     },
 
-    // DELETE: Remove an event
+    // ARCHIVE: Soft-archive an event (additive-only: never hard DELETE)
     deleteEvent: async (id) => {
-        const { error } = await supabase
-            .from('calendar_events')
-            .delete()
-            .eq('id', id);
-
-        if (error) throw error;
+        await archiveSpokeEntity(id, 'calendar_event');
         return true;
-    }
+    },
 };
 
 export const BookingService = {
-    // READ: Get public availability rules
+    // READ: Get public availability rules (from saas.entities, entity_type = 'booking_availability')
     getAvailability: async () => {
-        const { data, error } = await supabase
-            .from('booking_availability')
-            .select('*')
-            .eq('is_active', true);
-            
-        if (error) throw error;
-        return data;
+        return listSpokeEntities('booking_availability', { publicRead: true, limit: 100 });
     },
 
-    // READ: Get busy slots (Already implemented as a view/query in DB, but abstracted here)
+    // READ: Get busy slots (sanitized public slots from saas.entities)
     getBusyTimes: async (date) => {
         const startOfDay = new Date(date);
         startOfDay.setHours(0, 0, 0, 0);
         const endOfDay = new Date(date);
         endOfDay.setHours(23, 59, 59, 999);
 
-        const { data, error } = await supabase
-            .from('calendar_events') // Using table directly as RLS permits public read of busy times via policy or view
-            .select('start_time, end_time')
-            .gte('end_time', startOfDay.toISOString())
-            .lte('start_time', endOfDay.toISOString());
-
-        if (error) throw error;
-        return data;
+        const slots = await listSpokeEntities('calendar_busy_slot', { publicRead: true, limit: 500 });
+        return slots
+            .filter((s) => {
+                if (!s.start_time || !s.end_time) return false;
+                const sStart = new Date(s.start_time).getTime();
+                const sEnd = new Date(s.end_time).getTime();
+                return sEnd >= startOfDay.getTime() && sStart <= endOfDay.getTime();
+            })
+            .map((s) => ({ start_time: s.start_time, end_time: s.end_time }));
     },
 
     // CREATE: Public booking submission
     createBooking: async (bookingDetails) => {
         const { name, email, notes, startTime, endTime } = bookingDetails;
-        
-        const { data, error } = await supabase
-            .from('calendar_events')
-            .insert([{
-                title: `Meeting: ${name}`,
-                description: `Booked via Portal.\nEmail: ${email}\nNotes: ${notes}`,
-                start_time: startTime,
-                end_time: endTime,
-                category: 'Meeting',
-                user_email: email
-            }])
-            .select()
-            .single();
-
-        if (error) throw error;
-        return data;
-    }
+        const payload = {
+            title: `Meeting: ${name}`,
+            description: `Booked via Portal.\nEmail: ${email}\nNotes: ${notes}`,
+            start_time: startTime,
+            end_time: endTime,
+            category: 'Meeting',
+            user_email: email,
+        };
+        return saveSpokeEntity('calendar_event', payload, {
+            name: payload.title,
+            publicSubmission: true,
+        });
+    },
 };

@@ -158,7 +158,7 @@ const CmsColumn = ({ title, count, icon: Icon, children, color, borderColor }) =
 const CmsCard = ({ title, type, author, updated, status, badge, isLive }) => (
     <div className="group bg-white dark:bg-[#1a1a1a] p-3 rounded-lg border border-slate-200 dark:border-slate-800 shadow-sm hover:shadow-md transition-all cursor-move">
         <div className="flex justify-between items-start mb-2">
-            <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">{type}</span>
+            <span className="text-[10px] font-bold text-slate-400">{type}</span>
             {isLive ? (
                 <div className="flex items-center gap-1 text-[10px] text-emerald-600 bg-emerald-50 dark:bg-emerald-900/30 px-1.5 py-0.5 rounded font-medium">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> Live
@@ -177,7 +177,7 @@ const CmsCard = ({ title, type, author, updated, status, badge, isLive }) => (
 
         <div className="flex items-center justify-between mt-3 pt-2 border-t border-slate-50 dark:border-slate-800">
             <div className="flex items-center gap-1.5">
-                <div className="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-700 flex items-center justify-center text-[9px] font-bold text-slate-500">
+                <div className="w-5 h-5 rounded-full bg-slate-100 dark:bg-slate-700 flex items-center justify-center text-[10px] font-bold text-slate-500">
                     {author.charAt(0)}
                 </div>
                 <span className="text-xs text-slate-500">{author}</span>
@@ -350,7 +350,7 @@ const CompactStatCard = ({ label, value, icon: LucideIcon, color = "text-brand-b
       </div>
       <div className="flex items-baseline gap-2">
           <span className="text-sm font-bold text-slate-900 dark:text-white">{value}</span>
-          <span className="text-[11px] font-medium text-slate-500 uppercase tracking-wide">{label}</span>
+          <span className="text-[11px] font-medium text-slate-500 tracking-wide">{label}</span>
       </div>
   </div>
 );
@@ -359,7 +359,7 @@ const CampaignsView = () => (
   <div className="space-y-4 max-w-[1600px] mx-auto">
     <div className="bg-white dark:bg-[#1a1a1a] rounded-lg border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
       <table className="w-full text-sm text-left">
-        <thead className="text-xs text-slate-500 bg-slate-50 dark:bg-slate-900/50 uppercase border-b border-slate-200 dark:border-slate-800">
+        <thead className="text-xs text-slate-500 bg-slate-50 dark:bg-slate-900/50 border-b border-slate-200 dark:border-slate-800">
           <tr>
             <th className="px-6 py-3">Campaign Name</th>
             <th className="px-6 py-3">Status</th>

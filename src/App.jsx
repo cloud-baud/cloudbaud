@@ -1,7 +1,11 @@
-import React from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import React, { useCallback } from 'react';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import './App.css';
 import { ThemeProvider } from 'next-themes';
+import { AppearanceProvider, createHttpThemePersistenceAdapter } from 'synolic.core/blueprints';
+import { supabaseHub } from '@/shared/lib/supabase';
+import logoDarkForLightBg from '@/assets/images/CB_transparent_dark_navy_cropped.png';
+import logoCyanForDarkBg from '@/assets/images/CB_transparent_cyan.png';
 import DynamicMsalProvider from './components/auth/DynamicMsalProvider';
 import DefaultLayout from './components/layout/DefaultLayout';
 import WorkspaceLayout from './workspace/collaboration/WorkspaceLayout';
@@ -18,9 +22,13 @@ import { ContentProvider } from '@/shared/contexts/ContentContext';
 import { ViewAsProvider } from './workspace/finance/ViewAsContext';
 import { FontSizeProvider } from '@/shared/contexts/FontSizeContext';
 import ProtectedRoute from './components/auth/ProtectedRoute';
+import FinanceGuard from './components/auth/FinanceGuard';
+import InvitePage from './workspace/finance/pages/InvitePage';
 import AuthRedirector from './components/auth/AuthRedirector';
 import { Toaster } from './shared/ui/sonner';
 import TeamsAuthorizationDashboard from './workspace/teams/TeamsAuthorizationDashboard';
+import CloudBaudSettingsPage from './workspace/settings/CloudBaudSettingsPage';
+import SynolicSectionView from './workspace/collaboration/SynolicSectionView';
 
 // Human UI - thin wrapper that passes domain/folders/messages to core
 import CloudBaudInboxPage from './collaboration/unifiedinbox/index.jsx';
@@ -29,15 +37,67 @@ import CloudBaudDirectoryPage from './collaboration/directory/index.jsx';
 import CapabilityDetailPage from './portal/pages/capabilities/CapabilityDetailPage';
 import AiEngineeringPage from './portal/pages/engineering/AiEngineeringPage';
 
-function RootRedirect() {
-  const { user, loading } = useAuth();
-  if (loading) return null;
-  if (user) return <Navigate to="/collaboration" replace />;
-  return <HomePage />;
+// Legacy /finance/* links (old subdomain URLs, invite "continue" button) →
+// the in-portal finance workspace, preserving sub-path and query (?year=...).
+function LegacyFinanceRedirect() {
+  const { pathname, search } = useLocation();
+  const subPath = pathname.replace(/^\/finance/, '');
+  return <Navigate to={`/collaboration/finance${subPath}${search}`} replace />;
 }
 
+const LEGACY_SETTINGS_FILTER_ALIASES = {
+  'all-studio': 'all',
+  'brand-identity': 'branding',
+  'color-theme': 'colors',
+  'layout-shell': 'layout',
+  'all-menus': 'all',
+};
+
+// Redirect legacy /collaboration/settings* URLs to canonical root /settings/* (Policy: nav.route_and_page_mapping)
+function LegacySettingsRedirect() {
+  const { pathname, search } = useLocation();
+  const suffix = pathname.replace(/^\/collaboration\/settings/, '');
+  const parts = suffix.split('/').filter(Boolean);
+  if (parts.length >= 2) {
+    parts[1] = LEGACY_SETTINGS_FILTER_ALIASES[parts[1].toLowerCase()] || parts[1];
+  }
+  const canonicalPath = parts.length > 0 ? `/settings/${parts.join('/')}` : '/settings';
+  return <Navigate to={`${canonicalPath}${search}`} replace />;
+}
+
+const CLOUDBAUD_DEFAULT_THEME = {
+  brand: {
+    name: 'CloudBaud',
+    shortCode: 'CBDC',
+    tagline: 'Enterprise Architecture & Collaboration Studio',
+    footerBrand: '© 2026 CloudBaud.com',
+    logoDarkUrl: logoCyanForDarkBg,
+    logoLightUrl: logoDarkForLightBg,
+    faviconUrl: logoCyanForDarkBg,
+    logoColorMode: 'accent-tint',
+  },
+  mode: 'dark',
+  preset: 'obsidian-cyan',
+  accent: '#38bdf8',
+};
+
+const cloudbaudThemePersistence = createHttpThemePersistenceAdapter({
+  endpoint: '/api/theme',
+  appSlug: 'cloudbaud',
+  getToken: async () => {
+    const { data } = await supabaseHub.auth.getSession();
+    return data?.session?.access_token || '';
+  },
+});
+
 function App() {
-  const isFinanceHost = typeof window !== 'undefined' && window.location.hostname.includes('finance');
+  const onAuthRefreshSubscribe = useCallback((reload) => {
+    const { data: sub } = supabaseHub.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_IN' && session) reload();
+    });
+    return () => sub?.subscription?.unsubscribe();
+  }, []);
+
   return (
     <DynamicMsalProvider>
       <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
@@ -45,20 +105,30 @@ function App() {
           <AuthProvider>
             <ContentProvider>
               <ViewAsProvider>
-                <Router>
+                <AppearanceProvider
+                  appId="cloudbaud"
+                  defaultAccent="#38bdf8"
+                  defaultConfig={CLOUDBAUD_DEFAULT_THEME}
+                  persistence={cloudbaudThemePersistence}
+                  onAuthRefreshSubscribe={onAuthRefreshSubscribe}
+                >
+                  <Router>
                   <Toaster />
                   <AuthRedirector />
               <Routes>
+               <Route path="/login" element={<LoginPage />} />
+               <Route path="/auth/confirm" element={<AuthConfirmPage />} />
                <Route element={<DefaultLayout />}>
-                  <Route path="/" element={<RootRedirect />} />
-                  <Route path="/login" element={<LoginPage />} /> 
-                  <Route path="/auth/confirm" element={<AuthConfirmPage />} />
+                  <Route path="/" element={<HomePage />} />
+                  <Route path="/portal" element={<HomePage />} />
                   <Route path="/fabric-demo" element={<FabricDemo />} />
                   <Route path="/sales/fabric-demo" element={<FabricDemo />} />
                   <Route path="/capabilities/:slug" element={<CapabilityDetailPage />} />
                   <Route path="/platforms" element={<Navigate to="/capabilities/devops-infrastructure" replace />} />
                   <Route path="/ai-engineering" element={<AiEngineeringPage />} />
                 </Route>
+                {/* Public: CPA invite links must work before the invitee has portal access */}
+                <Route path="/finance/invite/:token" element={<InvitePage />} />
                 <Route element={<ProtectedRoute />}>
                   <Route path="/collaboration" element={<WorkspaceLayout />}>
                     <Route index element={<PortalDashboard />} />
@@ -73,23 +143,38 @@ function App() {
                     <Route path="inbox" element={<CloudBaudInboxPage />} />
                     <Route path="unifiedinbox" element={<CloudBaudInboxPage />} />
 
-   {/* PEOPLE DIRECTORY - IdP: cloudbaud-hub */}
+                    {/* PEOPLE DIRECTORY - IdP: cloudbaud-hub */}
                     <Route path="directory" element={<CloudBaudDirectoryPage />} />
                     <Route path="people" element={<CloudBaudDirectoryPage />} />
-                    <Route element={<ContextLayout />}>
-                      <Route path="finance/*" element={isFinanceHost ? <Navigate to="/" replace /> : <FinanceApp />} />
+                    <Route path="settings" element={<LegacySettingsRedirect />} />
+                    <Route path="settings/:blade" element={<LegacySettingsRedirect />} />
+                    <Route path="settings/:blade/:filter" element={<LegacySettingsRedirect />} />
+                    {/* FINANCE: L1-L4 shell navigation (SynolicWorkspaceShell, Supabase-backed) -> ContextLayout (ViewAs remount) -> FinanceApp.
+                        Rendered natively via <Outlet />, no iframe. FinanceGuard restricts to allowlisted users. */}
+                    <Route element={<FinanceGuard />}>
+                      <Route element={<ContextLayout />}>
+                        <Route path="finance/*" element={<FinanceApp />} />
+                      </Route>
                     </Route>
+                    <Route path="*" element={<SynolicSectionView />} />
+                  </Route>
+                  {/* Canonical root Settings routes (nav.route_and_page_mapping) */}
+                  <Route path="/settings" element={<WorkspaceLayout />}>
+                    <Route index element={<CloudBaudSettingsPage />} />
+                    <Route path=":blade" element={<CloudBaudSettingsPage />} />
+                    <Route path=":blade/:filter" element={<CloudBaudSettingsPage />} />
                   </Route>
                   <Route path="/workspace" element={<Navigate to="/collaboration" replace />} />
                   <Route path="/workspace/*" element={<Navigate to="/collaboration" replace />} />
                   <Route path="/teams" element={<Navigate to="/collaboration/teams" replace />} />
                   <Route path="/teams/*" element={<Navigate to="/collaboration/teams" replace />} />
-                  <Route path="/finance/*" element={<FinanceApp />} />
-                  <Route path="/*" element={<FinanceApp />} />
+                  <Route path="/finance" element={<LegacyFinanceRedirect />} />
+                  <Route path="/finance/*" element={<LegacyFinanceRedirect />} />
                 </Route>
                 <Route path="*" element={<Navigate to="/collaboration" replace />} />
               </Routes>
               </Router>
+              </AppearanceProvider>
               </ViewAsProvider>
             </ContentProvider>
           </AuthProvider>

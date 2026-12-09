@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from '@/shared/ui/card';
 import { FileText, Lightbulb, Clock, CheckCircle2, Plus, Search, Loader2 } from 'lucide-react';
-import PriorArtSearch from './PriorArtSearch'; // Import the new search component
-import { supabase } from '@/shared/lib/supabase';
+import PriorArtSearch from './PriorArtSearch';
+import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 
 const ProvisionalPatentsDashboard = () => {
     const [activeTab, setActiveTab] = useState('dashboard');
@@ -14,16 +14,8 @@ const ProvisionalPatentsDashboard = () => {
             if (activeTab !== 'dashboard') return;
             setLoading(true);
             try {
-                const { data, error } = await supabase
-                    .from('provisional_patents')
-                    .select('*')
-                    .order('created_at', { ascending: false });
-
-                if (error) {
-                    console.error("Error fetching patents:", error);
-                } else if (data) {
-                    setPatents(data);
-                }
+                const data = await listSpokeEntities('provisional_patent', { limit: 200 });
+                setPatents(data || []);
             } catch (err) {
                 console.error(err);
             } finally {
@@ -161,7 +153,7 @@ const ProvisionalPatentsDashboard = () => {
                                         </CardHeader>
                                         <CardFooter className="pt-3 border-t border-border mt-auto flex justify-between text-xs text-muted-foreground bg-secondary/20">
                                             <span>{patent.claims_count} Claims</span>
-                                            <span className="flex items-center gap-1 font-mono uppercase">
+                                            <span className="flex items-center gap-1 font-mono">
                                                 {patent.security_tier}
                                             </span>
                                         </CardFooter>

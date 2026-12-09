@@ -10,9 +10,9 @@ const __dirname = path.dirname(__filename);
 
 loadRootEnv();
 
-const testUrl = process.env.DIRECT_URL_TEST;
-const prodUrl = process.env.VITE_SUPABASE_URL_PROD;
-const prodPassword = process.env.VITE_SUPABASE_DB_PASSWORD_PROD;
+const testUrl = process.env.DIRECT_URL_TEST || process.env.CLOUDBAUD_SUPABASE_HUB_URL;
+const prodUrl = process.env.CLOUDBAUD_SUPABASE_SPOKE_URL || process.env.SUPABASE_URL_PROD;
+const prodPassword = process.env.CLOUDBAUD_SUPABASE_SPOKE_DB_PASSWORD || process.env.SUPABASE_DB_PASSWORD_PROD;
 
 async function getTables(client, name) {
     try {

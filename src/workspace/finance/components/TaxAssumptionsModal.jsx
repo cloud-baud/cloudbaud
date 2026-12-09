@@ -15,12 +15,14 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_TAX_ASSUMPTIONS,
+  getAssumptionsForYear,
   loadTaxAssumptions,
   saveTaxAssumptions
 } from '../data/taxAssumptions';
+import { DEFAULT_TAX_YEARS } from '../api/taxYearsService';
 import { useViewAs } from '../ViewAsContext';
 
-export default function TaxAssumptionsModal({ isOpen, onClose, activeYear = 2022, onAssumptionsSaved }) {
+export default function TaxAssumptionsModal({ isOpen, onClose, activeYear = 2022, years = DEFAULT_TAX_YEARS, onAssumptionsSaved }) {
   const [matrix, setMatrix] = useState(() => loadTaxAssumptions());
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState('');
@@ -36,12 +38,14 @@ export default function TaxAssumptionsModal({ isOpen, onClose, activeYear = 2022
 
   if (!isOpen) return null;
 
-  const years = [2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017];
+  const resolvedYears = years && years.length > 0 ? years : DEFAULT_TAX_YEARS;
+  const minYear = Math.min(...resolvedYears);
+  const maxYear = Math.max(...resolvedYears);
 
   const handleCellChange = (year, field, value) => {
     const num = parseFloat(value);
     setMatrix(prev => {
-      const yearData = { ...(prev[year] || DEFAULT_TAX_ASSUMPTIONS[year]) };
+      const yearData = { ...getAssumptionsForYear(year, prev) };
       yearData[field] = isNaN(num) ? value : num;
 
       // Auto-recalculate INR to CAD when CAD/USD or INR/USD change
@@ -93,7 +97,7 @@ export default function TaxAssumptionsModal({ isOpen, onClose, activeYear = 2022
                   Tax Assumptions & Macroeconomic Parameters Matrix
                 </h3>
                 <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono font-bold">
-                  2017–2025 (9 Years)
+                  {minYear}–{maxYear} ({resolvedYears.length} Years)
                 </span>
               </div>
               <p className="text-xs text-white/50">
@@ -122,24 +126,24 @@ export default function TaxAssumptionsModal({ isOpen, onClose, activeYear = 2022
         <div className="flex-1 overflow-auto p-4 bg-[#070b14]">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-white/15 bg-[#0e1628] text-white/70 uppercase text-[10px] tracking-wider sticky top-0 z-10 font-semibold font-mono">
+              <tr className="border-b border-white/15 bg-[#0e1628] text-white/70 text-[10px] sticky top-0 z-10 font-semibold font-mono">
                 <th className="p-2.5 px-3">Tax Year</th>
                 <th className="p-2.5 px-3">
                   <div className="flex items-center gap-1.5 text-blue-300">
                     <span>🇨🇦 CAD → USD</span>
-                    <span className="text-[9px] text-white/40 normal-case">(Bank of CA)</span>
+                    <span className="text-[10px] text-white/40 normal-case">(Bank of CA)</span>
                   </div>
                 </th>
                 <th className="p-2.5 px-3">
                   <div className="flex items-center gap-1.5 text-orange-300">
                     <span>🇮🇳 INR → USD</span>
-                    <span className="text-[9px] text-white/40 normal-case">(IRS/Treasury)</span>
+                    <span className="text-[10px] text-white/40 normal-case">(IRS/Treasury)</span>
                   </div>
                 </th>
                 <th className="p-2.5 px-3">
                   <div className="flex items-center gap-1.5 text-purple-300">
                     <span>INR → CAD</span>
-                    <span className="text-[9px] text-white/40 normal-case">(Calculated)</span>
+                    <span className="text-[10px] text-white/40 normal-case">(Calculated)</span>
                   </div>
                 </th>
                 <th className="p-2.5 px-3">
@@ -158,8 +162,8 @@ export default function TaxAssumptionsModal({ isOpen, onClose, activeYear = 2022
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5 font-mono">
-              {years.map(yr => {
-                const data = matrix[yr] || DEFAULT_TAX_ASSUMPTIONS[yr];
+              {resolvedYears.map(yr => {
+                const data = getAssumptionsForYear(yr, matrix);
                 const isActive = yr === activeYear;
 
                 return (
@@ -175,7 +179,7 @@ export default function TaxAssumptionsModal({ isOpen, onClose, activeYear = 2022
                     <td className="p-2.5 px-3 font-bold text-white flex items-center gap-2">
                       <span className="text-xs">{yr}</span>
                       {isActive && (
-                        <span className="px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300 text-[9px] font-sans font-semibold">
+                        <span className="px-1.5 py-0.2 rounded bg-blue-500/20 text-blue-300 text-[10px] font-sans font-semibold">
                           Active
                         </span>
                       )}

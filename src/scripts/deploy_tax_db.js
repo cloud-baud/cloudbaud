@@ -12,18 +12,17 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = repoRoot;
 
-// Determine Connection Details (Default to TEST for local development)
-const projectUrl = process.env.VITE_SUPABASE_URL_TEST || process.env.VITE_SUPABASE_URL;
-const dbPassword = process.env.VITE_SUPABASE_DB_PASSWORD_TEST || process.env.VITE_SUPABASE_DB_PASSWORD_PROD;
+// Determine Connection Details from server-only env vars
+const projectUrl = process.env.CLOUDBAUD_SUPABASE_SPOKE_URL || process.env.VITE_CLOUDBAUD_SUPABASE_HUB_URL || process.env.SUPABASE_URL;
+const dbPassword = process.env.CLOUDBAUD_SUPABASE_SPOKE_DB_PASSWORD || process.env.SUPABASE_DB_PASSWORD;
 
 if (!projectUrl || !dbPassword) {
-    console.error("❌ Missing Supabase credentials in .env.test (or .env)");
-    console.error("Ensure VITE_SUPABASE_URL_TEST / VITE_SUPABASE_URL and DB password vars are set.");
+    console.error("❌ Missing Supabase credentials in .env");
+    console.error("Ensure CLOUDBAUD_SUPABASE_SPOKE_URL and CLOUDBAUD_SUPABASE_SPOKE_DB_PASSWORD (or SUPABASE_DB_PASSWORD) are set.");
     process.exit(1);
 }
 
-// Extract Project Ref (e.g., mvyavzjzdinelcufpzek)
-// URL format: https://[ref].supabase.co
+// Extract Project Ref from https://[ref].supabase.co
 const projectRef = projectUrl.replace('https://', '').split('.')[0];
 const connectionString = `postgres://postgres:${dbPassword}@db.${projectRef}.supabase.co:5432/postgres`;
 

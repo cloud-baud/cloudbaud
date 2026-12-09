@@ -28,12 +28,12 @@ const SECTION_SUBTOTALS = {
  * @param {number} year - Tax year (e.g. 2017)
  * @param {object} fallbackData - Static TAX_DATA_BY_YEAR[year] object for fallback
  */
-export function useTaxData(year, fallbackData = null) {
+export function useTaxData(year) {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
-    const [yearData, setYearData] = useState(fallbackData);
+    const [yearData, setYearData] = useState(null);
     const [carryforwards, setCarryforwards] = useState([]);
-    const [source, setSource] = useState('static'); // 'supabase' | 'static'
+    const [source, setSource] = useState('supabase');
     const pendingUpdates = useRef(new Map());
 
     // ─── Load from Supabase ─────────────────────────────
@@ -47,11 +47,9 @@ export function useTaxData(year, fallbackData = null) {
 
             if (itemsErr) throw itemsErr;
 
-            // If no data returned, fall back to static
             if (!lineItems || lineItems.length === 0) {
-                console.warn(`[useTaxData] No Supabase data for ${year}, using fallback`);
-                setSource('static');
-                setYearData(fallbackData);
+                setSource('supabase');
+                setYearData(null);
                 setLoading(false);
                 return;
             }
@@ -67,14 +65,14 @@ export function useTaxData(year, fallbackData = null) {
             setSource('supabase');
             setError(null);
         } catch (err) {
-            console.error('[useTaxData] Supabase load failed, using fallback:', err);
+            console.error('[useTaxData] Supabase load failed:', err);
             setError(err.message);
-            setSource('static');
-            setYearData(fallbackData);
+            setSource('supabase');
+            setYearData(null);
         } finally {
             setLoading(false);
         }
-    }, [year, fallbackData]);
+    }, [year]);
 
     useEffect(() => {
         loadFromSupabase();

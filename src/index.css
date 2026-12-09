@@ -1,6 +1,25 @@
 @import "tailwindcss";
+@import "synolic.core/typography.css";
 /* Shared UI comes ONLY from Synolic.Core (policy factory.components_from_synolic_only) */
 @source "../../Synolic.Core/lib/10-clients/web-app/src/components/blueprints";
+
+@theme inline {
+  --color-brand-primary: rgb(var(--tw-accent));
+  --color-brand-accentFg: rgb(var(--tw-accent-fg));
+  --color-brand-softAccent: var(--accent-soft);
+  --color-brand-background: rgb(var(--tw-bg-primary));
+  --color-brand-secondary: rgb(var(--tw-bg-secondary));
+  --color-brand-surface: rgb(var(--tw-bg-surface));
+  --color-brand-elevated: rgb(var(--tw-bg-elevated));
+  --color-brand-text: rgb(var(--tw-text-primary));
+  --color-brand-muted: rgb(var(--tw-text-muted));
+  --color-brand-border: rgb(var(--tw-border));
+  --color-brand-borderStrong: rgb(var(--tw-border-strong));
+  --color-status-ok: rgb(var(--tw-status-ok));
+  --color-status-warn: rgb(var(--tw-status-warn));
+  --color-status-error: rgb(var(--tw-status-error));
+  --color-status-info: rgb(var(--tw-status-info));
+}
 
 body::before {
     content: "";
@@ -27,17 +46,19 @@ html {
 }
 
 @layer base {
-  html,
-  html[data-font-size="compact"] {
-    font-size: 100%;
+  html {
+    font-size: var(--root-font-size, 16px);
+    font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
-  html[data-font-size="default"] {
-    font-size: 112.5%;
+  body {
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    line-height: 1.5;
   }
-  html[data-font-size="large"] {
-    font-size: 125%;
+  code, pre, kbd, samp {
+    font-family: var(--font-mono);
   }
 }
 
@@ -56,6 +77,65 @@ html {
   --border: 214.3 31.8% 91.4%;
   --primary: 199 89% 48%;
   --logo: 222.2 84% 4.9%; /* explicit logo variable */
+
+  /* Synolic Semantic Tokens (Light Paper) */
+  --tier1-height: 59px;
+  --tier2-height: 40px;
+  --logo-size: 60px;
+  --font-brand-size: 21px;
+  --font-l1-size: 16px;
+  --font-l2-size: 14px;
+  --font-l3-size: 13px;
+  --font-l4-size: 12px;
+  --font-footer-size: 12px;
+  --font-page-title-size: 16px;
+  --font-section-size: 14px;
+  --font-body-size: 12px;
+  --font-meta-size: 10px;
+  --font-code-size: 12px;
+  --bg-primary: #f8fafc;
+  --bg-secondary: #f1f5f9;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f8fafc;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #475569;
+  --accent: #0284c7;
+  --accent-rgb: 2, 132, 199;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(2, 132, 199, 0.11);
+  --border-strong: #b9c7da;
+  --status-ok: #059669;
+  --status-warn: #d97706;
+  --status-error: #dc2626;
+  --status-info: #0284c7;
+  --tw-bg-primary: 248 250 252;
+  --tw-bg-secondary: 241 245 249;
+  --tw-bg-surface: 255 255 255;
+  --tw-bg-elevated: 248 250 252;
+  --tw-text-primary: 15 23 42;
+  --tw-text-muted: 71 85 105;
+  --tw-border: 219 227 238;
+  --tw-border-strong: 185 199 218;
+  --tw-accent: 2 132 199;
+  --tw-accent-fg: 255 255 255;
+  --tw-status-ok: 5 150 105;
+  --tw-status-warn: 217 119 6;
+  --tw-status-error: 220 38 38;
+  --tw-status-info: 2 132 199;
+}
+
+.icon-scaled {
+  width: var(--icon-size, 16px);
+  height: var(--icon-size, 16px);
+}
+.icon-scaled-sm {
+  width: var(--icon-size-sm, 14px);
+  height: var(--icon-size-sm, 14px);
+}
+.icon-scaled-lg {
+  width: var(--icon-size-lg, 18px);
+  height: var(--icon-size-lg, 18px);
 }
 
 .dark {
@@ -67,26 +147,63 @@ html {
   --muted-foreground: 210 40% 98%; /* FIXED: was gray, now white like logo */
   --border: 217.2 32.6% 17.5%;
   --logo: 0 0% 100%;
+
+  /* Synolic Semantic Tokens (Obsidian Dark) */
+  --bg-primary: #090b0f;
+  --bg-secondary: #0f131a;
+  --bg-surface: #151b24;
+  --bg-elevated: #1c2430;
+  --text-primary: #f1f5f9;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent: #38bdf8;
+  --accent-rgb: 56, 189, 248;
+  --accent-fg: #090b0f;
+  --accent-soft: rgba(56, 189, 248, 0.14);
+  --border-strong: #334155;
+  --status-ok: #10b981;
+  --status-warn: #f59e0b;
+  --status-error: #ef4444;
+  --status-info: #38bdf8;
+  --tw-bg-primary: 9 11 15;
+  --tw-bg-secondary: 15 19 26;
+  --tw-bg-surface: 21 27 36;
+  --tw-bg-elevated: 28 36 48;
+  --tw-text-primary: 241 245 249;
+  --tw-text-muted: 148 163 184;
+  --tw-border: 38 48 65;
+  --tw-border-strong: 51 65 85;
+  --tw-accent: 56 189 248;
+  --tw-accent-fg: 9 11 15;
+  --tw-status-ok: 16 185 129;
+  --tw-status-warn: 245 158 11;
+  --tw-status-error: 239 68 68;
+  --tw-status-info: 56 189 248;
 }
 
-/* Top nav - theme aware */
-header,
-nav,
+.nav-dark-surface {
+  background-color: #0b0f17;
+  color: #f1f5f9;
+  border-color: rgba(255, 255, 255, 0.08);
+}
+
+/* Legacy top nav - scoped away from Synolic Shell */
+header:not(.synolic-shell-header),
+nav:not(.synolic-shell-nav),
 div[class*="TopNav"],
-div[class*="DefaultLayout"] > div:first-child,
-div[class*="WorkspaceLayout"] > header {
+div[class*="DefaultLayout"] > div:first-child {
   background-color: hsl(var(--background)) !important;
   color: hsl(var(--foreground)) !important;
   border-color: hsl(var(--border)) !important;
 }
 
-.light header {
+.light header:not(.synolic-shell-header) {
   background: white !important;
   color: #0f172a !important;
   border-bottom: 1px solid #e2e8f0 !important;
 }
 
-.dark header {
+.dark header:not(.synolic-shell-header) {
   background: #0f172a !important;
   color: #f8fafc !important;
   border-bottom: 1px solid #1e293b !important;
@@ -126,23 +243,23 @@ div[class*="WorkspaceLayout"] > header {
   color: #f8fafc !important; /* LOGO WHITE */
 }
 
-/* Top nav specific - Consulting / Products / Teaching - were invisible */
-header .text-slate-400,
-header .text-slate-500,
-nav .text-slate-400,
+/* Top nav specific - scoped away from Synolic Shell */
+header:not(.synolic-shell-header) .text-slate-400,
+header:not(.synolic-shell-header) .text-slate-500,
+nav:not(.synolic-shell-nav) .text-slate-400,
 div[class*="TopNav"] .text-slate-400 {
   color: inherit !important; /* inherits #0f172a from header */
   font-weight: 600 !important;
 }
 
-/* Left sidebar - My Feed / Calendar / Inbox - were invisible */
-aside .text-slate-400,
-aside .text-[#86868b],
-aside .text-[#a1a1a6],
+/* Left sidebar - scoped away from Synolic Shell */
+aside:not(.synolic-shell-aside) .text-slate-400,
+aside:not(.synolic-shell-aside) .text-[#86868b],
+aside:not(.synolic-shell-aside) .text-[#a1a1a6],
 div[class*="Sidebar"] .text-slate-400 {
   color: #0f172a !important;
 }
-.dark aside .text-slate-400,
+.dark aside:not(.synolic-shell-aside) .text-slate-400,
 .dark div[class*="Sidebar"] .text-slate-400 {
   color: #f8fafc !important;
 }
@@ -170,7 +287,7 @@ div[class*="UnifiedInbox"] {
   min-height: 0 !important;
   flex: 1 !important;
   zoom: 1 !important;
-  font-size: 14px !important;
+  font-size: var(--font-body-size, 12px);
 }
 
 div.flex.flex-col.h-\[calc\(100vh-64px\)\],
@@ -182,7 +299,7 @@ div.flex.flex-col.h-\[calc\(100vh-80px\)\] {
 
 /* Email body */
 .prose {
-  font-size: 14px;
+  font-size: var(--font-body-size, 12px);
   line-height: 1.6;
   max-width: none;
   color: #0f172a;

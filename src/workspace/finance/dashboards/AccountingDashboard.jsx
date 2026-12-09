@@ -8,6 +8,7 @@ import { RefreshCw, ChevronRight, Save, FileDown, Printer, Filter, Plus, Pencil,
 import { Ribbon, RibbonButton, RibbonSeparator, RibbonGroup } from 'synolic.core/blueprints'; // Import Ribbon
 import { Button } from '@/shared/ui/button'; // Import Button for toggle
 import { getChartOfAccounts } from '../api/taxService';
+import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 
 // Helper for type colors
 const getTypeColor = (type) => {
@@ -22,77 +23,6 @@ const getTypeColor = (type) => {
     }
 };
 
-const MOCK_COA = [
-    // 1000-1999: ASSETS
-    { id: '1010', sort_order: 1010, name: 'Cash - Operating Account', type: 'ASSET', section: 'Current Assets' },
-    { id: '1020', sort_order: 1020, name: 'Cash - Payroll Account', type: 'ASSET', section: 'Current Assets' },
-    { id: '1030', sort_order: 1030, name: 'Cash - Savings/Reserve', type: 'ASSET', section: 'Current Assets' },
-    { id: '1100', sort_order: 1100, name: 'Accounts Receivable (A/R)', type: 'ASSET', section: 'Current Assets' },
-    { id: '1150', sort_order: 1150, name: 'Unbilled Receivables (WIP)', type: 'ASSET', section: 'Current Assets' },
-    { id: '1200', sort_order: 1200, name: 'Prepaid Expenses', type: 'ASSET', section: 'Current Assets' },
-    { id: '1300', sort_order: 1300, name: 'Employee Advances', type: 'ASSET', section: 'Current Assets' },
-    { id: '1510', sort_order: 1510, name: 'Computer Equipment', type: 'ASSET', section: 'Fixed Assets' },
-    { id: '1520', sort_order: 1520, name: 'Accumulated Depreciation - Computer Equipment', type: 'ASSET', section: 'Fixed Assets' },
-    { id: '1530', sort_order: 1530, name: 'Office Furniture & Fixtures', type: 'ASSET', section: 'Fixed Assets' },
-    { id: '1540', sort_order: 1540, name: 'Accumulated Depreciation - Furniture', type: 'ASSET', section: 'Fixed Assets' },
-    { id: '1600', sort_order: 1600, name: 'Internal Software Dev (Capitalized)', type: 'ASSET', section: 'Fixed Assets' },
-
-    // 2000-2999: LIABILITIES
-    { id: '2010', sort_order: 2010, name: 'Accounts Payable (A/P)', type: 'LIABILITY', section: 'Current Liabilities' },
-    { id: '2020', sort_order: 2020, name: 'Corporate Credit Cards Payable', type: 'LIABILITY', section: 'Current Liabilities' },
-    { id: '2100', sort_order: 2100, name: 'Accrued Expenses', type: 'LIABILITY', section: 'Current Liabilities' },
-    { id: '2200', sort_order: 2200, name: 'Deferred Revenue', type: 'LIABILITY', section: 'Current Liabilities' },
-    { id: '2300', sort_order: 2300, name: 'Sales Tax Payable', type: 'LIABILITY', section: 'Current Liabilities' },
-    { id: '2400', sort_order: 2400, name: 'Payroll Liabilities', type: 'LIABILITY', section: 'Current Liabilities' },
-    { id: '2710', sort_order: 2710, name: 'Business Loans / Lines of Credit', type: 'LIABILITY', section: 'Long-Term Liabilities' },
-    { id: '2720', sort_order: 2720, name: 'Notes Payable', type: 'LIABILITY', section: 'Long-Term Liabilities' },
-
-    // 3000-3999: EQUITY
-    { id: '3010', sort_order: 3010, name: "Owner's Capital", type: 'EQUITY', section: 'Equity' },
-    { id: '3020', sort_order: 3020, name: "Owner's Draw / Distributions", type: 'EQUITY', section: 'Equity' },
-    { id: '3030', sort_order: 3030, name: 'Retained Earnings', type: 'EQUITY', section: 'Equity' },
-
-    // 4000-4999: REVENUE
-    { id: '4110', sort_order: 4110, name: 'Cloud Consulting Fees (T&M)', type: 'REVENUE', section: 'Pro Services' },
-    { id: '4120', sort_order: 4120, name: 'Fixed-Price Project Revenue', type: 'REVENUE', section: 'Pro Services' },
-    { id: '4130', sort_order: 4130, name: 'Implementation & Migration Services', type: 'REVENUE', section: 'Pro Services' },
-    { id: '4140', sort_order: 4140, name: 'AI Engineering Services', type: 'REVENUE', section: 'Pro Services' },
-    { id: '4210', sort_order: 4210, name: 'MRR - Support Contracts', type: 'REVENUE', section: 'Managed Services' },
-    { id: '4220', sort_order: 4220, name: 'DevOps Management Fees', type: 'REVENUE', section: 'Managed Services' },
-    { id: '4310', sort_order: 4310, name: 'Software/License Resale', type: 'REVENUE', section: 'Resale & Other' },
-    { id: '4900', sort_order: 4900, name: 'Reimbursable Expense Income', type: 'REVENUE', section: 'Resale & Other' },
-
-    // 5000-5999: COGS
-    { id: '5110', sort_order: 5110, name: 'Consultant Salaries (Billable)', type: 'EXPENSE', section: 'COGS - Labor' },
-    { id: '5120', sort_order: 5120, name: 'Subcontractors / 1099 Contractors', type: 'EXPENSE', section: 'COGS - Labor' },
-    { id: '5130', sort_order: 5130, name: 'Billable Travel Expenses', type: 'EXPENSE', section: 'COGS - Labor' },
-    { id: '5210', sort_order: 5210, name: 'Client Cloud Usage (Rebilled)', type: 'EXPENSE', section: 'COGS - Software' },
-    { id: '5220', sort_order: 5220, name: 'Project-Specific Software Licenses', type: 'EXPENSE', section: 'COGS - Software' },
-    { id: '5230', sort_order: 5230, name: 'Third-Party Tooling', type: 'EXPENSE', section: 'COGS - Software' },
-
-    // 6000-6999: OPERATING EXPENSES
-    { id: '6110', sort_order: 6110, name: 'Advertising & Promotion', type: 'EXPENSE', section: 'Sales & Marketing' },
-    { id: '6120', sort_order: 6120, name: 'Sales Commissions', type: 'EXPENSE', section: 'Sales & Marketing' },
-    { id: '6130', sort_order: 6130, name: 'CRM & Sales Software', type: 'EXPENSE', section: 'Sales & Marketing' },
-    { id: '6140', sort_order: 6140, name: 'Website & Hosting', type: 'EXPENSE', section: 'Sales & Marketing' },
-    { id: '6210', sort_order: 6210, name: 'Internal Training & Certs', type: 'EXPENSE', section: 'R&D' },
-    { id: '6220', sort_order: 6220, name: 'R&D Salaries (Non-billable)', type: 'EXPENSE', section: 'R&D' },
-    { id: '6230', sort_order: 6230, name: 'Lab/Testing Cloud Infrastructure', type: 'EXPENSE', section: 'R&D' },
-    { id: '6310', sort_order: 6310, name: 'Executive Salaries', type: 'EXPENSE', section: 'G&A' },
-    { id: '6320', sort_order: 6320, name: 'Administrative Salaries', type: 'EXPENSE', section: 'G&A' },
-    { id: '6330', sort_order: 6330, name: 'Rent & Utilities', type: 'EXPENSE', section: 'G&A' },
-    { id: '6340', sort_order: 6340, name: 'Legal & Professional Fees', type: 'EXPENSE', section: 'G&A' },
-    { id: '6350', sort_order: 6350, name: 'Accounting & Tax Services', type: 'EXPENSE', section: 'G&A' },
-    { id: '6360', sort_order: 6360, name: 'Insurance', type: 'EXPENSE', section: 'G&A' },
-    { id: '6370', sort_order: 6370, name: 'Bank Fees & Interest', type: 'EXPENSE', section: 'G&A' },
-    { id: '6380', sort_order: 6380, name: 'Office Supplies & Software', type: 'EXPENSE', section: 'G&A' },
-
-    // 8000-8999: OTHER
-    { id: '8010', sort_order: 8010, name: 'Interest Income', type: 'REVENUE', section: 'Other Income' },
-    { id: '8020', sort_order: 8020, name: 'Other Income', type: 'REVENUE', section: 'Other Income' },
-    { id: '8100', sort_order: 8100, name: 'Income Tax Expense', type: 'EXPENSE', section: 'Other Expense' },
-];
-
 const AccountingDashboard = () => {
     const [accounts, setAccounts] = useState([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -103,23 +33,21 @@ const AccountingDashboard = () => {
         const fetchData = async () => {
             setIsLoading(true);
             try {
-                const data = await getChartOfAccounts();
-                let sorted = (data || []).sort((a, b) => {
+                let data = await getChartOfAccounts();
+                if (!Array.isArray(data) || data.length === 0) {
+                    data = await listSpokeEntities('coa_account', { limit: 500 });
+                }
+                const sorted = (data || []).sort((a, b) => {
                     const typeOrder = { 'ASSET': 1, 'LIABILITY': 2, 'EQUITY': 3, 'INCOME': 4, 'REVENUE': 4, 'EXPENSE': 5 };
                     const tA = typeOrder[a.type] || 99;
                     const tB = typeOrder[b.type] || 99;
                     if (tA !== tB) return tA - tB;
                     return (a.sort_order || 9999) - (b.sort_order || 9999);
                 });
-                
-                if (!sorted || sorted.length === 0) {
-                    setAccounts(MOCK_COA);
-                } else {
-                    setAccounts(sorted);
-                }
+                setAccounts(sorted);
             } catch (error) {
-                console.error("Failed to load COA, using mock data", error);
-                setAccounts(MOCK_COA);
+                console.error("Failed to load COA:", error);
+                setAccounts([]);
             } finally {
                 setIsLoading(false);
             }

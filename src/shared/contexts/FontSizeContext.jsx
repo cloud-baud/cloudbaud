@@ -38,7 +38,7 @@ export const FontSizeProvider = ({ children }) => {
                 return saved;
             }
         }
-        return 'default'; // Default to balanced/medium for clear visibility
+        return 'compact'; // Keep canonical 16px root scale aligned with Synolic typography tokens
     });
 
     const applyFontSize = (size) => {
@@ -54,18 +54,8 @@ export const FontSizeProvider = ({ children }) => {
         applyFontSize(fontSize);
     }, [fontSize]);
 
-    // Cross-window and iframe synchronization listeners
+    // Cross-tab synchronization
     useEffect(() => {
-        const handleMessage = (event) => {
-            if (event.data?.type === 'FONT_SIZE_CHANGE' && event.data.fontSize) {
-                const nextSize = event.data.fontSize;
-                if (['compact', 'default', 'large'].includes(nextSize)) {
-                    setFontSizeState(nextSize);
-                    applyFontSize(nextSize);
-                }
-            }
-        };
-
         const handleStorage = (event) => {
             if (event.key === STORAGE_KEY && event.newValue) {
                 if (['compact', 'default', 'large'].includes(event.newValue)) {
@@ -75,11 +65,9 @@ export const FontSizeProvider = ({ children }) => {
             }
         };
 
-        window.addEventListener('message', handleMessage);
         window.addEventListener('storage', handleStorage);
 
         return () => {
-            window.removeEventListener('message', handleMessage);
             window.removeEventListener('storage', handleStorage);
         };
     }, []);
@@ -90,25 +78,6 @@ export const FontSizeProvider = ({ children }) => {
         if (typeof window !== 'undefined') {
             localStorage.setItem(STORAGE_KEY, size);
             window.dispatchEvent(new CustomEvent('cloudbaud-font-size-change', { detail: { fontSize: size } }));
-            
-            // Broadcast to parent if inside iframe
-            if (window.parent && window.parent !== window) {
-                try {
-                    window.parent.postMessage({ type: 'FONT_SIZE_CHANGE', fontSize: size }, '*');
-                } catch (e) {
-                    console.debug('Failed to postMessage to parent:', e);
-                }
-            }
-
-            // Broadcast to all child iframes
-            const iframes = document.querySelectorAll('iframe');
-            iframes.forEach(iframe => {
-                try {
-                    iframe.contentWindow?.postMessage({ type: 'FONT_SIZE_CHANGE', fontSize: size }, '*');
-                } catch (e) {
-                    console.debug('Failed to postMessage to iframe:', e);
-                }
-            });
         }
         applyFontSize(size);
     };

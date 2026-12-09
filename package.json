@@ -24,7 +24,11 @@
     "resend:forward": "node scripts/import_resend_inbox.js forward",
     "resend:all": "node src/scripts/import_resend_inbox.js all",
     "resend:all:raw": "node src/scripts/import_resend_inbox.js all",
-    "part1:emails": "node src/scripts/import_resend_inbox.js all"
+    "part1:emails": "node src/scripts/import_resend_inbox.js all",
+    "typecheck": "tsc --noEmit",
+    "healthcheck": "synolic-healthcheck --app .",
+    "enforce": "synolic-enforce --app .",
+    "enforce:live": "synolic-enforce --app . --live"
   },
   "dependencies": {
     "@azure/msal-browser": "^5.1.0",

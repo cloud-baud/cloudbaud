@@ -13,6 +13,7 @@ import {
     getWorkspaceMembers,
     resolveWorkspaceFromRoute,
 } from './services/workspaceService';
+import { getSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
 import { supabase } from '@/shared/lib/supabase';
 
 function getInitials(name) {
@@ -55,12 +56,8 @@ const WorkspaceChat = ({ className, workspaceId: propWorkspaceId }) => {
             if (ws) {
                 setResolvedWs(ws);
             } else {
-                // Fallback: try to find by slug
-                const { data } = await supabase
-                    .from('workspaces')
-                    .select('id, name, type, slug')
-                    .eq('slug', propWorkspaceId)
-                    .single();
+                // Fallback: try to find by slug in saas.entities
+                const data = await getSpokeEntity('workspace', { slug: propWorkspaceId }).catch(() => null);
                 if (data) setResolvedWs(data);
             }
         }
@@ -187,7 +184,7 @@ const WorkspaceChat = ({ className, workspaceId: propWorkspaceId }) => {
                     {members.slice(0, 6).map((member) => (
                         <Avatar key={member.id} className="h-6 w-6" title={member.contact?.name || 'Member'}>
                             <AvatarFallback className={cn(
-                                "text-[9px] font-medium",
+                                "text-[10px] font-medium",
                                 member.status === 'active'
                                     ? "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-400"
                                     : "bg-slate-100 dark:bg-slate-800 text-slate-500"
@@ -245,7 +242,7 @@ const WorkspaceChat = ({ className, workspaceId: propWorkspaceId }) => {
                                         {isSystem ? (
                                             <div className="flex items-center gap-2 my-2 w-full">
                                                 <div className="h-px bg-slate-200 dark:bg-slate-800 flex-1"></div>
-                                                <span className="text-[10px] text-slate-400 font-mono px-2 uppercase tracking-wide">
+                                                <span className="text-[10px] text-slate-400 font-mono px-2 tracking-wide">
                                                     {msg.content}
                                                 </span>
                                                 <div className="h-px bg-slate-200 dark:bg-slate-800 flex-1"></div>
@@ -267,7 +264,7 @@ const WorkspaceChat = ({ className, workspaceId: propWorkspaceId }) => {
                                                 >
                                                     {msg.content}
                                                 </div>
-                                                <span className="text-[9px] text-slate-300 mt-0.5 px-1">
+                                                <span className="text-[10px] text-slate-300 mt-0.5 px-1">
                                                     {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                                                 </span>
                                             </>

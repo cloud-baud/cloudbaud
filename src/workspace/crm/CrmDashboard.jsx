@@ -460,7 +460,7 @@ const ContactsView = ({ contacts, loading, error, activeCategory, setActiveCateg
     <div className="bg-white dark:bg-[#1a1a1a] rounded-lg border border-slate-200 dark:border-slate-800 shadow-sm flex-1 overflow-hidden flex flex-col">
       <div className="overflow-x-auto">
         <table className="w-full text-sm text-left">
-          <thead className="text-xs text-slate-500 bg-slate-50 dark:bg-slate-900/50 uppercase border-b border-slate-200 dark:border-slate-800 font-semibold tracking-wider">
+          <thead className="text-xs text-slate-500 bg-slate-50 dark:bg-slate-900/50 border-b border-slate-200 dark:border-slate-800 font-semibold">
             <tr>
               <th className="p-4 w-10"><input type="checkbox" className="rounded border-slate-300" /></th>
               <th className="px-4 py-3">Name</th>
@@ -687,29 +687,29 @@ Return ONLY the JSON object, no markdown fences, no explanation.`;
       {/* Form Body */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-slate-500 uppercase tracking-wider">Name *</label>
+          <label className="text-xs font-medium text-slate-500">Name *</label>
           <Input value={formData.name} onChange={e => update('name', e.target.value)} placeholder="Full name" />
         </div>
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-slate-500 uppercase tracking-wider">Company</label>
+          <label className="text-xs font-medium text-slate-500">Company</label>
           <Input value={formData.company} onChange={e => update('company', e.target.value)} placeholder="Organization" />
         </div>
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-slate-500 uppercase tracking-wider">Title</label>
+          <label className="text-xs font-medium text-slate-500">Title</label>
           <Input value={formData.title} onChange={e => update('title', e.target.value)} placeholder="Job title" />
         </div>
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-slate-500 uppercase tracking-wider">Email</label>
+            <label className="text-xs font-medium text-slate-500">Email</label>
             <Input value={formData.email} onChange={e => update('email', e.target.value)} placeholder="email@..." />
           </div>
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-slate-500 uppercase tracking-wider">Phone</label>
+            <label className="text-xs font-medium text-slate-500">Phone</label>
             <Input value={formData.phone} onChange={e => update('phone', e.target.value)} placeholder="555-..." />
           </div>
         </div>
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-slate-500 uppercase tracking-wider">Category *</label>
+          <label className="text-xs font-medium text-slate-500">Category *</label>
           <div className="flex gap-2 flex-wrap">
             {CATEGORIES.filter(c => c.id).map(cat => (
               <button
@@ -728,15 +728,15 @@ Return ONLY the JSON object, no markdown fences, no explanation.`;
           </div>
         </div>
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-slate-500 uppercase tracking-wider">Address</label>
+          <label className="text-xs font-medium text-slate-500">Address</label>
           <Input value={formData.address || ''} onChange={e => update('address', e.target.value)} placeholder="123 Main St, City, State ZIP" />
         </div>
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-slate-500 uppercase tracking-wider">Website</label>
+          <label className="text-xs font-medium text-slate-500">Website</label>
           <Input value={formData.website || ''} onChange={e => update('website', e.target.value)} placeholder="https://..." />
         </div>
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-slate-500 uppercase tracking-wider">Tags</label>
+          <label className="text-xs font-medium text-slate-500">Tags</label>
           <Input
             value={(formData.tags || []).join(', ')}
             onChange={e => update('tags', e.target.value.split(',').map(t => t.trim()).filter(Boolean))}
@@ -744,7 +744,7 @@ Return ONLY the JSON object, no markdown fences, no explanation.`;
           />
         </div>
         <div className="space-y-1.5">
-          <label className="text-xs font-medium text-slate-500 uppercase tracking-wider">Notes</label>
+          <label className="text-xs font-medium text-slate-500">Notes</label>
           <textarea
             className="w-full h-20 px-3 py-2 text-sm bg-white dark:bg-[#252525] border border-slate-200 dark:border-slate-700 rounded-md focus:outline-none focus:ring-1 focus:ring-[#0176D3] resize-none"
             value={formData.notes}
@@ -824,7 +824,7 @@ const InviteDialog = ({ contact, onClose, inviteRole, setInviteRole, inviteLoadi
           {!hasChildren && <span className="w-3" />}
           <span>{node.icon}</span>
           <span className="font-medium truncate">{node.name}</span>
-          <span className={cn("ml-auto text-[9px] px-1.5 py-0.5 rounded font-mono uppercase", tl.color)}>
+          <span className={cn("ml-auto text-[10px] px-1.5 py-0.5 rounded font-mono", tl.color)}>
             {tl.text}
           </span>
         </button>
@@ -856,7 +856,7 @@ const InviteDialog = ({ contact, onClose, inviteRole, setInviteRole, inviteLoadi
 
         {/* Workspace Tree */}
         <div className="space-y-2">
-          <label className="text-xs font-medium text-slate-500 uppercase tracking-wider">Select Workspace</label>
+          <label className="text-xs font-medium text-slate-500">Select Workspace</label>
           <div className="max-h-52 overflow-y-auto rounded-lg border border-slate-200 dark:border-slate-700 p-1 space-y-0.5">
             {treeLoading ? (
               <div className="text-center text-xs text-slate-400 py-4">Loading workspaces...</div>
@@ -875,7 +875,7 @@ const InviteDialog = ({ contact, onClose, inviteRole, setInviteRole, inviteLoadi
 
         {/* Role Picker */}
         <div className="space-y-2">
-          <label className="text-xs font-medium text-slate-500 uppercase tracking-wider">Access Level</label>
+          <label className="text-xs font-medium text-slate-500">Access Level</label>
           <div className="flex gap-2">
             {[
               { id: 'viewer', label: 'View & Chat', desc: 'Can see data and send messages' },

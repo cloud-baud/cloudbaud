@@ -2,6 +2,13 @@ import React from 'react';
 import { UniversalSettingsPage as CommonSettingsPage } from 'synolic.core';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { supabase } from '@/shared/lib/supabase';
+import {
+  listSpokeEntities,
+  saveSpokeEntity,
+  updateSpokeEntity,
+  archiveSpokeEntity,
+} from '@/shared/lib/spokeEntitiesClient';
+import { STORAGE_BUCKET_AVATARS } from '@/shared/lib/appConfig';
 import { toast } from 'sonner';
 import { useNavigate } from 'react-router-dom';
 
@@ -23,26 +30,24 @@ const UniversalSettingsPage = () => {
   React.useEffect(() => {
     if (!user) return;
     const fetchData = async () => {
-      // 1. Fetch organization linked to user (via profiles or default)
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('organization_id')
-        .eq('id', user.id)
-        .single();
-      
-      if (profile?.organization_id) {
-        const { data: org } = await supabase
-          .from('organizations')
-          .select('*')
-          .eq('id', profile.organization_id)
-          .single();
-        if (org) setOrgData(org);
-
-        const { data: locs } = await supabase
-          .from('locations')
-          .select('*')
-          .eq('organization_id', profile.organization_id);
-        if (locs) setLocsData(locs);
+      try {
+        const [profiles, orgs, locs] = await Promise.all([
+          listSpokeEntities('profile', { limit: 50 }),
+          listSpokeEntities('organization', { limit: 50 }),
+          listSpokeEntities('location', { limit: 100 }),
+        ]);
+        const myProfile = profiles.find((p) => p.id === user.id || p.user_id === user.id || p.slug === `profile-${user.id}`);
+        const orgId = myProfile?.organization_id || orgs[0]?.id || null;
+        if (orgId) {
+          const org = orgs.find((o) => o.id === orgId) || orgs[0];
+          if (org) setOrgData(org);
+          setLocsData(locs.filter((l) => !l.organization_id || l.organization_id === orgId));
+        } else {
+          if (orgs[0]) setOrgData(orgs[0]);
+          setLocsData(locs);
+        }
+      } catch (err) {
+        console.warn('[UniversalSettingsPage] Failed to load primitive settings:', err?.message);
       }
     };
     fetchData();
@@ -63,17 +68,27 @@ const UniversalSettingsPage = () => {
       });
       if (authError) throw authError;
 
-      // 2. Update Public Profiles table (for global access)
-      const { error: profileError } = await supabase
-        .from('profiles')
-        .update({
-          full_name: data.fullName,
-          avatar_url: data.avatarUrl,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', user.id);
-      
-      if (profileError) console.error('Failed to sync profile to DB:', profileError);
+      // 2. Persist profile in Spoke saas.entities (entity_type = 'profile')
+      try {
+        await saveSpokeEntity(
+          'profile',
+          {
+            user_id: user.id,
+            full_name: data.fullName,
+            job_title: data.jobTitle,
+            bio: data.bio,
+            website: data.website,
+            avatar_url: data.avatarUrl,
+            updated_at: new Date().toISOString(),
+          },
+          {
+            slug: `profile-${user.id}`,
+            name: data.fullName || user.email || user.id,
+          }
+        );
+      } catch (profileError) {
+        console.error('Failed to sync profile to saas.entities:', profileError);
+      }
       
       toast.success('Profile updated successfully');
     },
@@ -84,29 +99,36 @@ const UniversalSettingsPage = () => {
       const filePath = `avatars/${fileName}`;
 
       const { error: uploadError } = await supabase.storage
-        .from('assets')
+        .from(STORAGE_BUCKET_AVATARS)
         .upload(filePath, file, { upsert: true });
 
       if (uploadError) throw uploadError;
 
       const { data: { publicUrl } } = supabase.storage
-        .from('assets')
+        .from(STORAGE_BUCKET_AVATARS)
         .getPublicUrl(filePath);
 
       return publicUrl;
     },
     
     onSaveAppearance: async (data) => {
-      // Save global branding to profiles if admin
       if (user?.role === 'tenant-admin' || user?.role === 'client-admin' || user?.role === 'tenant_admin') {
-        const { error } = await supabase
-          .from('profiles')
-          .update({ 
-            avatar_url: data.logoUrl, // Using avatar_url for logo temporarily or custom field
-            updated_at: new Date().toISOString()
-          })
-          .eq('id', user.id);
-        if (error) console.error('Failed to sync branding to DB:', error);
+        try {
+          await saveSpokeEntity(
+            'profile',
+            {
+              user_id: user.id,
+              avatar_url: data.logoUrl,
+              updated_at: new Date().toISOString(),
+            },
+            {
+              slug: `profile-${user.id}`,
+              name: user.user_metadata?.full_name || user.email || user.id,
+            }
+          );
+        } catch (err) {
+          console.error('Failed to sync branding to saas.entities:', err);
+        }
       }
       toast.success('Appearance settings saved');
     },
@@ -128,47 +150,57 @@ const UniversalSettingsPage = () => {
     },
 
     onSaveOrganization: async (data) => {
-      const { error } = await supabase
-        .from('organizations')
-        .upsert({ ...data, updated_at: new Date().toISOString() });
-      
-      if (error) throw error;
-      setOrgData(data);
+      const saved = await saveSpokeEntity(
+        'organization',
+        { ...data, updated_at: new Date().toISOString() },
+        {
+          slug: data?.slug || (data?.id ? `org-${data.id}` : 'org-primary'),
+          name: data?.name || 'Organization',
+        }
+      );
+      setOrgData(saved || data);
       toast.success('Organization profile updated');
     },
 
     onSaveLocations: async (locs) => {
-      // 1. Delete removed locations (if any)
-      const existingIds = locsData.map(l => l.id);
-      const newIds = locs.map(l => l.id);
-      const toDelete = existingIds.filter(id => !newIds.includes(id));
+      const existingIds = locsData.map((l) => l.id).filter(Boolean);
+      const newIds = locs.map((l) => l.id).filter(Boolean);
+      const toArchive = existingIds.filter((id) => !newIds.includes(id));
 
-      if (toDelete.length > 0) {
-        await supabase.from('locations').delete().in('id', toDelete);
+      for (const id of toArchive) {
+        await archiveSpokeEntity(id, 'location');
       }
 
-      // 2. Upsert current locations
-      const { error } = await supabase.from('locations').upsert(locs);
-      
-      if (error) throw error;
-      setLocsData(locs);
+      const savedLocs = [];
+      for (const loc of locs) {
+        if (loc.id && existingIds.includes(loc.id)) {
+          savedLocs.push(await updateSpokeEntity(loc.id, 'location', loc));
+        } else {
+          savedLocs.push(
+            await saveSpokeEntity('location', loc, {
+              name: loc?.name || loc?.city || 'Location',
+              slug: loc?.slug || undefined,
+            })
+          );
+        }
+      }
+      setLocsData(savedLocs);
       toast.success('Locations synchronized');
     },
     
     onUploadLogo: async (file) => {
-      // Basic implementation for avatar/logo upload
       const fileExt = file.name.split('.').pop();
       const fileName = `${user.id}_${Math.random()}.${fileExt}`;
       const filePath = `logos/${fileName}`;
       
       const { error: uploadError } = await supabase.storage
-        .from('assets')
+        .from(STORAGE_BUCKET_AVATARS)
         .upload(filePath, file);
         
       if (uploadError) throw uploadError;
       
       const { data: { publicUrl } } = supabase.storage
-        .from('assets')
+        .from(STORAGE_BUCKET_AVATARS)
         .getPublicUrl(filePath);
         
       return publicUrl;

@@ -397,7 +397,7 @@ export const TeamsAuthorizationDashboard = () => {
                             <div className="overflow-x-auto">
                                 <table className="w-full text-left text-xs border-collapse">
                                     <thead>
-                                        <tr className="border-b border-border bg-secondary/30 text-muted-foreground uppercase text-[11px] font-semibold tracking-wider">
+                                        <tr className="border-b border-border bg-secondary/30 text-muted-foreground text-[11px] font-semibold">
                                             <th className="py-3.5 px-4">Member</th>
                                             <th className="py-3.5 px-4">Role & Level</th>
                                             <th className="py-3.5 px-4">Department</th>
@@ -424,7 +424,7 @@ export const TeamsAuthorizationDashboard = () => {
                                                                 <div className="font-semibold text-foreground text-sm flex items-center gap-1.5">
                                                                     <span>{member.name}</span>
                                                                     {member.isPrimary && (
-                                                                        <Badge className="bg-purple-500/20 text-purple-400 border border-purple-500/30 text-[9px] px-1 py-0 font-mono">
+                                                                        <Badge className="bg-purple-500/20 text-purple-400 border border-purple-500/30 text-[10px] px-1 py-0 font-mono">
                                                                             Primary Owner
                                                                         </Badge>
                                                                     )}
@@ -569,7 +569,7 @@ export const TeamsAuthorizationDashboard = () => {
                             <div className="overflow-x-auto">
                                 <table className="w-full text-left text-xs border-collapse">
                                     <thead>
-                                        <tr className="border-b border-border bg-secondary/30 text-muted-foreground uppercase text-[11px] font-semibold">
+                                        <tr className="border-b border-border bg-secondary/30 text-muted-foreground text-[11px] font-semibold">
                                             <th className="py-3.5 px-4 min-w-[200px]">System Module</th>
                                             {SYSTEM_ROLES.map((r) => (
                                                 <th key={r.id} className="py-3.5 px-4 text-center min-w-[140px]">
@@ -589,7 +589,7 @@ export const TeamsAuthorizationDashboard = () => {
                                                     <div className="flex flex-col">
                                                         <span className="font-semibold text-foreground text-sm">{mod.name}</span>
                                                         <span className="text-[11px] text-muted-foreground">{mod.description}</span>
-                                                        <Badge variant="outline" className="w-fit text-[9px] mt-1 px-1.5 py-0 bg-secondary/50">
+                                                        <Badge variant="outline" className="w-fit text-[10px] mt-1 px-1.5 py-0 bg-secondary/50">
                                                             {mod.category}
                                                         </Badge>
                                                     </div>
@@ -697,7 +697,7 @@ export const TeamsAuthorizationDashboard = () => {
                             <div className="overflow-x-auto">
                                 <table className="w-full text-left text-xs border-collapse">
                                     <thead>
-                                        <tr className="border-b border-border bg-secondary/30 text-muted-foreground uppercase text-[11px] font-semibold">
+                                        <tr className="border-b border-border bg-secondary/30 text-muted-foreground text-[11px] font-semibold">
                                             <th className="py-3.5 px-4">Pattern / Domain</th>
                                             <th className="py-3.5 px-4">Description</th>
                                             <th className="py-3.5 px-4">Created Date</th>
@@ -716,7 +716,7 @@ export const TeamsAuthorizationDashboard = () => {
                                                                 {rule.email_pattern}
                                                             </span>
                                                             {isPrimaryDomain && (
-                                                                <Badge className="bg-purple-500/20 text-purple-400 border-purple-500/30 text-[9px] px-1 py-0">
+                                                                <Badge className="bg-purple-500/20 text-purple-400 border-purple-500/30 text-[10px] px-1 py-0">
                                                                     Primary Domain
                                                                 </Badge>
                                                             )}
@@ -773,7 +773,7 @@ export const TeamsAuthorizationDashboard = () => {
                             <div className="overflow-x-auto">
                                 <table className="w-full text-left text-xs border-collapse">
                                     <thead>
-                                        <tr className="border-b border-border bg-secondary/30 text-muted-foreground uppercase text-[11px] font-semibold">
+                                        <tr className="border-b border-border bg-secondary/30 text-muted-foreground text-[11px] font-semibold">
                                             <th className="py-3.5 px-4">Invitee Email</th>
                                             <th className="py-3.5 px-4">Role Preset</th>
                                             <th className="py-3.5 px-4">Department</th>

@@ -18,24 +18,23 @@ import {
     ResizablePanelGroup,
 } from "@/shared/ui/resizable";
 import DocumentPreviewPanel from '@/finance/components/DocumentPreviewPanel';
-
-const MOCK_TRANSACTIONS = [
-    { id: 1, date: '2025-01-15', description: 'Consulting Retainer - Jan', reference: 'DEP-001', debit: 12500.00, credit: 0, balance: 12500.00 },
-    { id: 2, date: '2025-02-15', description: 'Consulting Retainer - Feb', reference: 'DEP-002', debit: 12500.00, credit: 0, balance: 25000.00 },
-    { id: 3, date: '2025-03-15', description: 'Consulting Retainer - Mar', reference: 'DEP-003', debit: 12500.00, credit: 0, balance: 37500.00 },
-    // Imagine entries for the rest of the year...
-    { id: 11, date: '2025-11-15', description: 'Consulting Retainer - Nov', reference: 'DEP-011', debit: 12500.00, credit: 0, balance: 137500.00 },
-    // Missing December!
-];
+import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
+import { useTaxYears } from '../hooks/useTaxYears';
 
 const AccountLedger = () => {
     const { accountId } = useParams();
     const navigate = useNavigate();
+    const { years: taxYearNums } = useTaxYears();
+    const years = React.useMemo(
+        () => (taxYearNums || []).map((y) => String(y)),
+        [taxYearNums]
+    );
     const [account, setAccount] = useState(null);
+    const [transactions, setTransactions] = useState([]);
     const [isLoading, setIsLoading] = useState(true);
-    const [currentYear, setCurrentYear] = useState('2025');
+    const [currentYear, setCurrentYear] = useState(() => (years[0] || String(new Date().getFullYear())));
     const [isAddTxOpen, setIsAddTxOpen] = useState(false);
-    const [reconciliationTarget] = useState(150000.00); // Mocking a 1099 Total of $150k
+    const [reconciliationTarget] = useState(0);
     const [selectedFile, setSelectedFile] = useState(null);
     const fileInputRef = React.useRef(null);
 
@@ -51,34 +50,49 @@ const AccountLedger = () => {
         }
     };
 
-    const years = ['2025', '2024', '2023', '2022', '2021', '2020', '2019', '2018', '2017'];
-
-    // ... useEffect ...
     useEffect(() => {
-        // Simulate fetching account details
-        setTimeout(() => {
-            setAccount({
-                id: accountId,
-                name: 'Business Checking',
-                type: 'Asset',
-                balance: 150000.00,
-                currency: 'USD',
-            });
-            setIsLoading(false);
-        }, 500);
+        if (years.length > 0 && !years.includes(currentYear)) {
+            setCurrentYear(years[0]);
+        }
+    }, [years, currentYear]);
+
+    useEffect(() => {
+        let active = true;
+        async function loadLedger() {
+            setIsLoading(true);
+            try {
+                const [coaItems, txItems] = await Promise.all([
+                    listSpokeEntities('coa_account', { limit: 200 }),
+                    listSpokeEntities('ledger_transaction', { limit: 500 }),
+                ]);
+                if (!active) return;
+                const matched = (coaItems || []).find((a) => String(a.id) === String(accountId) || String(a.slug) === String(accountId));
+                setAccount(matched || null);
+                const acctTxns = (txItems || []).filter((tx) => !accountId || !tx.account_id || String(tx.account_id) === String(accountId));
+                setTransactions(acctTxns);
+            } catch (err) {
+                console.error('Failed to load ledger from primitives:', err);
+                if (active) {
+                    setAccount(null);
+                    setTransactions([]);
+                }
+            } finally {
+                if (active) setIsLoading(false);
+            }
+        }
+        loadLedger();
+        return () => { active = false; };
     }, [accountId]);
 
     const getTransactionsForYear = (year) => {
-        // In a real app, this would fetch data based on the year
-        // For now, filter mock data
-        return MOCK_TRANSACTIONS.filter(tx => tx.date.startsWith(year));
+        return transactions.filter((tx) => String(tx.date || '').startsWith(String(year)));
     };
 
     // Calculate totals for the current view
     const currentTxns = getTransactionsForYear(currentYear);
-    const totalDebits = currentTxns.reduce((sum, t) => sum + t.debit, 0);
+    const totalDebits = currentTxns.reduce((sum, t) => sum + Number(t.debit || 0), 0);
     const difference = totalDebits - reconciliationTarget;
-    const progress = Math.min((totalDebits / reconciliationTarget) * 100, 100);
+    const progress = reconciliationTarget > 0 ? Math.min((totalDebits / reconciliationTarget) * 100, 100) : 0;
     
     const discrepancyText = difference === 0 
         ? "MATCHED" 
@@ -106,9 +120,8 @@ const AccountLedger = () => {
                 </div>
             </div>
 
-            {/* Reconciliation Widget (Fiscal Year Context) */}
-            {currentYear === '2025' && (
-                <Card className="border-blue-200 bg-blue-50/50 dark:bg-blue-900/20">
+            {reconciliationTarget > 0 && (
+                <Card className="border-brand-border bg-brand-surface">
                     <CardHeader className="pb-2">
                         <div className="flex items-center justify-between">
                             <CardTitle className="text-base font-semibold text-blue-900 dark:text-blue-100 flex items-center gap-2">
@@ -122,7 +135,7 @@ const AccountLedger = () => {
                     <CardContent>
                         <div className="grid grid-cols-1 md:grid-cols-3 gap-8 items-center">
                             <div className="space-y-1">
-                                <span className="text-xs font-semibold text-slate-500 uppercase">My Ledger (Actual)</span>
+                                <span className="text-xs font-semibold text-slate-500">My Ledger (Actual)</span>
                                 <div className="text-2xl font-mono font-bold text-slate-900 dark:text-slate-100">
                                     ${totalDebits.toFixed(2)}
                                 </div>
@@ -143,7 +156,7 @@ const AccountLedger = () => {
                             </div>
 
                             <div className="space-y-1 text-right">
-                                <span className="text-xs font-semibold text-slate-500 uppercase">1099 Total (Target)</span>
+                                <span className="text-xs font-semibold text-slate-500">1099 Total (Target)</span>
                                 <div className="text-2xl font-mono font-bold text-blue-700 dark:text-blue-300">
                                     ${reconciliationTarget.toFixed(2)}
                                 </div>
@@ -181,23 +194,23 @@ const AccountLedger = () => {
                 <Card className="w-full">
                     <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                         <CardTitle className="text-sm font-medium">
-                            {account.name}
+                            {account?.name || (accountId ? `Account ${accountId}` : 'General Ledger Account')}
                         </CardTitle>
-                        <Badge variant="outline">{account.type}</Badge>
+                        <Badge variant="outline">{account?.type || 'Asset'}</Badge>
                     </CardHeader>
                     <CardContent>
                         <div className="text-2xl font-bold">
-                            {new Intl.NumberFormat('en-US', { style: 'currency', currency: account.currency }).format(account.balance)}
+                            {new Intl.NumberFormat('en-US', { style: 'currency', currency: account?.currency || 'USD' }).format(Number(account?.balance || 0))}
                         </div>
                         <p className="text-xs text-muted-foreground">
-                            Current Balance
+                            {account ? 'Current Balance' : 'No ledger account record found in saas.entities'}
                         </p>
                     </CardContent>
                 </Card>
             )}
 
             {/* Transactions Area with Year Tabs */}
-            <Tabs defaultValue="2025" className="w-full" onValueChange={setCurrentYear}>
+            <Tabs value={currentYear} className="w-full" onValueChange={setCurrentYear}>
                 <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 mb-4">
                     <TabsList>
                         {years.map(year => (

@@ -13,12 +13,12 @@ const GOOGLE_DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3/files';
  * @returns {string} fileId
  */
 export function extractSpreadsheetFileId(urlOrId) {
-  if (!urlOrId) return '1QubZfLE5OC8RuhhljIBvj7dUeWN3UwefYxrtH0HSiGY';
+  if (!urlOrId) return '';
   const clean = urlOrId.trim();
   const match = clean.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
   if (match && match[1]) return match[1];
   if (!clean.includes('/')) return clean;
-  return '1QubZfLE5OC8RuhhljIBvj7dUeWN3UwefYxrtH0HSiGY';
+  return '';
 }
 
 /**

@@ -2,10 +2,9 @@ import { supabase } from '@/supabase/supabase'
 
 export async function getMyOrgId() {
   const { data: { user } } = await supabase.auth.getUser()
-  const { data } = await supabase.from('memberships').select('org_id').eq('user_id', user.id).single()
-  // if your table is saas.memberships, use:
-  // .schema('saas').from('memberships')...
-  return data?.org_id as string // '4a7a11bc-0840-4d2d-a4fd-fc2ec0b0468c'
+  if (!user?.id) return ''
+  const { data } = await supabase.schema('saas').from('memberships').select('org_id').eq('user_id', user.id).single()
+  return (data?.org_id || '') as string
 }
 
 export async function getChartOfAccounts() {

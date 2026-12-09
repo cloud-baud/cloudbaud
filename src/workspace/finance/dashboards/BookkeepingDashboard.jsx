@@ -1,22 +1,31 @@
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/shared/ui/card';
 import { Button } from '@/shared/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/shared/ui/table';
 import { Badge } from '@/shared/ui/badge';
 import { Plus, Search, Filter } from 'lucide-react';
-
-// Mock Data for Transactions
-const MOCK_TRANSACTIONS = [
-    { id: 'TXN-001', date: '2024-02-08', description: 'AWS Service Billing', category: 'Cloud Infrastructure', amount: -2450.00, status: 'posted' },
-    { id: 'TXN-002', date: '2024-02-07', description: 'Client Retainer - TechCorp', category: 'Services Revenue', amount: 8500.00, status: 'posted' },
-    { id: 'TXN-003', date: '2024-02-05', description: 'Office Supplies', category: 'General & Admin', amount: -125.50, status: 'posted' },
-    { id: 'TXN-004', date: '2024-02-04', description: 'GitHub Enterprise', category: 'Software Subscriptions', amount: -450.00, status: 'pending' },
-    { id: 'TXN-005', date: '2024-02-01', description: 'Consulting Project - Alpha', category: 'Services Revenue', amount: 12000.00, status: 'posted' },
-];
+import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 
 const BookkeepingDashboard = () => {
-    const [transactions, setTransactions] = useState(MOCK_TRANSACTIONS);
+    const [transactions, setTransactions] = useState([]);
+    const [loading, setLoading] = useState(true);
+
+    useEffect(() => {
+        let active = true;
+        listSpokeEntities('ledger_transaction', { limit: 200 })
+            .then((rows) => {
+                if (active) setTransactions(rows || []);
+            })
+            .catch((err) => {
+                console.error('Failed to load ledger transactions:', err);
+                if (active) setTransactions([]);
+            })
+            .finally(() => {
+                if (active) setLoading(false);
+            });
+        return () => { active = false; };
+    }, []);
 
     return (
         <div className="p-8 max-w-[1600px] mx-auto space-y-8 animate-in fade-in duration-500">
@@ -66,7 +75,19 @@ const BookkeepingDashboard = () => {
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
-                                    {transactions.map((txn) => (
+                                {loading ? (
+                                    <TableRow>
+                                        <TableCell colSpan={5} className="h-24 text-center text-brand-muted">
+                                            Loading journal entries...
+                                        </TableCell>
+                                    </TableRow>
+                                ) : transactions.length === 0 ? (
+                                    <TableRow>
+                                        <TableCell colSpan={5} className="h-24 text-center text-brand-muted">
+                                            No journal entries recorded in database.
+                                        </TableCell>
+                                    </TableRow>
+                                ) : transactions.map((txn) => (
                                     <TableRow key={txn.id} className="group hover:bg-muted/50">
                                         <TableCell className="font-mono text-xs text-muted-foreground">
                                             {txn.date}

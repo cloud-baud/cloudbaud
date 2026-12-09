@@ -49,7 +49,7 @@ export const DisplaySettingsDialog = ({ open, onOpenChange }) => {
                     {/* Section 1: Font Size / Display Density */}
                     <div className="space-y-3">
                         <div className="flex items-center justify-between">
-                            <label className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                            <label className="text-xs font-bold text-slate-300 flex items-center gap-2">
                                 <Type className="size-3.5 text-brand-blue" />
                                 <span>Font Size & Workspace Density</span>
                             </label>
@@ -75,7 +75,7 @@ export const DisplaySettingsDialog = ({ open, onOpenChange }) => {
                                         <div className="flex items-center justify-between w-full mb-1.5">
                                             <span className="text-base">{opt.icon}</span>
                                             {opt.badge && (
-                                                <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 uppercase">
+                                                <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
                                                     {opt.badge}
                                                 </span>
                                             )}
@@ -111,12 +111,12 @@ export const DisplaySettingsDialog = ({ open, onOpenChange }) => {
 
                         <div className="grid grid-cols-2 gap-2">
                             <div className="p-2.5 rounded bg-slate-950 border border-slate-800 space-y-1">
-                                <div className="text-[10px] uppercase font-bold text-slate-400">Sample Tax Metric</div>
+                                <div className="text-[10px] font-bold text-slate-400">Sample Tax Metric</div>
                                 <div className="text-base font-bold text-emerald-400 font-mono">$351,520.00</div>
                                 <div className="text-[10px] text-slate-400">1099-NEC Consulting Gross</div>
                             </div>
                             <div className="p-2.5 rounded bg-slate-950 border border-slate-800 space-y-1">
-                                <div className="text-[10px] uppercase font-bold text-slate-400">Dashboard Status</div>
+                                <div className="text-[10px] font-bold text-slate-400">Dashboard Status</div>
                                 <div className="text-base font-bold text-white">Tax Filing (2022–2025)</div>
                                 <div className="text-[10px] text-emerald-400 flex items-center gap-1">
                                     <Check className="size-2.5" /> High-Density Synchronized
@@ -127,7 +127,7 @@ export const DisplaySettingsDialog = ({ open, onOpenChange }) => {
 
                     {/* Section 2: Theme Preference */}
                     <div className="space-y-3 pt-2 border-t border-slate-800/80">
-                        <label className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+                        <label className="text-xs font-bold text-slate-300 flex items-center gap-2">
                             <Monitor className="size-3.5 text-brand-blue" />
                             <span>Color Theme</span>
                         </label>

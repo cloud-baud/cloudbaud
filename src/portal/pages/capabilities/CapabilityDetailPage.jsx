@@ -32,7 +32,7 @@ const CapabilityDetailPage = () => {
         <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 p-6 flex flex-col h-full shadow-sm hover:shadow-md transition-shadow">
             <div className="flex justify-between items-start mb-4">
                 <div>
-                    <span className="text-xs font-bold uppercase tracking-wider text-brand-blue mb-1 block">
+                    <span className="text-xs font-bold text-brand-blue mb-1 block">
                         {project.category}
                     </span>
                     <h4 className="text-lg font-bold text-slate-900 dark:text-white leading-tight">
@@ -116,7 +116,7 @@ const CapabilityDetailPage = () => {
                             {/* Standard Competencies List (Visible ONLY for non-App Dev pages) */}
                             {slug !== 'custom-applications' && (
                                 <div className="space-y-4 mb-10">
-                                    <h3 className="text-sm font-bold uppercase tracking-widest text-blue-600 dark:text-brand-blue mb-4">
+                                    <h3 className="text-sm font-bold text-blue-600 dark:text-brand-blue mb-4">
                                         Key Competencies
                                     </h3>
                                     {capability.capabilities.slice(0, 6).map((item, idx) => {

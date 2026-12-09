@@ -99,7 +99,7 @@ const ProcessTimeline = () => {
                                             <step.icon className="h-6 w-6 text-blue-500" />
                                         </div>
                                         <div>
-                                            <div className="text-blue-500 text-xs font-bold uppercase tracking-widest">Phase 0{step.id}</div>
+                                            <div className="text-blue-500 text-xs font-bold">Phase 0{step.id}</div>
                                             <h3 className="text-2xl font-bold text-white">{step.title}</h3>
                                         </div>
                                     </div>

@@ -5,6 +5,7 @@ import {
   Send, BadgeCheck, CalendarClock, Users, X, Eye, Check
 } from 'lucide-react';
 import { useViewAs } from '../ViewAsContext';
+import { DEFAULT_TAX_YEARS } from '../api/taxYearsService';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // WORKFLOW STAGES — 8 Steps of the Tax Filing Lifecycle
@@ -134,7 +135,7 @@ function getStageStatus(index) {
 // ─────────────────────────────────────────────────────────────────────────────
 // COMPONENT
 // ─────────────────────────────────────────────────────────────────────────────
-export default function TaxWorkflowProgressBar({ year = 2020, onYearChange, onOpenDocCollection }) {
+export default function TaxWorkflowProgressBar({ year = 2020, years = DEFAULT_TAX_YEARS, onYearChange, onOpenDocCollection }) {
   const [openStageId, setOpenStageId] = useState(null);
   const [showPeopleDropdown, setShowPeopleDropdown] = useState(false);
   const flyoutRef = useRef(null);
@@ -173,7 +174,7 @@ export default function TaxWorkflowProgressBar({ year = 2020, onYearChange, onOp
                 className="bg-[#152238] border border-blue-500/40 rounded-md px-2 py-0.5 text-xs font-bold text-emerald-300 focus:outline-none focus:ring-2 focus:ring-blue-400 cursor-pointer shadow-sm"
                 title="Switch Tax Year"
               >
-                {[2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017].map(y => (
+                {(years && years.length > 0 ? years : DEFAULT_TAX_YEARS).map(y => (
                   <option key={y} value={y}>{y}</option>
                 ))}
               </select>
@@ -275,7 +276,7 @@ export default function TaxWorkflowProgressBar({ year = 2020, onYearChange, onOp
                 <div
                   key={p.id || p.name}
                   title={`${p.name} (${p.role})`}
-                  className={`size-6 rounded-full border-2 border-[#0c1220] flex items-center justify-center text-[9px] font-bold shadow-sm ${p.color} text-white`}
+                  className={`size-6 rounded-full border-2 border-[#0c1220] flex items-center justify-center text-[10px] font-bold shadow-sm ${p.color} text-white`}
                 >
                   {p.initials}
                 </div>
@@ -318,7 +319,7 @@ export default function TaxWorkflowProgressBar({ year = 2020, onYearChange, onOp
                         <div>
                           <div className="text-xs font-semibold flex items-center gap-1.5">
                             <span>{p.name}</span>
-                            {isSelected && <span className="text-[9px] bg-blue-500 text-white px-1 rounded font-normal">Active</span>}
+                            {isSelected && <span className="text-[10px] bg-blue-500 text-white px-1 rounded font-normal">Active</span>}
                           </div>
                           <div className="text-[10px] text-white/50">{p.role}</div>
                         </div>

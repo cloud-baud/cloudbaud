@@ -190,7 +190,7 @@ function NdaPreview({ f, cloudbaudSig, vendorSig }) {
   return (
     <div className="font-serif text-[14px] leading-relaxed text-foreground space-y-4 p-2">
       {/* Title */}
-      <h2 className="text-center text-base font-bold uppercase tracking-wide">
+      <h2 className="text-center text-base font-bold tracking-wide">
         Non-Disclosure and Non-Compete Agreement
       </h2>
 
@@ -425,7 +425,7 @@ export default function NdaForm() {
       <style>
         body { font-family: Georgia, serif; font-size: 14px; line-height: 1.7;
                max-width: 700px; margin: 40px auto; color: #000; }
-        h2 { text-align: center; text-transform: uppercase; font-size: 14px; }
+        h2 { text-align: center; font-size: 14px; }
         hr { margin: 20px 0; }
         ul { padding-left: 20px; }
         .field { font-weight: bold; border-bottom: 1px solid #999; padding: 0 4px; }
@@ -515,7 +515,7 @@ export default function NdaForm() {
               </div>
 
               <Separator />
-              <p className="text-xs font-semibold uppercase text-muted-foreground tracking-wider">
+              <p className="text-xs font-semibold text-muted-foreground">
                 Receiving Party (Vendor)
               </p>
 
@@ -535,7 +535,7 @@ export default function NdaForm() {
               </div>
 
               <Separator />
-              <p className="text-xs font-semibold uppercase text-muted-foreground tracking-wider">
+              <p className="text-xs font-semibold text-muted-foreground">
                 Agreement Terms
               </p>
 
@@ -585,7 +585,7 @@ export default function NdaForm() {
               </div>
 
               <Separator />
-              <p className="text-xs font-semibold uppercase text-muted-foreground tracking-wider">
+              <p className="text-xs font-semibold text-muted-foreground">
                 CloudBaud Signatory
               </p>
 
@@ -611,7 +611,7 @@ export default function NdaForm() {
               />
 
               <Separator />
-              <p className="text-xs font-semibold uppercase text-muted-foreground tracking-wider">
+              <p className="text-xs font-semibold text-muted-foreground">
                 Vendor Signature
               </p>
 

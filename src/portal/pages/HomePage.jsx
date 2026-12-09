@@ -258,7 +258,7 @@ const HomePage = () => {
                 <div className="text-4xl md:text-5xl font-bold text-brand-blue mb-2 drop-shadow-[0_0_10px_rgba(0,210,255,0.3)]">
                   {stat.number}
                 </div>
-                <div className="text-slate-500 font-medium uppercase tracking-wider text-sm">
+                <div className="text-slate-500 font-medium text-sm">
                   {stat.label}
                 </div>
               </div>

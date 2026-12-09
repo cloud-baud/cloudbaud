@@ -1,49 +1,96 @@
-import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useMemo } from 'react';
 import { setViewAs as setViewAsStorage, getViewAs, VIEW_AS_KEY } from './api/taxService';
+import { useAuth } from '@/shared/contexts/AuthContext';
+import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 
-/**
- * Persona roster — the list of identities you can "View As".
- * David's UUID comes from the existing saas.memberships record.
- */
-export const VIEW_AS_PERSONAS = [
-  { id: '', name: 'Me (Owner)', role: 'Primary Taxpayer', initials: 'ME', color: 'bg-blue-600', email: 'jish.nath@cloudbaud.com' },
-  { id: '0c04376e-2bdf-4d6e-9d59-f21feac9b8a4', name: 'Jishnu Nath', role: 'Primary Taxpayer', initials: 'JN', color: 'bg-purple-600', email: 'jishnu@cloudbaud.com' },
-  { id: 'c3f1b2a4-5678-4321-9abc-def012345678', name: 'Deepika Nath', role: 'Spouse / Co-Filer', initials: 'DN', color: 'bg-pink-600', email: 'deepika.nath@gmail.com' },
-  { id: 'b7d03f67-d8df-47cb-8b69-70863c5009fb', name: 'David Ramsey', role: 'CPA (External Preparer)', initials: 'DR', color: 'bg-emerald-600', email: 'david.ramsey.cpa@gmail.com' },
-];
+function buildSelfPersona(user) {
+  const email = String(user?.email || '').trim();
+  const fullName = String(user?.user_metadata?.full_name || email || 'Current User').trim();
+  const initials = fullName
+    .split(/\s+/)
+    .map((p) => p[0])
+    .filter(Boolean)
+    .join('')
+    .slice(0, 2)
+    .toUpperCase() || 'ME';
+  return {
+    id: '',
+    name: `Me (${fullName})`,
+    role: 'Primary Account',
+    initials,
+    color: 'bg-brand-primary',
+    email,
+  };
+}
+
+export const VIEW_AS_PERSONAS = [];
 
 const ViewAsContext = createContext(null);
 
 export function ViewAsProvider({ children }) {
+  const { user } = useAuth();
   const [viewAsId, setViewAsId] = useState(() => getViewAs() || '');
+  const [members, setMembers] = useState([]);
 
-  const activePersona = VIEW_AS_PERSONAS.find(p => p.id === viewAsId) || VIEW_AS_PERSONAS[0];
+  useEffect(() => {
+    if (!user) {
+      setMembers([]);
+      return;
+    }
+    let active = true;
+    listSpokeEntities('team_member', { limit: 100 })
+      .then((rows) => {
+        if (!active) return;
+        const mapped = (rows || [])
+          .filter((m) => m.status !== 'suspended' && (m.user_id || m.id))
+          .map((m) => ({
+            id: String(m.user_id || m.id),
+            name: m.name || m.email || 'Member',
+            role: m.role || 'Collaborator',
+            initials:
+              m.initials ||
+              String(m.name || m.email || 'M')
+                .split(/\s+/)
+                .map((p) => p[0])
+                .join('')
+                .slice(0, 2)
+                .toUpperCase(),
+            color: 'bg-brand-primary',
+            email: m.email || '',
+          }));
+        setMembers(mapped);
+      })
+      .catch(() => {
+        if (active) setMembers([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  const personas = useMemo(() => {
+    const selfPersona = buildSelfPersona(user);
+    const seen = new Set([String(user?.id || ''), String(user?.email || '').toLowerCase()]);
+    const others = members.filter((m) => {
+      if (seen.has(m.id) || (m.email && seen.has(m.email.toLowerCase()))) return false;
+      return true;
+    });
+    return [selfPersona, ...others];
+  }, [user, members]);
+
+  const activePersona = personas.find((p) => p.id === viewAsId) || personas[0];
   const isViewingAs = !!viewAsId;
 
   const setViewAs = useCallback((userId) => {
     const id = userId || '';
     setViewAsId(id);
     setViewAsStorage(id);
-
-    // Broadcast to any embedded iframe on the page
-    const iframes = document.querySelectorAll('iframe');
-    iframes.forEach((iframe) => {
-      try {
-        iframe.contentWindow?.postMessage(
-          { type: 'VIEW_AS_CHANGE', userId: id },
-          '*'
-        );
-      } catch (err) {
-        console.warn('Failed to postMessage to iframe', err);
-      }
-    });
   }, []);
 
   const clearViewAs = useCallback(() => {
     setViewAs('');
   }, [setViewAs]);
 
-  // Listen for storage changes (cross-tab sync)
   useEffect(() => {
     const handler = (e) => {
       if (e.key === VIEW_AS_KEY) {
@@ -55,7 +102,7 @@ export function ViewAsProvider({ children }) {
   }, []);
 
   return (
-    <ViewAsContext.Provider value={{ viewAsId, activePersona, isViewingAs, setViewAs, clearViewAs, personas: VIEW_AS_PERSONAS }}>
+    <ViewAsContext.Provider value={{ viewAsId, activePersona, isViewingAs, setViewAs, clearViewAs, personas }}>
       {children}
     </ViewAsContext.Provider>
   );
@@ -64,14 +111,13 @@ export function ViewAsProvider({ children }) {
 export function useViewAs() {
   const ctx = useContext(ViewAsContext);
   if (!ctx) {
-    // Graceful fallback if rendered outside provider
     return {
       viewAsId: getViewAs() || '',
-      activePersona: VIEW_AS_PERSONAS[0],
+      activePersona: buildSelfPersona(null),
       isViewingAs: false,
       setViewAs: () => {},
       clearViewAs: () => {},
-      personas: VIEW_AS_PERSONAS,
+      personas: [buildSelfPersona(null)],
     };
   }
   return ctx;

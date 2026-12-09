@@ -8,7 +8,10 @@
  * 4. Authorize Google Drive access when prompted.
  */
 
-const PARENT_FOLDER_ID = '1bsHTGlWMp1j0fp_d2eDqiho1Ol0cMnzG';
+const PARENT_FOLDER_ID =
+  typeof PropertiesService !== 'undefined'
+    ? PropertiesService.getScriptProperties().getProperty('TAX_DRIVE_FOLDER_ID') || ''
+    : '';
 
 const IRS_SUBFOLDERS = [
   '00_Form_1040_Main_Return',

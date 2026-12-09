@@ -11,50 +11,50 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/sha
 import { Button } from '@/shared/ui/button';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/shared/ui/tabs';
 import { Progress } from '@/shared/ui/progress';
-
-// --- MOCK DATA ---
-
-const trendData = [
-    { name: 'Jan', actual: 45000, budget: 50000, forecast: 45000 },
-    { name: 'Feb', actual: 48000, budget: 50000, forecast: 48000 },
-    { name: 'Mar', actual: 52000, budget: 50000, forecast: 52000 },
-    { name: 'Apr', actual: 49000, budget: 52000, forecast: 49000 },
-    { name: 'May', actual: 55000, budget: 52000, forecast: 55000 },
-    { name: 'Jun', actual: 42000, budget: 55000, forecast: 42000 }, // Optimization applied
-    { name: 'Jul', actual: null, budget: 55000, forecast: 43000 },
-    { name: 'Aug', actual: null, budget: 55000, forecast: 44000 },
-];
-
-const costByBU = [
-    { name: 'Engineering', value: 18500, color: '#3b82f6' },
-    { name: 'Product', value: 12000, color: '#10b981' },
-    { name: 'Marketing', value: 5000, color: '#f59e0b' },
-    { name: 'Data Science', value: 8500, color: '#8b5cf6' },
-    { name: 'Sales', value: 3000, color: '#ec4899' },
-];
-
-const optimizationData = [
-    { name: 'Idle VMs', savings: 4500, impact: 'High' },
-    { name: 'Right-Sizing', savings: 3200, impact: 'Medium' },
-    { name: 'Storage Tiers', savings: 1800, impact: 'Low' },
-    { name: 'Orphaned Disks', savings: 900, impact: 'Low' },
-    { name: 'Spot Instances', savings: 5500, impact: 'High' },
-];
-
-const topDrivers = [
-    { resource: 'aks-prod-cluster-01', type: 'Kubernetes', cost: 4200, trend: '+12%' },
-    { resource: 'sql-dw-analytics', type: 'Synapse SQL', cost: 3800, trend: '-5%' },
-    { resource: 'vm-build-agent-pool', type: 'Virtual Machine', cost: 2100, trend: '+8%' },
-    { resource: 'storage-logs-archive', type: 'Blob Storage', cost: 1500, trend: '+2%' },
-    { resource: 'app-service-marketing', type: 'App Service', cost: 1200, trend: '0%' },
-];
-
-const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899'];
-
+import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 import PageShell from './PageShell';
 
 const FinOpsDashboard = () => {
-    const [activeTab, setActiveTab] = useState('executive');
+    const [activeTab, setActiveTab] = useState('overview');
+    const [metrics, setMetrics] = useState([]);
+    const [loading, setLoading] = useState(true);
+
+    React.useEffect(() => {
+        let active = true;
+        listSpokeEntities('finops_metric', { limit: 200 })
+            .then((rows) => {
+                if (active) setMetrics(rows || []);
+            })
+            .catch(() => {
+                if (active) setMetrics([]);
+            })
+            .finally(() => {
+                if (active) setLoading(false);
+            });
+        return () => { active = false; };
+    }, []);
+
+    const trendData = React.useMemo(
+        () => metrics.filter((m) => m.metric_kind === 'trend'),
+        [metrics]
+    );
+    const costByBU = React.useMemo(
+        () => metrics.filter((m) => m.metric_kind === 'bu_allocation'),
+        [metrics]
+    );
+    const optimizationData = React.useMemo(
+        () => metrics.filter((m) => m.metric_kind === 'optimization'),
+        [metrics]
+    );
+    const topDrivers = React.useMemo(
+        () => metrics.filter((m) => m.metric_kind === 'top_driver'),
+        [metrics]
+    );
+    const summary = React.useMemo(
+        () => metrics.find((m) => m.metric_kind === 'summary') || {},
+        [metrics]
+    );
+    const totalOptSavings = optimizationData.reduce((sum, item) => sum + Number(item.savings || 0), 0);
 
     return (
         <PageShell
@@ -80,62 +80,54 @@ const FinOpsDashboard = () => {
                             <CardTitle className="text-xs font-medium text-muted-foreground">Current Month Spend</CardTitle>
                         </CardHeader>
                         <CardContent className="p-4 pt-0">
-                            <div className="text-xl font-bold tracking-tight text-foreground">$42,350</div>
-                            <div className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1">
-                                <span className="text-red-500 font-medium">+5%</span> vs last month
+                            <div className="text-xl font-bold tracking-tight text-foreground">
+                                {summary.current_spend != null ? `$${Number(summary.current_spend).toLocaleString()}` : '$0'}
                             </div>
-                            <Progress value={78} className="h-1.5 mt-2 bg-secondary" indicatorclassname="bg-brand-blue" />
-                            <div className="text-[10px] text-muted-foreground mt-1 text-right">78% of Budget</div>
+                            <div className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1">
+                                <span>{summary.spend_delta || (loading ? 'Loading...' : 'No live cloud spend synced')}</span>
+                            </div>
+                            <Progress value={Number(summary.budget_pct || 0)} className="h-1.5 mt-2 bg-secondary" indicatorclassname="bg-brand-primary" />
+                            <div className="text-[10px] text-muted-foreground mt-1 text-right">{Number(summary.budget_pct || 0)}% of Budget</div>
                         </CardContent>
                     </Card>
 
-                    <Card className="bg-card border-l-4 border-l-amber-500 shadow-sm">
+                    <Card className="bg-card border-l-4 border-l-brand-border shadow-sm">
                         <CardHeader className="pb-1.5 p-4">
                             <CardTitle className="text-xs font-medium text-muted-foreground">Forecasted EOM</CardTitle>
                         </CardHeader>
                         <CardContent className="p-4 pt-0">
-                            <div className="text-xl font-bold tracking-tight text-foreground">$54,100</div>
-                            <div className="text-xs text-slate-500 mt-0.5 flex items-center gap-1">
-                                <span className="text-green-500 font-medium">-2%</span> under budget
+                            <div className="text-xl font-bold tracking-tight text-foreground">
+                                {summary.forecast_eom != null ? `$${Number(summary.forecast_eom).toLocaleString()}` : '$0'}
                             </div>
-                            <div className="mt-2 flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-900/20 px-2 py-0.5 rounded-md">
-                                <AlertTriangle className="w-3.5 h-3.5" />
-                                <span>Risk: Production DB scaling</span>
+                            <div className="text-xs text-brand-muted mt-0.5 flex items-center gap-1">
+                                <span>{summary.forecast_note || 'Awaiting telemetry'}</span>
                             </div>
                         </CardContent>
                     </Card>
 
-                    <Card className="bg-card border-l-4 border-l-green-500 shadow-sm">
+                    <Card className="bg-card border-l-4 border-l-brand-border shadow-sm">
                         <CardHeader className="pb-1.5 p-4">
                             <CardTitle className="text-xs font-medium text-muted-foreground">Savings Realized</CardTitle>
                         </CardHeader>
                         <CardContent className="p-4 pt-0">
-                            <div className="text-xl font-bold tracking-tight text-foreground">$12,450</div>
-                            <div className="text-xs text-slate-500 mt-0.5">Total YTD Optimization</div>
-                            <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10px]">
-                                <div className="bg-green-50 dark:bg-green-900/20 p-1 rounded text-center text-green-700 dark:text-green-300">
-                                    <span className="block font-bold">RIs</span> $8.2k
-                                </div>
-                                <div className="bg-green-50 dark:bg-green-900/20 p-1 rounded text-center text-green-700 dark:text-green-300">
-                                    <span className="block font-bold">Rightsizing</span> $4.2k
-                                </div>
+                            <div className="text-xl font-bold tracking-tight text-foreground">
+                                {summary.savings_realized != null ? `$${Number(summary.savings_realized).toLocaleString()}` : '$0'}
                             </div>
+                            <div className="text-xs text-brand-muted mt-0.5">Total YTD Optimization</div>
                         </CardContent>
                     </Card>
 
-                    <Card className="bg-card border-l-4 border-l-purple-500 shadow-sm">
+                    <Card className="bg-card border-l-4 border-l-brand-border shadow-sm">
                         <CardHeader className="pb-1.5 p-4">
                             <CardTitle className="text-xs font-medium text-muted-foreground">Governance Score</CardTitle>
                         </CardHeader>
                         <CardContent className="p-4 pt-0">
-                            <div className="text-xl font-bold tracking-tight text-foreground">92/100</div>
+                            <div className="text-xl font-bold tracking-tight text-foreground">
+                                {summary.governance_score != null ? `${summary.governance_score}/100` : '--'}
+                            </div>
                             <div className="text-xs text-muted-foreground mt-0.5">Policy Compliance</div>
                             <div className="w-full bg-secondary rounded-full h-2 mt-2">
-                                <div className="bg-purple-600 h-2 rounded-full" style={{ width: '92%' }}></div>
-                            </div>
-                            <div className="text-xs text-slate-400 mt-1 flex justify-between">
-                                <span>Tagging: 98%</span>
-                                <span>Security: 85%</span>
+                                <div className="bg-brand-primary h-2 rounded-full" style={{ width: `${Number(summary.governance_score || 0)}%` }}></div>
                             </div>
                         </CardContent>
                     </Card>
@@ -225,7 +217,7 @@ const FinOpsDashboard = () => {
                             <CardContent>
                                 <div className="overflow-x-auto">
                                     <table className="w-full text-sm text-left">
-                                        <thead className="text-xs text-muted-foreground uppercase bg-muted/50">
+                                        <thead className="text-xs text-muted-foreground bg-muted/50">
                                             <tr>
                                                 <th className="px-4 py-3 rounded-l-lg">Resource Name</th>
                                                 <th className="px-4 py-3">Type</th>
@@ -266,7 +258,7 @@ const FinOpsDashboard = () => {
                                         <CheckCircle2 className="w-5 h-5 text-green-500" />
                                         Recommendation Summary
                                     </CardTitle>
-                                    <CardDescription>Potential Monthly Savings: <span className="text-foreground font-bold">$15,900</span></CardDescription>
+                                    <CardDescription>Potential Monthly Savings: <span className="text-foreground font-bold">${totalOptSavings.toLocaleString()}</span></CardDescription>
                                 </CardHeader>
                                 <CardContent className="h-[350px]">
                                     <ResponsiveContainer width="100%" height="100%">

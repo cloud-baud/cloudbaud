@@ -1,5 +1,12 @@
-import { supabase } from '@/shared/lib/supabase';
-import { VIEW_AS_PERSONAS } from '@/workspace/finance/ViewAsContext';
+import {
+    listSpokeEntities,
+    saveSpokeEntity,
+    updateSpokeEntity,
+    archiveSpokeEntity,
+    listSpokeEvents,
+    appendSpokeEvent,
+} from '@/shared/lib/spokeEntitiesClient';
+import { APP_DOMAIN } from '@/shared/lib/appConfig';
 
 // Storage keys
 const STORAGE_KEYS = {
@@ -146,178 +153,49 @@ const DEFAULT_PERMISSIONS_MATRIX = {
     }
 };
 
-// Initial Seed Members Roster
-const DEFAULT_MEMBERS = [
-    {
-        id: 'usr-owner-001',
-        name: 'Jishnu Nath',
-        email: 'jish.nath@cloudbaud.com',
-        role: 'owner',
-        department: 'Executive / Engineering',
-        status: 'active',
-        initials: 'JN',
-        avatarColor: 'from-blue-600 to-indigo-600',
-        joinedAt: '2024-01-15T09:00:00Z',
-        lastActive: 'Just now',
-        isPrimary: true
-    },
-    {
-        id: 'usr-mem-002',
-        name: 'Deepika Nath',
-        email: 'deepika.nath@gmail.com',
-        role: 'admin',
-        department: 'Operations & Finance',
-        status: 'active',
-        initials: 'DN',
-        avatarColor: 'from-pink-600 to-rose-600',
-        joinedAt: '2024-02-01T10:30:00Z',
-        lastActive: '12 mins ago'
-    },
-    {
-        id: 'usr-cpa-003',
-        name: 'David Ramsey',
-        email: 'david.ramsey.cpa@gmail.com',
-        role: 'cpa',
-        department: 'External CPA / Advisory',
-        status: 'active',
-        initials: 'DR',
-        avatarColor: 'from-emerald-600 to-teal-600',
-        joinedAt: '2024-03-10T14:15:00Z',
-        lastActive: '2 hours ago'
-    },
-    {
-        id: 'usr-aud-004',
-        name: 'Cliff Weathers',
-        email: 'cliff.weathers@auditpro.com',
-        role: 'auditor',
-        department: 'Compliance Audit',
-        status: 'active',
-        initials: 'CW',
-        avatarColor: 'from-cyan-600 to-blue-600',
-        joinedAt: '2024-05-18T11:00:00Z',
-        lastActive: 'Yesterday'
-    },
-    {
-        id: 'usr-mem-005',
-        name: 'Matt R. Horn',
-        email: 'matt.horn@cloudbaud.com',
-        role: 'member',
-        department: 'Engineering',
-        status: 'active',
-        initials: 'MH',
-        avatarColor: 'from-violet-600 to-purple-600',
-        joinedAt: '2024-06-01T08:45:00Z',
-        lastActive: '3 days ago'
-    }
-];
-
-// Initial Invitations
-const DEFAULT_INVITATIONS = [
-    {
-        id: 'inv-9821',
-        email: 'sarah.connor@cybersec.io',
-        role: 'auditor',
-        department: 'Security Review',
-        invitedBy: 'jish.nath@cloudbaud.com',
-        invitedAt: new Date(Date.now() - 2 * 86400000).toISOString(),
-        expiresAt: new Date(Date.now() + 5 * 86400000).toISOString(),
-        token: 'cb_inv_' + Math.random().toString(36).substring(2, 15),
-        status: 'pending'
-    },
-    {
-        id: 'inv-4103',
-        email: 'alex.morgan@financepartner.com',
-        role: 'cpa',
-        department: 'Tax Audit',
-        invitedBy: 'jish.nath@cloudbaud.com',
-        invitedAt: new Date(Date.now() - 1 * 86400000).toISOString(),
-        expiresAt: new Date(Date.now() + 6 * 86400000).toISOString(),
-        token: 'cb_inv_' + Math.random().toString(36).substring(2, 15),
-        status: 'pending'
-    }
-];
-
-// Default Initial Audit Logs
-const DEFAULT_AUDIT_LOGS = [
-    {
-        id: 'log-101',
-        action: 'ROLE_MODIFIED',
-        actor: 'Jishnu Nath',
-        actorEmail: 'jish.nath@cloudbaud.com',
-        target: 'Deepika Nath (deepika.nath@gmail.com)',
-        details: 'Promoted role from Team Member to Administrator',
-        timestamp: new Date(Date.now() - 45 * 60000).toISOString(),
-        severity: 'info'
-    },
-    {
-        id: 'log-102',
-        action: 'DOMAIN_RULE_ADDED',
-        actor: 'Jishnu Nath',
-        actorEmail: 'jish.nath@cloudbaud.com',
-        target: '@cloudbaud.com',
-        details: 'Added trusted auto-login domain pattern with standard Member role',
-        timestamp: new Date(Date.now() - 3 * 3600000).toISOString(),
-        severity: 'info'
-    },
-    {
-        id: 'log-103',
-        action: 'INVITATION_SENT',
-        actor: 'Jishnu Nath',
-        actorEmail: 'jish.nath@cloudbaud.com',
-        target: 'alex.morgan@financepartner.com',
-        details: 'Generated single-use invite token with CPA role',
-        timestamp: new Date(Date.now() - 24 * 3600000).toISOString(),
-        severity: 'info'
-    },
-    {
-        id: 'log-104',
-        action: 'MASQUERADE_SESSION',
-        actor: 'Jishnu Nath',
-        actorEmail: 'jish.nath@cloudbaud.com',
-        target: 'David Ramsey (CPA)',
-        details: 'Initiated "View As" session for tax schedule review',
-        timestamp: new Date(Date.now() - 48 * 3600000).toISOString(),
-        severity: 'warning'
-    }
-];
-
 // =========================================================================
-// SERVICE METHODS
+// SERVICE METHODS (4-Primitives backed: saas.entities & saas.events)
 // =========================================================================
 
 /**
- * Get Team Members with Local & Supabase sync
+ * Get Team Members from Spoke saas.entities (entity_type = 'team_member')
  */
 export async function getMembers() {
     try {
+        const rows = await listSpokeEntities('team_member', { limit: 200 });
+        if (Array.isArray(rows)) {
+            localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify(rows));
+            return rows;
+        }
+    } catch (e) {
+        console.warn('Failed to fetch team_member primitives:', e);
+    }
+    try {
         const local = localStorage.getItem(STORAGE_KEYS.MEMBERS);
         if (local) return JSON.parse(local);
-    } catch (e) {
-        console.warn('Failed to parse local members', e);
-    }
-    localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify(DEFAULT_MEMBERS));
-    return DEFAULT_MEMBERS;
+    } catch {}
+    return [];
 }
 
 /**
  * Update a member's role
  */
-export async function updateMemberRole(memberId, newRole, actorEmail = 'jish.nath@cloudbaud.com') {
+export async function updateMemberRole(memberId, newRole, actorEmail = '') {
     const members = await getMembers();
     const targetMember = members.find(m => m.id === memberId);
     if (!targetMember) throw new Error('Member not found');
 
     const oldRole = targetMember.role;
+    await updateSpokeEntity(memberId, 'team_member', { role: newRole }).catch(() => {});
     const updated = members.map(m => m.id === memberId ? { ...m, role: newRole } : m);
     localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify(updated));
 
-    // Append to audit log
     await recordAuditLog({
         action: 'ROLE_MODIFIED',
-        actor: 'Admin User',
+        actor: actorEmail || 'Admin User',
         actorEmail,
         target: `${targetMember.name} (${targetMember.email})`,
-        details: `Changed role from ${oldRole.toUpperCase()} to ${newRole.toUpperCase()}`,
+        details: `Changed role from ${String(oldRole || '').toUpperCase()} to ${String(newRole || '').toUpperCase()}`,
         severity: 'info'
     });
 
@@ -328,19 +206,20 @@ export async function updateMemberRole(memberId, newRole, actorEmail = 'jish.nat
 /**
  * Update a member's status (active / suspended)
  */
-export async function toggleMemberStatus(memberId, actorEmail = 'jish.nath@cloudbaud.com') {
+export async function toggleMemberStatus(memberId, actorEmail = '') {
     const members = await getMembers();
     const targetMember = members.find(m => m.id === memberId);
     if (!targetMember) throw new Error('Member not found');
     if (targetMember.isPrimary) throw new Error('Cannot suspend primary owner');
 
     const nextStatus = targetMember.status === 'active' ? 'suspended' : 'active';
+    await updateSpokeEntity(memberId, 'team_member', { status: nextStatus }).catch(() => {});
     const updated = members.map(m => m.id === memberId ? { ...m, status: nextStatus } : m);
     localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify(updated));
 
     await recordAuditLog({
         action: nextStatus === 'suspended' ? 'MEMBER_SUSPENDED' : 'MEMBER_ACTIVATED',
-        actor: 'Admin User',
+        actor: actorEmail || 'Admin User',
         actorEmail,
         target: `${targetMember.name} (${targetMember.email})`,
         details: `Account status updated to ${nextStatus.toUpperCase()}`,
@@ -352,23 +231,24 @@ export async function toggleMemberStatus(memberId, actorEmail = 'jish.nath@cloud
 }
 
 /**
- * Remove a member from the workspace
+ * Soft-archive a member from the workspace
  */
-export async function removeMember(memberId, actorEmail = 'jish.nath@cloudbaud.com') {
+export async function removeMember(memberId, actorEmail = '') {
     const members = await getMembers();
     const targetMember = members.find(m => m.id === memberId);
     if (!targetMember) throw new Error('Member not found');
     if (targetMember.isPrimary) throw new Error('Cannot remove primary owner');
 
+    await archiveSpokeEntity(memberId, 'team_member').catch(() => {});
     const updated = members.filter(m => m.id !== memberId);
     localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify(updated));
 
     await recordAuditLog({
         action: 'MEMBER_REMOVED',
-        actor: 'Admin User',
+        actor: actorEmail || 'Admin User',
         actorEmail,
         target: `${targetMember.name} (${targetMember.email})`,
-        details: `Revoked all workspace access and deleted membership`,
+        details: `Revoked workspace access and archived membership`,
         severity: 'warning'
     });
 
@@ -379,7 +259,7 @@ export async function removeMember(memberId, actorEmail = 'jish.nath@cloudbaud.c
 /**
  * Invite a new member
  */
-export async function inviteMember(inviteData, actorEmail = 'jish.nath@cloudbaud.com') {
+export async function inviteMember(inviteData, actorEmail = '') {
     const { email, role, department, name } = inviteData;
     if (!email) throw new Error('Email is required');
 
@@ -400,38 +280,43 @@ export async function inviteMember(inviteData, actorEmail = 'jish.nath@cloudbaud
         status: 'pending'
     };
 
+    await saveSpokeEntity('team_invitation', newInvite, {
+        name: newInvite.email,
+        slug: `invite-${newInvite.email.replace(/[^a-z0-9]+/g, '-')}-${Date.now()}`,
+    }).catch(() => {});
+
     const updatedInvites = [newInvite, ...invites];
     localStorage.setItem(STORAGE_KEYS.INVITATIONS, JSON.stringify(updatedInvites));
 
-    // Also add to members list as invited
     const members = await getMembers();
     const newMember = {
-        id: 'usr-' + Math.random().toString(36).substring(2, 9),
         name: name || email.split('@')[0],
         email: email.trim().toLowerCase(),
         role: role || 'member',
         department: department || 'General',
         status: 'invited',
         initials: (name ? name.split(' ').map(n => n[0]).join('').substring(0, 2) : email.substring(0, 2)).toUpperCase(),
-        avatarColor: 'from-indigo-600 to-cyan-600',
         joinedAt: new Date().toISOString(),
         lastActive: 'Invitation Pending'
     };
+    const savedMember = await saveSpokeEntity('team_member', newMember, {
+        name: newMember.name,
+        slug: `member-${newMember.email.replace(/[^a-z0-9]+/g, '-')}`,
+    }).catch(() => ({ ...newMember, id: 'usr-' + Date.now() }));
 
-    localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify([...members, newMember]));
+    localStorage.setItem(STORAGE_KEYS.MEMBERS, JSON.stringify([...members, savedMember]));
 
     await recordAuditLog({
         action: 'INVITATION_SENT',
-        actor: 'Admin User',
+        actor: actorEmail || 'Admin User',
         actorEmail,
-        target: `${email} (${role.toUpperCase()})`,
-        details: `Sent invitation token with role ${role.toUpperCase()} in ${department}`,
+        target: `${email} (${String(role || 'member').toUpperCase()})`,
+        details: `Sent invitation token with role ${String(role || 'member').toUpperCase()} in ${department || 'General'}`,
         severity: 'info'
     });
 
-    // Also auto-register in allowed access rules
     try {
-        await addAccessRule(email.trim().toLowerCase(), `${role.toUpperCase()} (Invited by ${actorEmail})`, actorEmail);
+        await addAccessRule(email.trim().toLowerCase(), `${String(role || 'member').toUpperCase()} (Invited by ${actorEmail || 'admin'})`, actorEmail);
     } catch (e) {
         console.warn('Failed to auto-register in allowed access', e);
     }
@@ -445,29 +330,34 @@ export async function inviteMember(inviteData, actorEmail = 'jish.nath@cloudbaud
  */
 export async function getInvitations() {
     try {
+        const rows = await listSpokeEntities('team_invitation', { limit: 200 });
+        if (Array.isArray(rows)) {
+            localStorage.setItem(STORAGE_KEYS.INVITATIONS, JSON.stringify(rows));
+            return rows;
+        }
+    } catch {}
+    try {
         const local = localStorage.getItem(STORAGE_KEYS.INVITATIONS);
         if (local) return JSON.parse(local);
-    } catch (e) {
-        console.warn('Failed to parse local invitations', e);
-    }
-    localStorage.setItem(STORAGE_KEYS.INVITATIONS, JSON.stringify(DEFAULT_INVITATIONS));
-    return DEFAULT_INVITATIONS;
+    } catch {}
+    return [];
 }
 
 /**
  * Revoke an invitation
  */
-export async function revokeInvitation(inviteId, actorEmail = 'jish.nath@cloudbaud.com') {
+export async function revokeInvitation(inviteId, actorEmail = '') {
     const invites = await getInvitations();
     const target = invites.find(i => i.id === inviteId);
     if (!target) throw new Error('Invitation not found');
 
+    await archiveSpokeEntity(inviteId, 'team_invitation').catch(() => {});
     const updated = invites.filter(i => i.id !== inviteId);
     localStorage.setItem(STORAGE_KEYS.INVITATIONS, JSON.stringify(updated));
 
     await recordAuditLog({
         action: 'INVITATION_REVOKED',
-        actor: 'Admin User',
+        actor: actorEmail || 'Admin User',
         actorEmail,
         target: target.email,
         details: `Revoked pending invitation token for ${target.email}`,
@@ -479,38 +369,19 @@ export async function revokeInvitation(inviteId, actorEmail = 'jish.nath@cloudba
 }
 
 /**
- * Get Allowed Access Rules (Supabase + Local fallback with robust merging)
+ * Get Allowed Access Rules from Spoke saas.entities (entity_type = 'allowed_access')
  */
 export async function getAllowedAccessRules() {
-    let supabaseRules = [];
+    let spokeRules = [];
     try {
-        const { data, error } = await supabase
-            .from('allowed_access')
-            .select('*')
-            .order('created_at', { ascending: false });
-
-        if (!error && Array.isArray(data)) {
-            supabaseRules = data;
-        }
+        const data = await listSpokeEntities('allowed_access', { limit: 200 });
+        if (Array.isArray(data)) spokeRules = data;
     } catch (err) {
-        console.warn('Supabase allowed_access fetch failed, using fallback', err);
+        console.warn('Spoke allowed_access fetch failed:', err);
     }
 
-    let localRules = [];
-    try {
-        const local = localStorage.getItem(STORAGE_KEYS.ALLOWED_ACCESS);
-        if (local) localRules = JSON.parse(local);
-    } catch (e) {}
-
-    const defaultRules = [
-        { id: 'rule-1', email_pattern: '@cloudbaud.com', description: 'Internal CloudBaud organization domain (Auto-login enabled)', created_at: new Date().toISOString() },
-        { id: 'rule-2', email_pattern: 'deepika.nath@gmail.com', description: 'Executive Co-Filer & Administrator', created_at: new Date().toISOString() },
-        { id: 'rule-3', email_pattern: 'david.ramsey.cpa@gmail.com', description: 'External CPA / Financial Advisor', created_at: new Date().toISOString() },
-        { id: 'rule-4', email_pattern: 'cloud9baud@gmail.com', description: 'CPA Access Test Account', created_at: new Date().toISOString() }
-    ];
-
     const map = new Map();
-    [...defaultRules, ...localRules, ...supabaseRules].forEach(rule => {
+    spokeRules.forEach(rule => {
         if (rule && rule.email_pattern) {
             map.set(rule.email_pattern.toLowerCase().trim(), rule);
         }
@@ -524,43 +395,28 @@ export async function getAllowedAccessRules() {
 /**
  * Add an Allowed Access Rule
  */
-export async function addAccessRule(pattern, description, actorEmail = 'jish.nath@cloudbaud.com') {
+export async function addAccessRule(pattern, description, actorEmail = '') {
     if (!pattern) throw new Error('Pattern is required');
     const cleanPattern = pattern.trim().toLowerCase();
 
-    // 1. Update local storage first so UI receives it immediately
-    let currentRules = [];
-    try {
-        const local = localStorage.getItem(STORAGE_KEYS.ALLOWED_ACCESS);
-        if (local) currentRules = JSON.parse(local);
-    } catch (e) {}
-
-    const newRule = {
-        id: 'rule-' + Math.random().toString(36).substring(2, 9),
-        email_pattern: cleanPattern,
-        description: description || 'Authorized via Teams Console',
-        created_at: new Date().toISOString()
-    };
-
-    const updated = [newRule, ...currentRules.filter(r => r.email_pattern?.toLowerCase().trim() !== cleanPattern)];
-    localStorage.setItem(STORAGE_KEYS.ALLOWED_ACCESS, JSON.stringify(updated));
-
-    // 2. Attempt Supabase sync
-    try {
-        const { error } = await supabase
-            .from('allowed_access')
-            .insert([{ email_pattern: cleanPattern, description: description || 'Authorized via Teams Console' }]);
-
-        if (error) {
-            console.warn('Supabase allowed_access notice:', error.message);
+    const saved = await saveSpokeEntity(
+        'allowed_access',
+        {
+            email_pattern: cleanPattern,
+            description: description || 'Authorized via Teams Console',
+            is_active: true,
+        },
+        {
+            name: cleanPattern,
+            slug: `access-${cleanPattern.replace(/[^a-z0-9]+/g, '-')}`,
         }
-    } catch (err) {
-        console.warn('Supabase insert failed, saved to local access policy', err);
-    }
+    );
+
+    const updated = await getAllowedAccessRules();
 
     await recordAuditLog({
         action: 'DOMAIN_RULE_ADDED',
-        actor: 'Admin User',
+        actor: actorEmail || 'Admin User',
         actorEmail,
         target: cleanPattern,
         details: `Allowed access pattern registered: ${cleanPattern} (${description || 'No description'})`,
@@ -568,46 +424,27 @@ export async function addAccessRule(pattern, description, actorEmail = 'jish.nat
     });
 
     window.dispatchEvent(new CustomEvent('cb-teams-update', { detail: { type: 'ACCESS_RULES' } }));
-    return updated;
+    return updated.length > 0 ? updated : [saved];
 }
 
 /**
- * Delete an Allowed Access Rule
+ * Archive an Allowed Access Rule (additive-only)
  */
-export async function deleteAccessRule(ruleId, pattern, actorEmail = 'jish.nath@cloudbaud.com') {
+export async function deleteAccessRule(ruleId, pattern, actorEmail = '') {
     const cleanPattern = (pattern || '').toLowerCase().trim();
-    if (cleanPattern === '@cloudbaud.com') {
-        throw new Error('Cannot delete primary organizational domain @cloudbaud.com');
+    if (cleanPattern === `@${APP_DOMAIN}`) {
+        throw new Error(`Cannot delete primary organizational domain @${APP_DOMAIN}`);
     }
 
-    try {
-        if (ruleId && !ruleId.startsWith('rule-')) {
-            await supabase
-                .from('allowed_access')
-                .delete()
-                .eq('id', ruleId);
-        } else if (cleanPattern) {
-            await supabase
-                .from('allowed_access')
-                .delete()
-                .eq('email_pattern', cleanPattern);
-        }
-    } catch (err) {
-        console.warn('Supabase delete failed', err);
+    if (ruleId) {
+        await archiveSpokeEntity(ruleId, 'allowed_access').catch(() => {});
     }
 
-    let currentRules = [];
-    try {
-        const local = localStorage.getItem(STORAGE_KEYS.ALLOWED_ACCESS);
-        if (local) currentRules = JSON.parse(local);
-    } catch (e) {}
-
-    const updated = currentRules.filter(r => r.email_pattern?.toLowerCase().trim() !== cleanPattern && r.id !== ruleId);
-    localStorage.setItem(STORAGE_KEYS.ALLOWED_ACCESS, JSON.stringify(updated));
+    const updated = await getAllowedAccessRules();
 
     await recordAuditLog({
         action: 'DOMAIN_RULE_DELETED',
-        actor: 'Admin User',
+        actor: actorEmail || 'Admin User',
         actorEmail,
         target: pattern || ruleId,
         details: `Revoked access pattern: ${pattern}`,
@@ -625,7 +462,7 @@ export async function getPermissionsMatrix() {
     try {
         const local = localStorage.getItem(STORAGE_KEYS.PERMISSIONS);
         if (local) return JSON.parse(local);
-    } catch (e) {}
+    } catch {}
     localStorage.setItem(STORAGE_KEYS.PERMISSIONS, JSON.stringify(DEFAULT_PERMISSIONS_MATRIX));
     return DEFAULT_PERMISSIONS_MATRIX;
 }
@@ -633,7 +470,7 @@ export async function getPermissionsMatrix() {
 /**
  * Update Permission Flag in Matrix
  */
-export async function updatePermission(roleId, moduleId, capability, value, actorEmail = 'jish.nath@cloudbaud.com') {
+export async function updatePermission(roleId, moduleId, capability, value, actorEmail = '') {
     if (roleId === 'owner') {
         throw new Error('Owner permissions are immutable system privileges');
     }
@@ -647,7 +484,7 @@ export async function updatePermission(roleId, moduleId, capability, value, acto
 
     await recordAuditLog({
         action: 'PERMISSION_OVERRIDDEN',
-        actor: 'Admin User',
+        actor: actorEmail || 'Admin User',
         actorEmail,
         target: `${roleId.toUpperCase()} -> ${moduleId}`,
         details: `Updated ${capability.toUpperCase()} to ${value ? 'GRANTED' : 'REVOKED'}`,
@@ -659,30 +496,44 @@ export async function updatePermission(roleId, moduleId, capability, value, acto
 }
 
 /**
- * Get Security Audit Logs
+ * Get Security Audit Logs from Spoke saas.events
  */
 export async function getAuditLogs() {
     try {
+        const events = await listSpokeEvents('team_audit', { limit: 100 });
+        if (Array.isArray(events) && events.length > 0) {
+            return events.map((ev) => ({
+                id: ev.id,
+                timestamp: ev.created_at,
+                ...(ev.payload || {}),
+            }));
+        }
+    } catch {}
+    try {
         const local = localStorage.getItem(STORAGE_KEYS.AUDIT_LOGS);
         if (local) return JSON.parse(local);
-    } catch (e) {}
-    localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(DEFAULT_AUDIT_LOGS));
-    return DEFAULT_AUDIT_LOGS;
+    } catch {}
+    return [];
 }
 
 /**
- * Record an audit log entry
+ * Record an audit log entry in append-only saas.events
  */
 export async function recordAuditLog(entry) {
     try {
-        const currentLogs = await getAuditLogs();
         const newLog = {
-            id: 'log-' + Math.floor(1000 + Math.random() * 9000),
+            id: 'log-' + Date.now(),
             timestamp: new Date().toISOString(),
             severity: 'info',
             ...entry
         };
-        const updated = [newLog, ...currentLogs].slice(0, 100); // keep last 100
+        await appendSpokeEvent({
+            event_type: 'team_audit',
+            entity_type: 'team_member',
+            payload: newLog,
+        }).catch(() => {});
+        const currentLogs = await getAuditLogs();
+        const updated = [newLog, ...currentLogs.filter((l) => l.id !== newLog.id)].slice(0, 100);
         localStorage.setItem(STORAGE_KEYS.AUDIT_LOGS, JSON.stringify(updated));
         window.dispatchEvent(new CustomEvent('cb-teams-update', { detail: { type: 'AUDIT_LOGS' } }));
         return newLog;

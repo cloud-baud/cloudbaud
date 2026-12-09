@@ -11,7 +11,7 @@ const AgentsPage = () => {
             {/* Hero Section */}
             <section className="py-20 px-4 sm:px-6 lg:px-8">
                 <div className="max-w-7xl mx-auto text-center">
-                    <div className="inline-block mb-6 px-4 py-1 rounded-full border border-brand-aqua text-xs uppercase tracking-wider">
+                    <div className="inline-block mb-6 px-4 py-1 rounded-full border border-brand-aqua text-xs">
                         <Sparkles className="inline h-3 w-3 mr-2" />
                         AI Agents That Work For You
                     </div>

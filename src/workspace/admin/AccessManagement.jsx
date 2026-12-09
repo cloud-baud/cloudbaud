@@ -5,6 +5,12 @@ import { Input } from '@/shared/ui/input';
 import { Card, CardHeader, CardTitle, CardContent } from '@/shared/ui/card';
 import { Trash2, UserPlus, Check, X, ShieldAlert } from 'lucide-react';
 import { useAuth } from '@/shared/contexts/AuthContext';
+import { hasHubAdminAccess } from '@/workspace/utils/rbac';
+import {
+    listSpokeEntities,
+    saveSpokeEntity,
+    archiveSpokeEntity,
+} from '@/shared/lib/spokeEntitiesClient';
 import { Alert, AlertDescription, AlertTitle } from '@/shared/ui/alert';
 
 const AccessManagement = () => {
@@ -15,8 +21,8 @@ const AccessManagement = () => {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
 
-    // Only allow specific admin to view this (client-side check, improved by RLS)
-    const isAdmin = user?.email?.toLowerCase() === 'jish.nath@cloudbaud.com';
+    // Role-based check backed by Hub UDM roles (enforced server-side by RLS)
+    const isAdmin = hasHubAdminAccess(user);
 
     useEffect(() => {
         if (isAdmin) {
@@ -29,12 +35,7 @@ const AccessManagement = () => {
     const fetchAccessList = async () => {
         try {
             setLoading(true);
-            const { data, error } = await supabase
-                .from('allowed_access')
-                .select('*')
-                .order('created_at', { ascending: false });
-
-            if (error) throw error;
+            const data = await listSpokeEntities('allowed_access', { limit: 200 });
             setAccessList(data || []);
         } catch (err) {
             console.error('Error fetching access list:', err);
@@ -49,13 +50,18 @@ const AccessManagement = () => {
         if (!newEmail) return;
 
         try {
-            const { error } = await supabase
-                .from('allowed_access')
-                .insert([
-                    { email_pattern: newEmail, description: description || 'Manually added' }
-                ]);
-
-            if (error) throw error;
+            await saveSpokeEntity(
+                'allowed_access',
+                {
+                    email_pattern: newEmail.trim(),
+                    description: description || 'Manually added',
+                    is_active: true,
+                },
+                {
+                    name: newEmail.trim(),
+                    slug: `access-${newEmail.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+                }
+            );
 
             setNewEmail('');
             setDescription('');
@@ -68,12 +74,7 @@ const AccessManagement = () => {
 
     const handleDeleteAccess = async (id) => {
         try {
-            const { error } = await supabase
-                .from('allowed_access')
-                .delete()
-                .eq('id', id);
-
-            if (error) throw error;
+            await archiveSpokeEntity(id, 'allowed_access');
             fetchAccessList();
         } catch (err) {
             console.error('Error deleting access:', err);
@@ -151,7 +152,7 @@ const AccessManagement = () => {
                         <div className="overflow-x-auto">
                             <table className="w-full text-left border-collapse">
                                 <thead>
-                                    <tr className="border-b border-slate-800 text-slate-400 text-sm uppercase">
+                                    <tr className="border-b border-slate-800 text-slate-400 text-sm">
                                         <th className="py-3 px-4">Pattern</th>
                                         <th className="py-3 px-4">Description</th>
                                         <th className="py-3 px-4 text-right">Actions</th>

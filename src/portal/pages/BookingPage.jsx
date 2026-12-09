@@ -234,7 +234,7 @@ const BookingPage = () => {
                                             <button onClick={() => setCurrentMonth(addMonths(currentMonth, 1))} className="p-1 hover:bg-slate-800 rounded text-slate-400 hover:text-white"><ChevronRight className="size-4" /></button>
                                         </div>
                                     </div>
-                                    <div className="flex justify-between mb-2 px-2 text-xs font-medium text-slate-500 uppercase tracking-widest">
+                                    <div className="flex justify-between mb-2 px-2 text-xs font-medium text-slate-500">
                                         <span>S</span><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span>
                                     </div>
                                     <div className="px-1">

@@ -19,8 +19,10 @@ import {
   replyGoogleDriveComment,
   setGoogleDriveCommentStatus,
   getStoredGoogleToken,
-  setStoredGoogleToken
+  setStoredGoogleToken,
+  extractSpreadsheetFileId
 } from '../services/googleCommentsSyncService';
+import { TAX_SHEET_URL } from '@/shared/lib/appConfig';
 
 /**
  * Intelligent simulation / AI assistant tax knowledge responses for CloudBot
@@ -107,17 +109,18 @@ export default function AnnotationReviewPanel({
     setCommentText('');
 
     // Outbound Live Sync to Google Drive
-    if (alsoSyncToGoogle && googleToken) {
+    const sheetFileId = extractSpreadsheetFileId(TAX_SHEET_URL);
+    if (alsoSyncToGoogle && googleToken && sheetFileId) {
       setIsGoogleSyncing(true);
       try {
         if (thread?.googleCommentId) {
-          await replyGoogleDriveComment('1QubZfLE5OC8RuhhljIBvj7dUeWN3UwefYxrtH0HSiGY', thread.googleCommentId, newComment.text, googleToken);
+          await replyGoogleDriveComment(sheetFileId, thread.googleCommentId, newComment.text, googleToken);
         } else {
-          await createGoogleDriveComment('1QubZfLE5OC8RuhhljIBvj7dUeWN3UwefYxrtH0HSiGY', newComment.text, targetCellAddress, googleToken);
+          await createGoogleDriveComment(sheetFileId, newComment.text, targetCellAddress, googleToken);
         }
         if (decision === 'accepted') {
           if (thread?.googleCommentId) {
-            await setGoogleDriveCommentStatus('1QubZfLE5OC8RuhhljIBvj7dUeWN3UwefYxrtH0HSiGY', thread.googleCommentId, true, googleToken);
+            await setGoogleDriveCommentStatus(sheetFileId, thread.googleCommentId, true, googleToken);
           }
         }
         setSyncFeedback('✓ Synced note directly to Google Sheet!');
@@ -167,7 +170,7 @@ export default function AnnotationReviewPanel({
 
         <div className="flex items-center gap-2">
           {/* Status badge */}
-          <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 ${
+          <span className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 ${
             status === 'accepted' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' :
             status === 'rejected' ? 'bg-red-500/20 text-red-400 border border-red-500/30' :
             'bg-amber-500/20 text-amber-300 border border-amber-500/30'
@@ -199,7 +202,7 @@ export default function AnnotationReviewPanel({
             {googleToken ? 'Connected (2-Way)' : 'Auth Required'}
           </span>
           {isGoogleSynced && (
-            <span className="text-[9px] bg-blue-500/20 text-blue-300 border border-blue-500/30 px-1 rounded font-mono">
+            <span className="text-[10px] bg-blue-500/20 text-blue-300 border border-blue-500/30 px-1 rounded font-mono">
               Live Anchored
             </span>
           )}
@@ -306,7 +309,7 @@ export default function AnnotationReviewPanel({
                 </div>
                 <div className="flex items-center gap-1.5">
                   {c.isGoogleSync && (
-                    <span className="text-[9px] px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono">
+                    <span className="text-[10px] px-1 py-0.2 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-mono">
                       Google Sync
                     </span>
                   )}
@@ -408,7 +411,7 @@ export default function AnnotationReviewPanel({
             </div>
 
             <p className="text-xs text-white/70 leading-relaxed">
-              Connect your Google OAuth Access Token to enable live 2-way comments between CloudBaud and your shared tax spreadsheet (<b>1QubZfLE5OC8RuhhljIBvj7dUeWN3UwefYxrtH0HSiGY</b>).
+              Connect your Google OAuth Access Token to enable live 2-way comments between CloudBaud and your configured tax spreadsheet.
             </p>
 
             <div className="space-y-1.5">
