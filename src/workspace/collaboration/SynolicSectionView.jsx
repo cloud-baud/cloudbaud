@@ -23,6 +23,7 @@ import {
   updateEntity,
   validateAndNormalizeTaxIds,
 } from '@/shared/lib/synolicPrimitives';
+import CorporateEntitiesWorkspace from '@/workspace/shared/CorporateEntitiesWorkspace';
 
 const ENTITY_STRUCTURE_OPTIONS = [
   'LLC',
@@ -276,8 +277,18 @@ export default function SynolicSectionView() {
         return combined.filter((r) => !['CLOSED_WON', 'CLOSED_LOST'].includes(String(r.status || '').toUpperCase()));
       }
     }
-    if (entityConfig.sectionKey === 'crm_accounts' && entityConfig.filter === 'key-accounts') {
-      return combined.filter((r) => r.data?.is_key_account === true || r.entity_type === 'partnership');
+    if (entityConfig.sectionKey === 'crm_accounts') {
+      const externalOnly = combined.filter(
+        (r) =>
+          !(
+            r.entity_type === 'organization' &&
+            (r.data?.kind === 'self_legal_entity' || r.data?.is_primary_entity === true)
+          )
+      );
+      if (entityConfig.filter === 'key-accounts') {
+        return externalOnly.filter((r) => r.data?.is_key_account === true || r.entity_type === 'partnership');
+      }
+      return externalOnly;
     }
     if (entityConfig.sectionKey === 'crm_contacts') {
       if (entityConfig.filter === 'leads') {
@@ -478,6 +489,23 @@ export default function SynolicSectionView() {
     }
   };
 
+  const isCorporateGovernance =
+    currentPath === '/collaboration/operations/legal/governance' ||
+    currentPath === '/collaboration/operations/legal/governance/entities' ||
+    activeNode?.nav_key === 'l3_ops_legal_governance' ||
+    activeNode?.nav_key === 'l4_ops_leg_gov_entities';
+
+  if (isCorporateGovernance) {
+    return (
+      <CorporateEntitiesWorkspace
+        mode="governance"
+        filterSlug="legal-entity"
+        headerTitle={activeNode?.label || 'Corporate Governance · Legal Entities'}
+        headerSubtitle={`${location.pathname} · source: saas.entities (organization · self_legal_entity, contact, contract)`}
+      />
+    );
+  }
+
   const HeaderIcon = entityConfig?.icon || Layers;
 
   return (
@@ -509,22 +537,36 @@ export default function SynolicSectionView() {
                 {primaryRows.length.toLocaleString()} records
               </span>
               {entityConfig.sectionKey === 'crm_accounts' && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAddCompany((v) => !v);
-                    setAddError('');
-                  }}
-                  className="px-2 py-1 rounded border text-xs flex items-center gap-1 cursor-pointer hover:opacity-85"
-                  style={{
-                    borderColor: 'var(--border)',
-                    background: showAddCompany ? 'var(--accent-soft)' : 'var(--bg-secondary)',
-                    color: showAddCompany ? 'var(--accent)' : 'var(--text-primary)',
-                  }}
-                >
-                  <Plus className="w-3 h-3" />
-                  <span>Add Company</span>
-                </button>
+                <>
+                  <Link
+                    to="/collaboration/operations/legal/governance/entities"
+                    className="px-2 py-1 rounded border text-xs flex items-center gap-1 hover:opacity-85"
+                    style={{
+                      borderColor: 'var(--border)',
+                      background: 'var(--bg-secondary)',
+                      color: 'var(--accent)',
+                    }}
+                  >
+                    <Building2 className="w-3 h-3" />
+                    <span>Own Entity (CloudBaud, LLC) → Corporate Governance</span>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddCompany((v) => !v);
+                      setAddError('');
+                    }}
+                    className="px-2 py-1 rounded border text-xs flex items-center gap-1 cursor-pointer hover:opacity-85"
+                    style={{
+                      borderColor: 'var(--border)',
+                      background: showAddCompany ? 'var(--accent-soft)' : 'var(--bg-secondary)',
+                      color: showAddCompany ? 'var(--accent)' : 'var(--text-primary)',
+                    }}
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add Company</span>
+                  </button>
+                </>
               )}
               <button
                 type="button"
@@ -1075,11 +1117,18 @@ export default function SynolicSectionView() {
                       View Contacts
                     </Link>
                     <Link
+                      to="/collaboration/operations/legal/governance/entities"
+                      className="px-2.5 py-1 rounded border text-xs"
+                      style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    >
+                      CloudBaud, LLC Profile
+                    </Link>
+                    <Link
                       to="/collaboration/sales-marketing/crm/accounts"
                       className="px-2.5 py-1 rounded border text-xs"
                       style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                     >
-                      Manage Company Tax IDs
+                      Partner Accounts (CRM)
                     </Link>
                   </div>
                 </div>

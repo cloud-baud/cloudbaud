@@ -162,7 +162,7 @@ if (!VERIFY_ONLY) {
     body: NAV_NODES.map((n) => ({
       app_slug: APP_SLUG,
       ...n,
-      ...(n.data.parent_id === 'settings_cat_general' ? { parent_id: catGeneralId } : {}),
+      parent_id: n.data.parent_id === 'settings_cat_general' ? catGeneralId : null,
     })),
   });
 

@@ -3,6 +3,7 @@ import { useNavigate, useParams } from 'react-router-dom';
 import {
   Bot,
   Boxes,
+  Building2,
   Check,
   Copy,
   Database,
@@ -19,6 +20,7 @@ import {
 import { ThemeBrandingWorkspace } from 'synolic.core/blueprints';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { supabaseHub } from '@/shared/lib/supabase';
+import CorporateEntitiesWorkspace from '@/workspace/shared/CorporateEntitiesWorkspace';
 import SettingsNavigationPage from './SettingsNavigationPage';
 
 const BLADE_META = {
@@ -31,6 +33,18 @@ const BLADE_META = {
       { label: 'Account Info', slug: 'account-info' },
       { label: 'Credentials', slug: 'credentials' },
       { label: 'Session History', slug: 'session-history' },
+    ],
+  },
+  company: {
+    label: 'Company Profile',
+    category: 'General',
+    icon: Building2,
+    adminOnly: false,
+    filters: [
+      { label: 'Legal Entity', slug: 'legal-entity' },
+      { label: 'Tax IDs (UBI & EIN)', slug: 'tax-ids' },
+      { label: 'Officers & Signatories', slug: 'officers' },
+      { label: 'All Owned Entities', slug: 'owned-entities' },
     ],
   },
   theme: {
@@ -214,6 +228,14 @@ export default function CloudBaudSettingsPage() {
     return (
       <div className="flex-1 min-h-0 flex flex-col">
         <SettingsNavigationPage scopeFilter={navScopeFilter} />
+      </div>
+    );
+  }
+
+  if (activeBlade === 'company') {
+    return (
+      <div className="flex-1 min-h-0 flex flex-col">
+        <CorporateEntitiesWorkspace mode="settings" filterSlug={activeFilterObj.slug} />
       </div>
     );
   }

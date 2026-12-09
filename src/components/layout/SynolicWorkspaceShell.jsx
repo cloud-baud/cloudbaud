@@ -5,6 +5,7 @@ import {
   Bell,
   Bot,
   Boxes,
+  Building2,
   ChevronLeft,
   ChevronRight,
   Database,
@@ -49,6 +50,7 @@ const L4_COLLAPSED_KEY = 'synolic_cbdc_l4_collapsed';
 
 const SETTINGS_BLADE_ICONS = {
   profile: User,
+  company: Building2,
   theme: Palette,
   navigation: GitBranch,
   primitives: Boxes,
@@ -73,6 +75,16 @@ const SETTINGS_CATEGORIES_FALLBACK = [
           { label: 'Account Info', slug: 'account-info' },
           { label: 'Credentials', slug: 'credentials' },
           { label: 'Session History', slug: 'session-history' },
+        ],
+      },
+      {
+        key: 'company',
+        label: 'Company Profile',
+        filters: [
+          { label: 'Legal Entity', slug: 'legal-entity' },
+          { label: 'Tax IDs (UBI & EIN)', slug: 'tax-ids' },
+          { label: 'Officers & Signatories', slug: 'officers' },
+          { label: 'All Owned Entities', slug: 'owned-entities' },
         ],
       },
       {
