@@ -1815,7 +1815,7 @@ const TaxMultiYearSummary = () => {
 
                             {/* Tab Content */}
                             <div className="flex-1 overflow-hidden relative">
-                                {activeRightTab === 'chat' && <WorkspaceChat />}
+                                {activeRightTab === 'chat' && <WorkspaceChat workspaceId="finance" className="h-full" />}
                                 {activeRightTab === 'agent' && (
                                     <div className="flex flex-col h-full">
                                         <OllamaChatPanel

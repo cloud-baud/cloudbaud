@@ -422,6 +422,242 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
       return { status: 200, body: { ok: true, items } };
     }
 
+    if (kind === 'workspace_members') {
+      const wsSlug = String(parsedUrl.searchParams.get('workspace') || '').trim().toLowerCase();
+      if (!wsSlug || !SLUG_RE.test(wsSlug)) {
+        return { status: 400, body: { ok: false, error: 'Valid workspace query parameter is required.' } };
+      }
+
+      const wsRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&limit=1&select=id,slug,name,data`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      if (!wsRes.ok) {
+        return { status: wsRes.status, body: { ok: false, error: 'Workspace lookup failed.' } };
+      }
+      const wsRows = (await wsRes.json()) || [];
+      const ws = wsRows[0];
+      if (!ws?.id) {
+        return { status: 200, body: { ok: true, workspace: wsSlug, items: [] } };
+      }
+
+      const isPublicJobWs = String(ws.data?.workspace_kind || '').toLowerCase() === 'job_application';
+      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
+      if (!isPublicJobWs && !caller.ok) {
+        return { status: caller.status, body: { ok: false, error: caller.error } };
+      }
+      const includeEmail = Boolean(caller.ok);
+
+      const relRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(appSlug)}&to_entity_id=eq.${encodeURIComponent(ws.id)}&relationship_type=in.(member_of,invited_to)&is_active=eq.true&select=from_entity_id,relationship_type,metadata,created_at`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      const rels = relRes.ok ? ((await relRes.json()) || []) : [];
+      const memberIds = [...new Set(rels.map((r) => r.from_entity_id).filter(Boolean))];
+
+      const entityById = new Map();
+      if (memberIds.length > 0) {
+        const entRes = await fetch(
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&id=in.(${memberIds.join(',')})&is_active=eq.true&select=id,entity_type,slug,name,status,data`,
+          { headers: spokeHeaders(cfg.spokeKey, false) }
+        );
+        if (entRes.ok) {
+          for (const e of (await entRes.json()) || []) entityById.set(e.id, e);
+        }
+      }
+
+      const items = [];
+      const seenKey = new Set();
+      for (const rel of rels) {
+        const ent = entityById.get(rel.from_entity_id);
+        const email = String(ent?.data?.email || rel.metadata?.email || '').trim().toLowerCase();
+        const rawName = String(ent?.data?.full_name || ent?.data?.display_name || ent?.name || email || '').trim();
+        const displayName =
+          !includeEmail && rawName.includes('@')
+            ? rawName.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+            : rawName || 'Workspace Member';
+        const dedupeKey = email || ent?.id || rel.from_entity_id;
+        if (!dedupeKey || seenKey.has(dedupeKey)) continue;
+        seenKey.add(dedupeKey);
+        const access = String(rel.metadata?.access || (rel.relationship_type === 'invited_to' ? 'invited' : 'member')).toLowerCase();
+        items.push({
+          id: ent?.id || rel.from_entity_id,
+          name: displayName,
+          email: includeEmail ? email : undefined,
+          access,
+          role: String(rel.metadata?.role || ent?.data?.role || access),
+          status: rel.relationship_type === 'invited_to' ? 'INVITED' : String(ent?.status || 'ACTIVE'),
+        });
+      }
+
+      // Also include pending invite entities scoped to this workspace slug
+      const invRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=in.(invite,workspace_invite,member_invite)&is_active=eq.true&select=id,slug,name,status,data`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      if (invRes.ok) {
+        for (const inv of (await invRes.json()) || []) {
+          const invWs = String(inv.data?.workspace_slug || inv.data?.workspace || '').trim().toLowerCase();
+          if (invWs !== wsSlug) continue;
+          const email = String(inv.data?.email || inv.data?.invitee_email || '').trim().toLowerCase();
+          const dedupeKey = email || inv.id;
+          if (seenKey.has(dedupeKey)) continue;
+          seenKey.add(dedupeKey);
+          const rawName = String(inv.data?.name || inv.name || email || 'Invited Collaborator').trim();
+          items.push({
+            id: inv.id,
+            name: !includeEmail && rawName.includes('@') ? rawName.split('@')[0] : rawName,
+            email: includeEmail ? email : undefined,
+            access: 'invited',
+            role: String(inv.data?.role || 'collaborator'),
+            status: String(inv.status || 'INVITED'),
+          });
+        }
+      }
+
+      return { status: 200, body: { ok: true, workspace: wsSlug, items } };
+    }
+
+    if (kind === 'workspace_availability') {
+      const wsSlug = String(parsedUrl.searchParams.get('workspace') || '').trim().toLowerCase();
+      if (!wsSlug || !SLUG_RE.test(wsSlug)) {
+        return { status: 400, body: { ok: false, error: 'Valid workspace query parameter is required.' } };
+      }
+
+      const DEFAULT_OWNER_EMAIL = 'jish.nath@cloudbaud.com';
+      const DEFAULT_OWNER_NAME = 'Jishnu Nath';
+      const DEFAULT_RULES = {
+        timezone: 'America/Los_Angeles',
+        working_days: [1, 2, 3, 4, 5],
+        start_hour: 9,
+        end_hour: 17,
+        slot_increment_minutes: 30,
+        buffer_minutes: 0,
+        min_notice_hours: 2,
+        window_days: 21,
+        durations_minutes: [15, 30, 45],
+      };
+
+      let ownerEmail = DEFAULT_OWNER_EMAIL;
+      let ownerName = DEFAULT_OWNER_NAME;
+      let ownerAccountId = null;
+
+      // 1. Resolve workspace and its owner via saas.relationships (member_of, access = 'owner')
+      const wsRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&limit=1&select=id,slug,name,data`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      const wsRows = wsRes.ok ? ((await wsRes.json()) || []) : [];
+      const ws = wsRows[0] || null;
+      if (ws?.data?.owner_email) {
+        ownerEmail = String(ws.data.owner_email).trim().toLowerCase();
+      }
+      if (ws?.data?.owner_name) {
+        ownerName = String(ws.data.owner_name).trim();
+      }
+
+      if (ws?.id) {
+        const relRes = await fetch(
+          `${cfg.spokeUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(appSlug)}&to_entity_id=eq.${encodeURIComponent(ws.id)}&relationship_type=eq.member_of&is_active=eq.true&select=from_entity_id,metadata`,
+          { headers: spokeHeaders(cfg.spokeKey, false) }
+        );
+        const rels = relRes.ok ? ((await relRes.json()) || []) : [];
+        const ownerRel =
+          rels.find((r) => String(r.metadata?.access || '').toLowerCase() === 'owner') ||
+          rels.find((r) => String(r.metadata?.role || '').toLowerCase() === 'owner') ||
+          null;
+        if (ownerRel?.from_entity_id) {
+          ownerAccountId = ownerRel.from_entity_id;
+          const acctRes = await fetch(
+            `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&id=eq.${encodeURIComponent(ownerAccountId)}&is_active=eq.true&limit=1&select=id,slug,name,data`,
+            { headers: spokeHeaders(cfg.spokeKey, false) }
+          );
+          const acct = acctRes.ok ? ((await acctRes.json()) || [])[0] : null;
+          const resolvedEmail = String(acct?.data?.email || ownerRel.metadata?.email || '').trim().toLowerCase();
+          if (resolvedEmail) ownerEmail = resolvedEmail;
+          const resolvedName = String(acct?.data?.full_name || acct?.data?.display_name || acct?.name || '').trim();
+          if (resolvedName && !resolvedName.includes('@')) ownerName = resolvedName;
+        }
+      }
+
+      // 2. Load owner's booking_availability rules from saas.entities
+      const availRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.booking_availability&is_active=eq.true&limit=100&select=id,slug,name,data`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      const availRows = availRes.ok ? ((await availRes.json()) || []) : [];
+      const matchedAvail =
+        availRows.find((row) => String(row.data?.owner_email || '').trim().toLowerCase() === ownerEmail) ||
+        availRows.find((row) => ownerAccountId && String(row.data?.owner_id || '') === String(ownerAccountId)) ||
+        availRows[0] ||
+        null;
+
+      const rules = {
+        ...DEFAULT_RULES,
+        ...(matchedAvail?.data || {}),
+      };
+      if (matchedAvail?.data?.owner_name && ownerName === DEFAULT_OWNER_NAME) {
+        ownerName = String(matchedAvail.data.owner_name).trim();
+      }
+
+      // 3. Load sanitized busy slots (only start_time & end_time, never private titles/notes)
+      const nowMs = Date.now() - 24 * 60 * 60 * 1000;
+      const busyRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=in.(calendar_busy_slot,calendar_event)&is_active=eq.true&limit=500&select=entity_type,data`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      const busyRows = busyRes.ok ? ((await busyRes.json()) || []) : [];
+      const busySlots = [];
+      for (const row of busyRows) {
+        const d = row.data || {};
+        if (!d.start_time || !d.end_time) continue;
+        const endMs = new Date(d.end_time).getTime();
+        if (!Number.isFinite(endMs) || endMs < nowMs) continue;
+        const rowOwner = String(d.owner_email || d.host_email || '').trim().toLowerCase();
+        const rowUser = String(d.user_email || '').trim().toLowerCase();
+        const rowWs = String(d.workspace_slug || '').trim().toLowerCase();
+        const matchesOwner =
+          !rowOwner ||
+          rowOwner === ownerEmail ||
+          rowUser === ownerEmail ||
+          (rowWs && rowWs === wsSlug);
+        if (!matchesOwner) continue;
+        busySlots.push({
+          start_time: d.start_time,
+          end_time: d.end_time,
+        });
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          workspace: wsSlug,
+          owner: {
+            name: ownerName,
+            email: ownerEmail,
+          },
+          availability: {
+            id: matchedAvail?.id || null,
+            timezone: String(rules.timezone || 'America/Los_Angeles'),
+            working_days: Array.isArray(rules.working_days) ? rules.working_days : DEFAULT_RULES.working_days,
+            start_hour: Number.isFinite(Number(rules.start_hour)) ? Number(rules.start_hour) : 9,
+            end_hour: Number.isFinite(Number(rules.end_hour)) ? Number(rules.end_hour) : 17,
+            slot_increment_minutes: Number.isFinite(Number(rules.slot_increment_minutes))
+              ? Number(rules.slot_increment_minutes)
+              : 30,
+            buffer_minutes: Number.isFinite(Number(rules.buffer_minutes)) ? Number(rules.buffer_minutes) : 0,
+            min_notice_hours: Number.isFinite(Number(rules.min_notice_hours)) ? Number(rules.min_notice_hours) : 2,
+            window_days: Number.isFinite(Number(rules.window_days)) ? Number(rules.window_days) : 21,
+            durations_minutes: Array.isArray(rules.durations_minutes)
+              ? rules.durations_minutes
+              : DEFAULT_RULES.durations_minutes,
+          },
+          busySlots,
+        },
+      };
+    }
+
     const entityType = String(parsedUrl.searchParams.get('entity_type') || '').trim();
     if (!entityType) {
       return { status: 400, body: { ok: false, error: 'entity_type query parameter is required.' } };

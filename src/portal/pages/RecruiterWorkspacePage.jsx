@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import {
   FileText,
@@ -25,8 +25,15 @@ import {
   Printer,
   Maximize2,
   FileCheck2,
+  ChevronLeft,
+  ChevronRight,
+  UserCheck,
+  Globe,
+  ExternalLink,
+  ArrowLeft,
 } from 'lucide-react';
 import { listSpokeEntities, updateSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
+import { BookingService } from '@/workspace/services/calendarService';
 import { useAuth } from '@/shared/contexts/AuthContext';
 
 const TOPIC_OPTIONS = [
@@ -36,7 +43,128 @@ const TOPIC_OPTIONS = [
   'Share Next Steps / Feedback',
 ];
 
-const DURATION_OPTIONS = ['15 min Intro Call', '30 min Deep Dive', '45 min Architecture Screen'];
+const DURATION_OPTIONS = [
+  { minutes: 15, label: '15 min', title: '15 min Intro Call' },
+  { minutes: 30, label: '30 min', title: '30 min Deep Dive' },
+  { minutes: 45, label: '45 min', title: '45 min Architecture Screen' },
+];
+
+const WEEKDAY_LABELS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+
+function toDateKey(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function zonedWallTimeToUtcDate(year, month1, day, hour, minute, timeZone) {
+  const utcGuess = Date.UTC(year, month1 - 1, day, hour, minute, 0);
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    }).formatToParts(new Date(utcGuess));
+    const map = {};
+    for (const p of parts) {
+      if (p.type !== 'literal') map[p.type] = Number(p.value);
+    }
+    const tzAsUtc = Date.UTC(map.year, map.month - 1, map.day, map.hour, map.minute, 0);
+    return new Date(utcGuess + (utcGuess - tzAsUtc));
+  } catch {
+    return new Date(year, month1 - 1, day, hour, minute, 0);
+  }
+}
+
+function getLocalTzShort(date = new Date()) {
+  try {
+    const parts = new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' }).formatToParts(date);
+    return parts.find((p) => p.type === 'timeZoneName')?.value || 'Local';
+  } catch {
+    return 'Local';
+  }
+}
+
+function formatSlotTime(date) {
+  return date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+}
+
+function formatSlotWithZone(start, end) {
+  const dateLabel = start.toLocaleDateString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+  const startStr = start.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const endStr = end.toLocaleTimeString(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  });
+  return `${dateLabel} · ${startStr} – ${endStr}`;
+}
+
+function computeSlotsByLocalDate(availability, busySlots, durationMinutes) {
+  if (!availability) return {};
+  const tz = availability.timezone || 'America/Los_Angeles';
+  const workingDays = new Set(
+    Array.isArray(availability.working_days) ? availability.working_days.map(Number) : [1, 2, 3, 4, 5]
+  );
+  const startHour = Number.isFinite(Number(availability.start_hour)) ? Number(availability.start_hour) : 9;
+  const endHour = Number.isFinite(Number(availability.end_hour)) ? Number(availability.end_hour) : 17;
+  const stepMin = Math.max(15, Number(availability.slot_increment_minutes) || 30);
+  const bufferMs = Math.max(0, Number(availability.buffer_minutes) || 0) * 60 * 1000;
+  const minNoticeMs = Math.max(0, Number(availability.min_notice_hours) || 2) * 60 * 60 * 1000;
+  const windowDays = Math.min(45, Math.max(7, Number(availability.window_days) || 21));
+  const durationMs = Math.max(15, Number(durationMinutes) || 30) * 60 * 1000;
+  const earliestMs = Date.now() + minNoticeMs;
+
+  const parsedBusy = (Array.isArray(busySlots) ? busySlots : [])
+    .map((b) => ({
+      start: new Date(b.start_time).getTime() - bufferMs,
+      end: new Date(b.end_time).getTime() + bufferMs,
+    }))
+    .filter((b) => Number.isFinite(b.start) && Number.isFinite(b.end) && b.end > b.start);
+
+  const byDate = {};
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  for (let offset = 0; offset <= windowDays; offset += 1) {
+    const refDate = new Date(today.getTime() + offset * 86400000);
+    const y = refDate.getFullYear();
+    const m = refDate.getMonth() + 1;
+    const d = refDate.getDate();
+    if (!workingDays.has(refDate.getDay())) continue;
+
+    const dayStart = zonedWallTimeToUtcDate(y, m, d, startHour, 0, tz);
+    const dayEnd = zonedWallTimeToUtcDate(y, m, d, endHour, 0, tz);
+
+    for (let cursor = dayStart.getTime(); cursor + durationMs <= dayEnd.getTime(); cursor += stepMin * 60 * 1000) {
+      if (cursor < earliestMs) continue;
+      const slotEnd = cursor + durationMs;
+      const conflict = parsedBusy.some((b) => cursor < b.end && slotEnd > b.start);
+      if (conflict) continue;
+
+      const startDate = new Date(cursor);
+      const endDate = new Date(slotEnd);
+      const key = toDateKey(startDate);
+      if (!byDate[key]) byDate[key] = [];
+      byDate[key].push({
+        iso: startDate.toISOString(),
+        start: startDate,
+        end: endDate,
+      });
+    }
+  }
+
+  return byDate;
+}
 
 export default function RecruiterWorkspacePage() {
   const { roleSlug } = useParams();
@@ -53,15 +181,31 @@ export default function RecruiterWorkspacePage() {
   const [linkedDeal, setLinkedDeal] = useState(null);
   const [advancingDeal, setAdvancingDeal] = useState(false);
 
-  // Right-panel active tab synced with ?tab=resume|alignment|qa|schedule
+  // Left-panel active tab synced with ?tab=alignment|qa|schedule|linkedin
   const tabFromUrl = searchParams.get('tab');
   const activeTab =
-    tabFromUrl === 'qa' || tabFromUrl === 'schedule' || tabFromUrl === 'alignment'
+    tabFromUrl === 'qa' || tabFromUrl === 'schedule' || tabFromUrl === 'alignment' || tabFromUrl === 'linkedin'
       ? tabFromUrl
       : 'alignment';
   const setActiveTab = (nextTab) => {
     setSearchParams({ tab: nextTab }, { replace: true });
   };
+
+  // Hydrate LinkedIn's official profile badge script when the LinkedIn left-split tab is active
+  useEffect(() => {
+    if (activeTab !== 'linkedin') return;
+    const existing = document.querySelector('script[data-linkedin-badge-script="true"]');
+    if (existing) existing.remove();
+    const script = document.createElement('script');
+    script.src = 'https://platform.linkedin.com/badges/js/profile.js';
+    script.async = true;
+    script.defer = true;
+    script.dataset.linkedinBadgeScript = 'true';
+    document.body.appendChild(script);
+    return () => {
+      script.remove();
+    };
+  }, [activeTab]);
 
   // Vertical 2-panel split state (left workbench width % on desktop; right is always Word/PDF viewer)
   const splitRef = useRef(null);
@@ -89,17 +233,42 @@ export default function RecruiterWorkspacePage() {
   const [noteStatus, setNoteStatus] = useState('idle');
   const [noteError, setNoteError] = useState('');
 
-  // Schedule request form state
+  // Schedule interview (Calendly-style owner availability) state
+  const knownEmail = String(user?.email || '').trim();
+  const knownName = String(
+    user?.user_metadata?.full_name ||
+      user?.user_metadata?.name ||
+      user?.name ||
+      (knownEmail
+        ? knownEmail
+            .split('@')[0]
+            .replace(/[._-]+/g, ' ')
+            .replace(/\b\w/g, (c) => c.toUpperCase())
+        : '')
+  ).trim();
+  const hasKnownIdentity = Boolean(knownEmail);
+
+  const [schedDuration, setSchedDuration] = useState(30);
+  const [availabilityOwner, setAvailabilityOwner] = useState({
+    name: 'Jishnu Nath',
+    email: 'jish.nath@cloudbaud.com',
+  });
+  const [availabilityRules, setAvailabilityRules] = useState(null);
+  const [busySlots, setBusySlots] = useState([]);
+  const [loadingAvailability, setLoadingAvailability] = useState(true);
+  const [calendarMonth, setCalendarMonth] = useState(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
+  const [selectedDateKey, setSelectedDateKey] = useState('');
+  const [selectedSlot, setSelectedSlot] = useState(null);
   const [schedForm, setSchedForm] = useState({
     name: '',
     email: '',
-    duration: DURATION_OPTIONS[0],
-    preferredDay: '',
-    preferredWindow: 'Morning (9am–12pm PT)',
-    timezone: 'PT (Pacific)',
     notes: '',
     website: '', // honeypot
   });
+  const [bookedConfirmation, setBookedConfirmation] = useState(null);
   const [schedStatus, setSchedStatus] = useState('idle');
   const [schedError, setSchedError] = useState('');
 
@@ -183,6 +352,70 @@ export default function RecruiterWorkspacePage() {
       }
     };
   }, [role]);
+
+  // Load workspace owner's booking availability & sanitized busy slots from CBDC Spoke
+  useEffect(() => {
+    if (!roleSlug) return;
+    let active = true;
+    setLoadingAvailability(true);
+    fetch(`/api/entities?kind=workspace_availability&workspace=${encodeURIComponent(roleSlug)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (!active || !payload?.ok) return;
+        if (payload.owner?.email) {
+          setAvailabilityOwner({
+            name: payload.owner.name || 'Workspace Owner',
+            email: payload.owner.email,
+          });
+        }
+        setAvailabilityRules(payload.availability || null);
+        setBusySlots(Array.isArray(payload.busySlots) ? payload.busySlots : []);
+      })
+      .catch(() => {
+        if (!active) return;
+        setAvailabilityRules({
+          timezone: 'America/Los_Angeles',
+          working_days: [1, 2, 3, 4, 5],
+          start_hour: 9,
+          end_hour: 17,
+          slot_increment_minutes: 30,
+          buffer_minutes: 0,
+          min_notice_hours: 2,
+          window_days: 21,
+        });
+      })
+      .finally(() => {
+        if (active) setLoadingAvailability(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [roleSlug]);
+
+  const slotsByDate = useMemo(
+    () => computeSlotsByLocalDate(availabilityRules, busySlots, schedDuration),
+    [availabilityRules, busySlots, schedDuration]
+  );
+
+  const availableDateKeys = useMemo(() => Object.keys(slotsByDate).sort(), [slotsByDate]);
+
+  // Auto-select earliest available day when availability loads or duration changes
+  useEffect(() => {
+    if (availableDateKeys.length === 0) {
+      setSelectedDateKey('');
+      setSelectedSlot(null);
+      return;
+    }
+    if (!selectedDateKey || !slotsByDate[selectedDateKey]?.length) {
+      const firstKey = availableDateKeys[0];
+      setSelectedDateKey(firstKey);
+      setSelectedSlot(null);
+      const [y, m] = firstKey.split('-').map(Number);
+      if (y && m) {
+        setCalendarMonth(new Date(y, m - 1, 1));
+      }
+    }
+  }, [availableDateKeys, selectedDateKey, slotsByDate]);
 
   // Internal admin only: load linked Sales Pipeline deal (NEVER fetched or rendered for recruiters)
   useEffect(() => {
@@ -302,25 +535,74 @@ export default function RecruiterWorkspacePage() {
 
   const handleScheduleSubmit = async (e) => {
     e.preventDefault();
+    if (!selectedSlot) {
+      setSchedStatus('error');
+      setSchedError('Please choose an available time slot first.');
+      return;
+    }
+    const attendeeName = (hasKnownIdentity ? knownName : schedForm.name).trim();
+    const attendeeEmail = (hasKnownIdentity ? knownEmail : schedForm.email).trim();
+    if (!attendeeName || !attendeeEmail) {
+      setSchedStatus('error');
+      setSchedError('Please provide your name and work email.');
+      return;
+    }
+
     setSchedStatus('submitting');
     setSchedError('');
-    const preferredTime = `${schedForm.duration} · ${schedForm.preferredDay || 'Flexible date'} · ${schedForm.preferredWindow} (${schedForm.timezone})`;
+    const formattedWindow = formatSlotWithZone(selectedSlot.start, selectedSlot.end);
+    const durationMeta = DURATION_OPTIONS.find((d) => d.minutes === schedDuration) || DURATION_OPTIONS[1];
     try {
-      await submitToEndpoint({
-        roleSlug: role.slug,
-        roleTitle: `${role.roleTitle} — ${role.company}`,
-        name: schedForm.name,
-        email: schedForm.email,
-        company: role.company,
-        topic: `Interview Request: ${schedForm.duration}`,
-        preferredTime,
-        message: schedForm.notes || `Requested ${preferredTime}`,
-        website: schedForm.website,
+      await BookingService.createBooking({
+        name: attendeeName,
+        email: attendeeEmail,
+        notes: schedForm.notes,
+        startTime: selectedSlot.start.toISOString(),
+        endTime: selectedSlot.end.toISOString(),
+        ownerEmail: availabilityOwner.email,
+        workspaceSlug: role.slug,
+        durationMinutes: schedDuration,
+        title: `${role.company} — ${role.roleTitle} (${durationMeta.label})`,
       });
+
+      // Notify workspace owner via email endpoint (best-effort)
+      try {
+        await submitToEndpoint({
+          roleSlug: role.slug,
+          roleTitle: `${role.roleTitle} — ${role.company}`,
+          name: attendeeName,
+          email: attendeeEmail,
+          company: role.company,
+          ownerEmail: availabilityOwner.email,
+          topic: `Interview Booked: ${durationMeta.title}`,
+          preferredTime: formattedWindow,
+          message: schedForm.notes || `Booked ${durationMeta.title} for ${formattedWindow}`,
+          website: schedForm.website,
+        });
+      } catch {
+        // Booking is already persisted in CBDC-SPOKE saas.entities; email notification is best-effort
+      }
+
+      setBusySlots((prev) => [
+        ...prev,
+        {
+          start_time: selectedSlot.start.toISOString(),
+          end_time: selectedSlot.end.toISOString(),
+        },
+      ]);
+      setBookedConfirmation({
+        formattedWindow,
+        durationLabel: durationMeta.title,
+        attendeeEmail,
+        ownerName: availabilityOwner.name,
+        ownerEmail: availabilityOwner.email,
+      });
+      setSelectedSlot(null);
+      setSchedForm((prev) => ({ ...prev, notes: '' }));
       setSchedStatus('sent');
     } catch (err) {
       setSchedStatus('error');
-      setSchedError(err.message || 'Could not send interview request right now.');
+      setSchedError(err.message || 'Could not confirm your booking right now.');
     }
   };
 
@@ -330,22 +612,31 @@ export default function RecruiterWorkspacePage() {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col w-full text-slate-100 selection:bg-cyan-500/30">
-      {/* Compact Top Workspace Strip */}
+      {/* Single Compact Document Header Bar (L3 navigation stays strictly in the Left Rail) */}
       <div
-        className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-3 shrink-0"
+        className="h-10 px-3 border-b flex items-center justify-between gap-3 shrink-0 overflow-x-auto no-scrollbar"
         style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
       >
         <div className="flex items-center gap-2.5 min-w-0">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-violet-500/15 border border-violet-400/30 text-violet-300 text-xs font-medium shrink-0">
-            <Sparkles className="w-3 h-3" />
-            Candidate Workspace
+          <span className="inline-flex items-center gap-1.5 text-xs text-slate-300 truncate min-w-0">
+            <Sparkles className="w-3.5 h-3.5 text-violet-300 shrink-0" />
+            <strong className="text-white">Jishnu Nath</strong>
+            <span className="text-slate-500">&bull;</span>
+            <strong className="text-cyan-300">{role.company}</strong>
+            <span className="text-slate-400 truncate">({role.roleTitle})</span>
           </span>
-          <span className="text-xs sm:text-sm text-slate-200 truncate">
-            <strong className="text-white">Jishnu Nath</strong> &bull; Prepared for{' '}
-            <strong className="text-cyan-300">{role.company}</strong> ({role.roleTitle})
-          </span>
+          <span className="h-4 w-px bg-white/10 hidden lg:inline-block shrink-0" />
+          <div className="hidden lg:flex items-center gap-1.5 text-xs text-slate-300 min-w-0">
+            <FileText className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span className="truncate max-w-[220px] font-medium">{role.resumeFilename}</span>
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/25 text-[10px] font-medium text-emerald-300 shrink-0">
+              <FileCheck2 className="w-3 h-3" />
+              PDF &bull; 2p &bull; ATS
+            </span>
+          </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+
+        <div className="flex items-center gap-1.5 shrink-0">
           {isInternalAdmin && linkedDeal && (
             <button
               type="button"
@@ -356,18 +647,28 @@ export default function RecruiterWorkspacePage() {
                   ? 'Internal Sales Pipeline: Click (or Copy Link) to advance Qualified Prospect → Develop'
                   : `Internal Sales Pipeline stage: ${linkedDeal.stage}`
               }
-              className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-violet-400/30 bg-violet-500/15 text-violet-200 text-[11px] font-medium transition cursor-pointer disabled:cursor-default"
+              className="hidden md:inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-violet-400/30 bg-violet-500/15 text-violet-200 text-[11px] font-medium transition cursor-pointer disabled:cursor-default whitespace-nowrap"
             >
               <span>
                 Sales Stage:{' '}
-                <strong className="uppercase">{linkedDeal.stage === 'qualify' ? 'Qualify → Develop' : linkedDeal.stage}</strong>
+                <strong className="capitalize">{linkedDeal.stage === 'qualify' ? 'Qualify → Develop' : linkedDeal.stage}</strong>
               </span>
             </button>
           )}
+          <a
+            href={role.resumeUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-white/5 hover:bg-white/10 text-xs text-slate-300 transition whitespace-nowrap"
+            title="Open PDF in full screen"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Full Screen</span>
+          </a>
           <button
             type="button"
             onClick={handleCopyLink}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/10 bg-white/5 hover:bg-white/10 text-xs text-slate-300 transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/10 bg-white/5 hover:bg-white/10 text-xs text-slate-300 transition cursor-pointer whitespace-nowrap"
           >
             {copiedLink ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
             {copiedLink ? 'Copied' : isInternalAdmin && linkedDeal?.stage === 'qualify' ? 'Copy Invite Link' : 'Copy Link'}
@@ -375,7 +676,7 @@ export default function RecruiterWorkspacePage() {
           <a
             href={role.resumeUrl}
             download={role.resumeFilename}
-            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-xs transition"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-xs transition whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
             Download PDF
@@ -399,35 +700,6 @@ export default function RecruiterWorkspacePage() {
             background: 'var(--bg-primary)',
           }}
         >
-          {/* Left Panel Tab Header */}
-          <div
-            className="h-10 px-2 border-b flex items-center gap-1 shrink-0 overflow-x-auto"
-            style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)' }}
-          >
-            {[
-              { id: 'alignment', label: 'Role Alignment & Bio', icon: Layers },
-              { id: 'qa', label: 'Q&A & Notes', icon: MessageSquare },
-              { id: 'schedule', label: 'Schedule Call', icon: Calendar },
-            ].map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition cursor-pointer shrink-0 ${
-                    active
-                      ? 'bg-cyan-400/15 text-cyan-300 border border-cyan-400/30'
-                      : 'text-slate-400 hover:text-white hover:bg-white/5 border border-transparent'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
 
           {/* Left Panel Scrollable Content */}
           <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
@@ -612,204 +884,520 @@ export default function RecruiterWorkspacePage() {
             )}
 
             {/* TAB 3: Schedule Interview & Direct Contact */}
-            {activeTab === 'schedule' && (
-              <div className="space-y-4">
-                <div className="rounded-xl border border-white/10 bg-[#0b1120] p-5">
-                  <h2 className="text-base font-bold text-white mb-1">Request an Intro or Screening Call</h2>
-                  <p className="text-xs text-slate-400 mb-5">
-                    Pick a preferred duration and window — I&apos;ll send a calendar invite right away.
-                  </p>
+            {activeTab === 'schedule' && (() => {
+              const monthYear = calendarMonth.getFullYear();
+              const monthIdx = calendarMonth.getMonth();
+              const firstDow = new Date(monthYear, monthIdx, 1).getDay();
+              const daysInMonth = new Date(monthYear, monthIdx + 1, 0).getDate();
+              const calendarCells = [];
+              for (let i = 0; i < firstDow; i += 1) calendarCells.push(null);
+              for (let d = 1; d <= daysInMonth; d += 1) {
+                calendarCells.push(new Date(monthYear, monthIdx, d));
+              }
+              const activeDaySlots = selectedDateKey ? slotsByDate[selectedDateKey] || [] : [];
+              const localTzShort = getLocalTzShort();
+              const selectedDayHeading = selectedDateKey
+                ? new Date(`${selectedDateKey}T12:00:00`).toLocaleDateString(undefined, {
+                    weekday: 'short',
+                    month: 'short',
+                    day: 'numeric',
+                  })
+                : 'Select a date';
 
-                  {schedStatus === 'sent' ? (
-                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-5 text-center space-y-2.5">
-                      <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
-                      <h3 className="text-base font-bold text-white">Call Request Sent!</h3>
-                      <p className="text-xs text-slate-300">
-                        Jishnu received your preferred time and will send a calendar invite to{' '}
-                        <span className="font-mono text-emerald-300">{schedForm.email}</span>.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setSchedStatus('idle')}
-                        className="mt-1 px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white transition cursor-pointer"
-                      >
-                        Suggest Another Time
-                      </button>
+              return (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <h2 className="text-base font-bold text-white">Schedule an Interview</h2>
+                        <p className="text-xs text-slate-400 mt-0.5">
+                          Live availability for{' '}
+                          <span className="text-slate-200 font-medium">{availabilityOwner.name}</span>{' '}
+                          <span className="font-mono text-slate-400">({availabilityOwner.email})</span>
+                        </p>
+                      </div>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.04] border border-white/10 text-[11px] text-slate-300">
+                        <Globe className="w-3 h-3 text-cyan-400" />
+                        {localTzShort}
+                      </span>
                     </div>
-                  ) : (
-                    <form onSubmit={handleScheduleSubmit} className="space-y-3.5">
-                      <input
-                        type="text"
-                        name="website"
-                        value={schedForm.website}
-                        onChange={(e) => setSchedForm({ ...schedForm, website: e.target.value })}
-                        className="hidden"
-                        tabIndex={-1}
-                        autoComplete="off"
-                      />
 
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-300 mb-1.5">Call Length</label>
-                        <div className="flex flex-wrap gap-1.5">
-                          {DURATION_OPTIONS.map((d) => (
-                            <button
-                              key={d}
-                              type="button"
-                              onClick={() => setSchedForm({ ...schedForm, duration: d })}
-                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium border transition cursor-pointer ${
-                                schedForm.duration === d
-                                  ? 'bg-cyan-400/20 border-cyan-400 text-cyan-200'
-                                  : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white'
-                              }`}
-                            >
-                              <Clock className="w-3 h-3" />
-                              {d}
-                            </button>
-                          ))}
-                        </div>
+                    {hasKnownIdentity && (
+                      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-white/[0.03] border border-white/10 text-xs">
+                        <span className="inline-flex items-center gap-1.5 text-slate-300 min-w-0 truncate">
+                          <UserCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <span className="text-slate-400">Booking as</span>
+                          <strong className="text-white truncate">{knownName}</strong>
+                          <span className="font-mono text-slate-400 truncate">({knownEmail})</span>
+                        </span>
                       </div>
+                    )}
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-300 mb-1">Your Name *</label>
-                          <input
-                            type="text"
-                            required
-                            value={schedForm.name}
-                            onChange={(e) => setSchedForm({ ...schedForm, name: e.target.value })}
-                            placeholder="Jane Doe"
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-300 mb-1">Work Email *</label>
-                          <input
-                            type="email"
-                            required
-                            value={schedForm.email}
-                            onChange={(e) => setSchedForm({ ...schedForm, email: e.target.value })}
-                            placeholder="recruiter@wtwco.com"
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-300 mb-1">Date</label>
-                          <input
-                            type="date"
-                            value={schedForm.preferredDay}
-                            onChange={(e) => setSchedForm({ ...schedForm, preferredDay: e.target.value })}
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-2.5 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-300 mb-1">Window</label>
-                          <select
-                            value={schedForm.preferredWindow}
-                            onChange={(e) => setSchedForm({ ...schedForm, preferredWindow: e.target.value })}
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-2.5 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
-                          >
-                            <option>Morning (9am–12pm PT)</option>
-                            <option>Early Afternoon (12pm–3pm PT)</option>
-                            <option>Late Afternoon (3pm–5:30pm PT)</option>
-                            <option>Flexible</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-300 mb-1">Timezone</label>
-                          <select
-                            value={schedForm.timezone}
-                            onChange={(e) => setSchedForm({ ...schedForm, timezone: e.target.value })}
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-2.5 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
-                          >
-                            <option>PT (Pacific)</option>
-                            <option>MT (Mountain)</option>
-                            <option>CT (Central)</option>
-                            <option>ET (Eastern)</option>
-                            <option>GMT / UK</option>
-                          </select>
-                        </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-300 mb-1">
-                          Optional Notes / Booking Link
-                        </label>
-                        <textarea
-                          rows={3}
-                          value={schedForm.notes}
-                          onChange={(e) => setSchedForm({ ...schedForm, notes: e.target.value })}
-                          placeholder="Paste your Calendly/Teams link or mention anything you'd like to cover..."
-                          className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
-                        />
-                      </div>
-
-                      {schedStatus === 'error' && (
-                        <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-300">
-                          {schedError}{' '}
-                          <a href={mailtoFallback} className="underline text-cyan-300 ml-1">
-                            Email Jishnu directly instead
-                          </a>
-                        </div>
-                      )}
-
-                      <div className="flex justify-end pt-1">
+                    {schedStatus === 'sent' && bookedConfirmation ? (
+                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-5 text-center space-y-2.5">
+                        <CheckCircle2 className="w-8 h-8 text-emerald-400 mx-auto" />
+                        <h3 className="text-base font-bold text-white">Interview Slot Confirmed</h3>
+                        <p className="text-xs text-emerald-200 font-medium">
+                          {bookedConfirmation.durationLabel} · {bookedConfirmation.formattedWindow}
+                        </p>
+                        <p className="text-xs text-slate-300">
+                          Reserved on <span className="font-mono text-slate-200">{bookedConfirmation.ownerEmail}</span>{' '}
+                          and confirmation sent to{' '}
+                          <span className="font-mono text-emerald-300">{bookedConfirmation.attendeeEmail}</span>.
+                        </p>
                         <button
-                          type="submit"
-                          disabled={schedStatus === 'submitting'}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-60 text-slate-950 font-bold text-xs transition cursor-pointer"
+                          type="button"
+                          onClick={() => {
+                            setSchedStatus('idle');
+                            setBookedConfirmation(null);
+                          }}
+                          className="mt-1 px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white transition cursor-pointer"
                         >
-                          <Calendar className="w-3.5 h-3.5" />
-                          {schedStatus === 'submitting' ? 'Sending...' : 'Request Call'}
+                          Book Another Slot
                         </button>
                       </div>
-                    </form>
-                  )}
+                    ) : (
+                      <form onSubmit={handleScheduleSubmit} className="space-y-4">
+                        <input
+                          type="text"
+                          name="website"
+                          value={schedForm.website}
+                          onChange={(e) => setSchedForm({ ...schedForm, website: e.target.value })}
+                          className="hidden"
+                          tabIndex={-1}
+                          autoComplete="off"
+                        />
+
+                        {/* Call length selector */}
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-300 mb-1.5">Call Length</label>
+                          <div className="flex flex-wrap gap-1.5">
+                            {DURATION_OPTIONS.map((d) => (
+                              <button
+                                key={d.minutes}
+                                type="button"
+                                onClick={() => {
+                                  setSchedDuration(d.minutes);
+                                  setSelectedSlot(null);
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
+                                  schedDuration === d.minutes
+                                    ? 'bg-cyan-400/20 border-cyan-400 text-cyan-200'
+                                    : 'bg-white/[0.03] border-white/10 text-slate-400 hover:text-white hover:border-white/20'
+                                }`}
+                              >
+                                <Clock className="w-3.5 h-3.5" />
+                                {d.title}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        {/* Calendly-style Date Picker + Time Slot Grid */}
+                        {loadingAvailability ? (
+                          <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
+                            <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
+                            Loading {availabilityOwner.name}&apos;s availability...
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-1 xl:grid-cols-12 gap-3">
+                            {/* Left: Mini Month Calendar */}
+                            <div className="xl:col-span-7 rounded-lg border border-white/10 bg-slate-950/60 p-3">
+                              <div className="flex items-center justify-between mb-2.5">
+                                <span className="text-xs font-semibold text-white">
+                                  {calendarMonth.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    aria-label="Previous month"
+                                    onClick={() => setCalendarMonth(new Date(monthYear, monthIdx - 1, 1))}
+                                    className="p-1 rounded hover:bg-white/10 text-slate-300 hover:text-white transition cursor-pointer"
+                                  >
+                                    <ChevronLeft className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label="Next month"
+                                    onClick={() => setCalendarMonth(new Date(monthYear, monthIdx + 1, 1))}
+                                    className="p-1 rounded hover:bg-white/10 text-slate-300 hover:text-white transition cursor-pointer"
+                                  >
+                                    <ChevronRight className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-7 gap-1 text-center mb-1">
+                                {WEEKDAY_LABELS.map((w) => (
+                                  <span key={w} className="text-[11px] font-medium text-slate-500 py-1">
+                                    {w}
+                                  </span>
+                                ))}
+                              </div>
+
+                              <div className="grid grid-cols-7 gap-1">
+                                {calendarCells.map((cellDate, idx) => {
+                                  if (!cellDate) {
+                                    return <div key={`empty-${idx}`} className="h-8" />;
+                                  }
+                                  const key = toDateKey(cellDate);
+                                  const count = slotsByDate[key]?.length || 0;
+                                  const isAvailable = count > 0;
+                                  const isSelected = key === selectedDateKey;
+                                  return (
+                                    <button
+                                      key={key}
+                                      type="button"
+                                      disabled={!isAvailable}
+                                      onClick={() => {
+                                        setSelectedDateKey(key);
+                                        setSelectedSlot(null);
+                                        setSchedError('');
+                                      }}
+                                      title={
+                                        isAvailable
+                                          ? `${count.toLocaleString()} open slot${count === 1 ? '' : 's'}`
+                                          : 'No availability'
+                                      }
+                                      className={`relative h-8 rounded-md text-xs font-medium transition flex flex-col items-center justify-center ${
+                                        isSelected
+                                          ? 'bg-cyan-400 text-slate-950 font-bold shadow-sm'
+                                          : isAvailable
+                                            ? 'bg-cyan-400/10 text-cyan-200 border border-cyan-400/30 hover:bg-cyan-400/20 cursor-pointer'
+                                            : 'text-slate-600 cursor-not-allowed'
+                                      }`}
+                                    >
+                                      <span>{cellDate.getDate()}</span>
+                                      {isAvailable && !isSelected && (
+                                        <span className="w-1 h-1 rounded-full bg-cyan-400 absolute bottom-0.5" />
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            {/* Right: Clickable Time Slots for Selected Day */}
+                            <div className="xl:col-span-5 rounded-lg border border-white/10 bg-slate-950/60 p-3 flex flex-col">
+                              <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-white/10">
+                                <span className="text-xs font-semibold text-white truncate">{selectedDayHeading}</span>
+                                <span className="text-[11px] text-slate-400 shrink-0">
+                                  {activeDaySlots.length.toLocaleString()} open
+                                </span>
+                              </div>
+
+                              {activeDaySlots.length === 0 ? (
+                                <div className="flex-1 flex items-center justify-center text-center py-6 text-xs text-slate-500">
+                                  Select a highlighted weekday to view open slots.
+                                </div>
+                              ) : (
+                                <div className="grid grid-cols-2 gap-1.5 max-h-56 overflow-y-auto pr-0.5">
+                                  {activeDaySlots.map((slot) => {
+                                    const isChosen = selectedSlot?.iso === slot.iso;
+                                    return (
+                                      <button
+                                        key={slot.iso}
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedSlot(slot);
+                                          setSchedError('');
+                                          if (schedStatus === 'error') setSchedStatus('idle');
+                                        }}
+                                        className={`px-2 py-2 rounded-md text-xs font-medium border text-center transition cursor-pointer ${
+                                          isChosen
+                                            ? 'bg-cyan-400 border-cyan-300 text-slate-950 font-bold'
+                                            : 'bg-white/[0.03] border-white/15 text-slate-200 hover:border-cyan-400/60 hover:bg-cyan-400/10'
+                                        }`}
+                                      >
+                                        {formatSlotTime(slot.start)}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Fallback Name & Work Email ONLY when visitor is anonymous */}
+                        {!hasKnownIdentity && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-300 mb-1">Your Name *</label>
+                              <input
+                                type="text"
+                                required
+                                value={schedForm.name}
+                                onChange={(e) => setSchedForm({ ...schedForm, name: e.target.value })}
+                                placeholder="Jane Doe"
+                                className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-xs font-semibold text-slate-300 mb-1">Work Email *</label>
+                              <input
+                                type="email"
+                                required
+                                value={schedForm.email}
+                                onChange={(e) => setSchedForm({ ...schedForm, email: e.target.value })}
+                                placeholder="recruiter@wtwco.com"
+                                className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Selected slot confirmation bar + optional notes */}
+                        {selectedSlot && (
+                          <div className="rounded-lg border border-cyan-400/35 bg-cyan-400/10 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                            <span className="inline-flex items-center gap-1.5 text-cyan-100 font-medium">
+                              <Calendar className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                              {formatSlotWithZone(selectedSlot.start, selectedSlot.end)}
+                            </span>
+                            <span className="text-[11px] text-cyan-200/80 shrink-0">{schedDuration} min</span>
+                          </div>
+                        )}
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-300 mb-1">
+                            Optional Notes / Meeting Link
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={schedForm.notes}
+                            onChange={(e) => setSchedForm({ ...schedForm, notes: e.target.value })}
+                            placeholder="Optional agenda, Teams/Zoom link, or additional attendees..."
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                          />
+                        </div>
+
+                        {schedStatus === 'error' && (
+                          <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-300">
+                            {schedError}{' '}
+                            <a href={mailtoFallback} className="underline text-cyan-300 ml-1">
+                              Email {availabilityOwner.name} directly instead
+                            </a>
+                          </div>
+                        )}
+
+                        <div className="flex justify-end pt-1">
+                          <button
+                            type="submit"
+                            disabled={schedStatus === 'submitting' || !selectedSlot}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 text-slate-950 font-bold text-xs transition cursor-pointer"
+                          >
+                            <Calendar className="w-3.5 h-3.5" />
+                            {schedStatus === 'submitting' ? 'Confirming...' : 'Confirm Booking'}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 space-y-2.5">
+                    <h3 className="text-xs font-semibold text-violet-300">Direct Contact</h3>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                      <a
+                        href={`mailto:${availabilityOwner.email}`}
+                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition"
+                      >
+                        <Mail className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <span className="truncate">{availabilityOwner.email}</span>
+                      </a>
+                      <a
+                        href="tel:+14257492101"
+                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition"
+                      >
+                        <Phone className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <span className="truncate">+1 (425) 749-2101</span>
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('linkedin')}
+                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition cursor-pointer text-left"
+                      >
+                        <Linkedin className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <span className="truncate">linkedin.com/in/jishnunath</span>
+                      </button>
+                      <a
+                        href="https://github.com/jishnunath"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition"
+                      >
+                        <Github className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <span className="truncate">github.com/jishnunath</span>
+                      </a>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[11px] text-slate-400 pt-1">
+                      <MapPin className="w-3.5 h-3.5 text-cyan-400" />
+                      Bellevue, WA 98007 &bull; US Citizen
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* TAB 4: LinkedIn Profile (Left Split Panel) */}
+            {activeTab === 'linkedin' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('alignment')}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/10 bg-white/5 hover:bg-white/10 text-xs text-slate-300 transition cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Back to Alignment
+                  </button>
+                  <a
+                    href="https://www.linkedin.com/in/jishnunath"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#0a66c2] hover:bg-[#004182] text-white font-semibold text-xs transition"
+                  >
+                    <Linkedin className="w-3.5 h-3.5" />
+                    Open on LinkedIn
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
                 </div>
 
-                <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 space-y-2.5">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-violet-300">Direct Contact</h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                    <a
-                      href="mailto:jish.nath@cloudbaud.com"
-                      className="flex items-center gap-2 p-2.5 rounded-lg bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition"
-                    >
-                      <Mail className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                      <span className="truncate">jish.nath@cloudbaud.com</span>
-                    </a>
-                    <a
-                      href="tel:+14257492101"
-                      className="flex items-center gap-2 p-2.5 rounded-lg bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition"
-                    >
-                      <Phone className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                      <span className="truncate">+1 (425) 749-2101</span>
-                    </a>
-                    <a
-                      href="https://www.linkedin.com/in/jishnunath"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-center gap-2 p-2.5 rounded-lg bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition"
-                    >
-                      <Linkedin className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                      <span className="truncate">linkedin.com/in/jishnunath</span>
-                    </a>
-                    <a
-                      href="https://github.com/jishnunath"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="flex items-center gap-2 p-2.5 rounded-lg bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition"
-                    >
-                      <Github className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                      <span className="truncate">github.com/jishnunath</span>
-                    </a>
+                {/* LinkedIn-style Profile Card */}
+                <div className="rounded-xl border border-white/10 bg-[#0b1120] overflow-hidden">
+                  <div className="relative h-28 bg-gradient-to-r from-[#0a66c2]/40 via-[#0f172a] to-cyan-500/20 overflow-hidden">
+                    <img
+                      src="/linkedin-banner.png"
+                      alt="Jishnu Nath LinkedIn Banner"
+                      className="w-full h-full object-cover opacity-85"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                    />
                   </div>
-                  <div className="flex items-center gap-1.5 text-[11px] text-slate-400 pt-1">
-                    <MapPin className="w-3.5 h-3.5 text-cyan-400" />
-                    Bellevue, WA 98007 &bull; US Citizen
+                  <div className="px-4 sm:px-5 pb-5">
+                    <div className="flex items-end justify-between gap-3 -mt-8 mb-3 relative z-10">
+                      <div className="w-16 h-16 rounded-full border-4 border-[#0b1120] bg-gradient-to-br from-[#0a66c2] to-cyan-400 flex items-center justify-center text-white font-extrabold text-lg shadow-lg">
+                        JN
+                      </div>
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0a66c2]/20 border border-[#0a66c2]/40 text-[11px] font-medium text-sky-300">
+                        <Linkedin className="w-3 h-3" />
+                        linkedin.com/in/jishnunath
+                      </span>
+                    </div>
+
+                    <h2 className="text-lg font-extrabold text-white">Jishnu Nath</h2>
+                    <p className="text-xs sm:text-sm font-medium text-cyan-300 mt-0.5">
+                      AI &amp; Enterprise Cloud Solutions Architect &bull; CloudBaud LLC
+                    </p>
+                    <p className="text-xs text-slate-400 mt-1 flex items-center gap-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      Bellevue, Washington, United States &bull; US Citizen
+                    </p>
+
+                    <p className="text-xs text-slate-300 leading-relaxed mt-3 pt-3 border-t border-white/10">
+                      {role.headline}
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-2 mt-4">
+                      <a
+                        href="https://www.linkedin.com/in/jishnunath"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0a66c2] hover:bg-[#004182] text-white font-semibold text-xs transition"
+                      >
+                        <Linkedin className="w-3.5 h-3.5" />
+                        Connect / View Full Profile
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('schedule')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/40 bg-cyan-400/10 hover:bg-cyan-400/20 text-cyan-200 font-semibold text-xs transition cursor-pointer"
+                      >
+                        <Calendar className="w-3.5 h-3.5" />
+                        Schedule Interview
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('qa')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-slate-200 font-medium text-xs transition cursor-pointer"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        Send Note
+                      </button>
+                    </div>
                   </div>
                 </div>
+
+                {/* Official LinkedIn Profile Badge Embed */}
+                <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-sky-300">
+                      Official LinkedIn Badge
+                    </h3>
+                    <span className="text-[10px] text-slate-500">
+                      LinkedIn blocks full-page iframes; official badge shown below
+                    </span>
+                  </div>
+                  <div className="flex justify-center py-1 overflow-x-auto">
+                    <div
+                      className="badge-base LI-profile-badge"
+                      data-locale="en_US"
+                      data-size="large"
+                      data-theme="dark"
+                      data-type="HORIZONTAL"
+                      data-vanity="jishnunath"
+                      data-version="v1"
+                    >
+                      <a
+                        className="badge-base__link LI-simple-link text-xs text-sky-400 hover:underline"
+                        href="https://www.linkedin.com/in/jishnunath?trk=profile-badge"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Jishnu Nath — LinkedIn Profile
+                      </a>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Role-Aligned Highlights */}
+                {(role.highlights || []).length > 0 && (
+                  <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 space-y-3">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-violet-300">
+                      Experience &amp; Highlights
+                    </h3>
+                    <div className="space-y-3">
+                      {role.highlights.map((h) => (
+                        <div key={h.area} className="border-l-2 border-[#0a66c2]/70 pl-3">
+                          <div className="text-sm font-semibold text-white">{h.area}</div>
+                          <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">{h.detail}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Embedded Public LinkedIn Posts (if configured on the role entity) */}
+                {Array.isArray(role.linkedinPosts) && role.linkedinPosts.length > 0 && (
+                  <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 space-y-3">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                      Featured LinkedIn Posts
+                    </h3>
+                    <div className="space-y-3">
+                      {role.linkedinPosts.map((embedUrl, idx) => (
+                        <iframe
+                          key={embedUrl || idx}
+                          src={embedUrl}
+                          title={`LinkedIn Post ${idx + 1}`}
+                          className="w-full h-[420px] rounded-lg border border-white/10 bg-white"
+                          frameBorder="0"
+                          allowFullScreen
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -836,34 +1424,7 @@ export default function RecruiterWorkspacePage() {
           className="flex-1 min-w-0 min-h-[560px] lg:min-h-0 flex flex-col overflow-hidden isolate"
           style={{ background: 'var(--bg-primary)' }}
         >
-          {/* Document Tab Bar */}
-          <div
-            className="h-10 px-3 border-b flex items-center justify-between gap-2 shrink-0"
-            style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)' }}
-          >
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-200 min-w-0">
-              <FileText className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span className="truncate">{role.resumeFilename}</span>
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/25 text-[10px] font-medium text-emerald-300 shrink-0">
-                <FileCheck2 className="w-3 h-3" />
-                PDF &bull; 2 Pages &bull; ATS-Ready
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              <a
-                href={role.resumeUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-white/10 bg-white/5 hover:bg-white/10 text-[11px] text-slate-300 transition"
-                title="Open PDF in full screen"
-              >
-                <Maximize2 className="w-3 h-3" />
-                <span className="hidden sm:inline">Full Screen</span>
-              </a>
-            </div>
-          </div>
-
-          {/* Document Ribbon Bar (Zoom, Page Jump, Print, Download, Copy URL) */}
+          {/* Document Ribbon Bar (Zoom, Page Jump, Print, Copy URL) */}
           <div
             className="px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11px]"
             style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
@@ -967,14 +1528,6 @@ export default function RecruiterWorkspacePage() {
                 {copiedPdfUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                 <span className="hidden sm:inline">{copiedPdfUrl ? 'Copied' : 'PDF Link'}</span>
               </button>
-              <a
-                href={role.resumeUrl}
-                download={role.resumeFilename}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold transition"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download</span>
-              </a>
             </div>
           </div>
 

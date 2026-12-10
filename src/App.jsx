@@ -131,54 +131,55 @@ function App() {
                 </Route>
                 {/* Public: CPA invite links must work before the invitee has portal access */}
                 <Route path="/finance/invite/:token" element={<InvitePage />} />
-                {/* Public unlisted recruiter workspace inside WorkspaceLayout (keeps menu rails visible, no login required) */}
+                {/* Single persistent WorkspaceLayout across /apply/*, /collaboration/*, and /settings/* (nav.persistent_spa_shell_no_blade_reload) */}
                 <Route element={<WorkspaceLayout />}>
+                  {/* Public unlisted recruiter workspace (keeps menu rails visible, no login required) */}
                   <Route path="/apply/:roleSlug" element={<RecruiterWorkspacePage />} />
-                </Route>
-                <Route element={<ProtectedRoute />}>
-                  <Route path="/collaboration" element={<WorkspaceLayout />}>
-                    <Route index element={<PortalDashboard />} />
-                  
-                    <Route path="teams" element={<TeamsAuthorizationDashboard />} />
-                    <Route path="consulting" element={<ConsultingDashboard/>}/>
-                    <Route path="teams/*" element={<TeamsAuthorizationDashboard />} />
-                    <Route path="sites/consulting/team" element={<Navigate to="/collaboration/teams" replace />} />
-                    <Route path="sites/consulting/teams" element={<Navigate to="/collaboration/teams" replace />} />
+                  <Route element={<ProtectedRoute />}>
+                    <Route path="/collaboration">
+                      <Route index element={<PortalDashboard />} />
                     
-                    {/* HUMAN UI - finished */}
-                    <Route path="inbox" element={<CloudBaudInboxPage />} />
-                    <Route path="unifiedinbox" element={<Navigate to="/collaboration/inbox" replace />} />
-                    <Route path="calendar" element={<WorkspaceCalendar />} />
-                    <Route path=":workspaceSlug/calendar" element={<WorkspaceCalendar />} />
+                      <Route path="teams" element={<TeamsAuthorizationDashboard />} />
+                      <Route path="consulting" element={<ConsultingDashboard/>}/>
+                      <Route path="teams/*" element={<TeamsAuthorizationDashboard />} />
+                      <Route path="sites/consulting/team" element={<Navigate to="/collaboration/teams" replace />} />
+                      <Route path="sites/consulting/teams" element={<Navigate to="/collaboration/teams" replace />} />
+                      
+                      {/* HUMAN UI - finished */}
+                      <Route path="inbox" element={<CloudBaudInboxPage />} />
+                      <Route path="unifiedinbox" element={<Navigate to="/collaboration/inbox" replace />} />
+                      <Route path="calendar" element={<WorkspaceCalendar />} />
+                      <Route path=":workspaceSlug/calendar" element={<WorkspaceCalendar />} />
 
-                    {/* PEOPLE DIRECTORY - IdP: cloudbaud-hub */}
-                    <Route path="directory" element={<CloudBaudDirectoryPage />} />
-                    <Route path="people" element={<CloudBaudDirectoryPage />} />
-                    <Route path="settings" element={<LegacySettingsRedirect />} />
-                    <Route path="settings/:blade" element={<LegacySettingsRedirect />} />
-                    <Route path="settings/:blade/:filter" element={<LegacySettingsRedirect />} />
-                    {/* FINANCE: L1-L4 shell navigation (SynolicWorkspaceShell, Supabase-backed) -> ContextLayout (ViewAs remount) -> FinanceApp.
-                        Rendered natively via <Outlet />, no iframe. FinanceGuard restricts to allowlisted users. */}
-                    <Route element={<FinanceGuard />}>
-                      <Route element={<ContextLayout />}>
-                        <Route path="finance/*" element={<FinanceApp />} />
-                        <Route path=":workspaceSlug/finance/*" element={<FinanceApp />} />
+                      {/* PEOPLE DIRECTORY - IdP: cloudbaud-hub */}
+                      <Route path="directory" element={<CloudBaudDirectoryPage />} />
+                      <Route path="people" element={<CloudBaudDirectoryPage />} />
+                      <Route path="settings" element={<LegacySettingsRedirect />} />
+                      <Route path="settings/:blade" element={<LegacySettingsRedirect />} />
+                      <Route path="settings/:blade/:filter" element={<LegacySettingsRedirect />} />
+                      {/* FINANCE: L1-L4 shell navigation (SynolicWorkspaceShell, Supabase-backed) -> ContextLayout (ViewAs remount) -> FinanceApp.
+                          Rendered natively via <Outlet />, no iframe. FinanceGuard restricts to allowlisted users. */}
+                      <Route element={<FinanceGuard />}>
+                        <Route element={<ContextLayout />}>
+                          <Route path="finance/*" element={<FinanceApp />} />
+                          <Route path=":workspaceSlug/finance/*" element={<FinanceApp />} />
+                        </Route>
                       </Route>
+                      <Route path="*" element={<SynolicSectionView />} />
                     </Route>
-                    <Route path="*" element={<SynolicSectionView />} />
+                    {/* Canonical root Settings routes (nav.route_and_page_mapping) */}
+                    <Route path="/settings">
+                      <Route index element={<CloudBaudSettingsPage />} />
+                      <Route path=":blade" element={<CloudBaudSettingsPage />} />
+                      <Route path=":blade/:filter" element={<CloudBaudSettingsPage />} />
+                    </Route>
+                    <Route path="/workspace" element={<Navigate to="/collaboration" replace />} />
+                    <Route path="/workspace/*" element={<Navigate to="/collaboration" replace />} />
+                    <Route path="/teams" element={<Navigate to="/collaboration/teams" replace />} />
+                    <Route path="/teams/*" element={<Navigate to="/collaboration/teams" replace />} />
+                    <Route path="/finance" element={<LegacyFinanceRedirect />} />
+                    <Route path="/finance/*" element={<LegacyFinanceRedirect />} />
                   </Route>
-                  {/* Canonical root Settings routes (nav.route_and_page_mapping) */}
-                  <Route path="/settings" element={<WorkspaceLayout />}>
-                    <Route index element={<CloudBaudSettingsPage />} />
-                    <Route path=":blade" element={<CloudBaudSettingsPage />} />
-                    <Route path=":blade/:filter" element={<CloudBaudSettingsPage />} />
-                  </Route>
-                  <Route path="/workspace" element={<Navigate to="/collaboration" replace />} />
-                  <Route path="/workspace/*" element={<Navigate to="/collaboration" replace />} />
-                  <Route path="/teams" element={<Navigate to="/collaboration/teams" replace />} />
-                  <Route path="/teams/*" element={<Navigate to="/collaboration/teams" replace />} />
-                  <Route path="/finance" element={<LegacyFinanceRedirect />} />
-                  <Route path="/finance/*" element={<LegacyFinanceRedirect />} />
                 </Route>
                 <Route path="*" element={<Navigate to="/collaboration" replace />} />
               </Routes>

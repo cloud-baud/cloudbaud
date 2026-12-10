@@ -13,6 +13,7 @@ import DocumentPreviewPanel from '../components/DocumentPreviewPanel';
 import HighlightablePdfViewer from '../components/HighlightablePdfViewer';
 import SpreadsheetPreview from '../components/SpreadsheetPreview';
 import OllamaChatPanel from '../../workspace/OllamaChatPanel';
+import WorkspaceChat from '@/workspace/collaboration/WorkspaceChat';
 import { buildTaxSystemPrompt } from '../ai/taxTrainingData';
 import useTaxData from '../hooks/useTaxData';
 import { uploadTaxDocument, linkDocumentToEntry } from '../api/taxService';
@@ -1733,13 +1734,10 @@ const TaxSingleYear = () => {
                             </div>
                         )}
 
-                        {/* ── Chat Tab (placeholder) ── */}
+                        {/* ── Chat Tab ── */}
                         {rightPanelTab === 'chat' && (
-                            <div className="flex-1 flex items-center justify-center text-slate-400 dark:text-slate-500 text-sm">
-                                <div className="text-center space-y-2">
-                                    <MessageSquare className="size-8 mx-auto opacity-50" />
-                                    <p>Team Chat coming soon</p>
-                                </div>
+                            <div className="flex-1 overflow-hidden">
+                                <WorkspaceChat workspaceId="finance" className="h-full" />
                             </div>
                         )}
 

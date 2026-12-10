@@ -1319,7 +1319,7 @@ const TaxDashboard = () => {
 
                             {/* Tab Content */}
                             <div className="flex-1 overflow-hidden relative">
-                                {activeRightTab === 'chat' && <WorkspaceChat />}
+                                {activeRightTab === 'chat' && <WorkspaceChat workspaceId="finance" className="h-full" />}
                                 {activeRightTab === 'agent' && (
                                     <OllamaChatPanel
                                         trigger={agentTrigger}

@@ -45,6 +45,8 @@ export default async (req) => {
   const topic = String(payload.topic || 'General Question').trim().slice(0, 100);
   const preferredTime = String(payload.preferredTime || '').trim().slice(0, 200);
   const message = String(payload.message || '').trim().slice(0, 4000);
+  const rawOwnerEmail = String(payload.ownerEmail || '').trim().toLowerCase().slice(0, 160);
+  const notifyTo = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawOwnerEmail) ? rawOwnerEmail : NOTIFY_TO;
 
   if (!name || !email || (!message && !preferredTime)) {
     return jsonResponse(
@@ -105,7 +107,7 @@ export default async (req) => {
         },
         body: JSON.stringify({
           from: FROM_ADDR,
-          to: [NOTIFY_TO],
+          to: [notifyTo],
           reply_to: email,
           subject,
           html,

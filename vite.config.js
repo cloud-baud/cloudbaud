@@ -203,6 +203,35 @@ function cloudbaudNavApiPlugin(env) {
           res.end(JSON.stringify({ ok: false, error: err?.message || 'Tax Years API middleware error' }));
         }
       });
+
+      server.middlewares.use('/api/ai/recruiter-chat', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          let body = null;
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            if (raw.trim()) body = JSON.parse(raw);
+          }
+          const mod = await server.ssrLoadModule('/netlify/functions/recruiter-chat.js');
+          const result = await mod.handleRecruiterChatRequest({
+            method: req.method,
+            url: `/api/ai/recruiter-chat${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            body,
+            env,
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'Recruiter Chat API middleware error' }));
+        }
+      });
     },
   };
 }
@@ -373,6 +402,7 @@ export default defineConfig(({ command, mode }) => {
         { find: '@/collaboration', replacement: path.resolve(__dirname, 'src/collaboration') },
         { find: '@/shared', replacement: path.resolve(__dirname, 'src/shared') },
         { find: /^synolic\.core\/blueprints$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/blueprints.ts') },
+        { find: /^synolic\.core\/ai$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/ai.ts') },
         { find: /^synolic\.core\/auth$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/auth.ts') },
         { find: /^synolic\.core\/footer$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/footer.ts') },
         { find: /^synolic\.core\/search$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/search.ts') },
@@ -387,6 +417,9 @@ export default defineConfig(({ command, mode }) => {
     optimizeDeps: {
       include: ['react', 'react-dom', 'react-dom/client', 'react/jsx-dev-runtime', 'react-helmet-async', 'lucide-react'],
       exclude: ['synolic.core', '@synolic/core'],
+    },
+    ssr: {
+      noExternal: ['synolic.core', '@synolic/core'],
     },
     server: { 
       port: 17117, 

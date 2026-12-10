@@ -63,14 +63,27 @@ export const BookingService = {
 
     // CREATE: Public booking submission
     createBooking: async (bookingDetails) => {
-        const { name, email, notes, startTime, endTime } = bookingDetails;
+        const {
+            name,
+            email,
+            notes,
+            startTime,
+            endTime,
+            ownerEmail,
+            workspaceSlug,
+            durationMinutes,
+            title,
+        } = bookingDetails;
         const payload = {
-            title: `Meeting: ${name}`,
-            description: `Booked via Portal.\nEmail: ${email}\nNotes: ${notes}`,
+            title: title || `Meeting: ${name}`,
+            description: `Booked via Workspace.\nAttendee: ${name} (${email})\nNotes: ${notes || 'None'}`,
             start_time: startTime,
             end_time: endTime,
-            category: 'Meeting',
+            category: 'Interview',
             user_email: email,
+            owner_email: ownerEmail || 'jish.nath@cloudbaud.com',
+            workspace_slug: workspaceSlug || undefined,
+            duration_minutes: durationMinutes || undefined,
         };
         return saveSpokeEntity('calendar_event', payload, {
             name: payload.title,

@@ -21,6 +21,8 @@ import {
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Settings,
   SlidersHorizontal,
   Sun,
@@ -30,7 +32,7 @@ import {
   X,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
-import { BrandLogo, ShellFooterStatusBar, useAppearance } from 'synolic.core/blueprints';
+import { BrandLogo, RecruiterChatWidget, ShellFooterStatusBar, useAppearance } from 'synolic.core/blueprints';
 import { ensureTimeZoneSuffix } from 'synolic.core/footer';
 import { GlobalSearchBox } from 'synolic.core/search';
 import CloudBaudLogo from '@/components/common/CloudBaudLogo';
@@ -235,8 +237,32 @@ function matchesRoute(pathname, href) {
   return cur === target || cur.startsWith(target + '/');
 }
 
-const VidurRightPane = ({ workspaceId, botName = 'Vidur AI', onClose, width }) => {
-  const [activeTab, setActiveTab] = useState('vidur');
+const VidurRightPane = ({
+  workspaceId,
+  botName = 'Vidur AI',
+  onClose,
+  width,
+  isRecruiterWorkspace = false,
+  isApplyRoute = false,
+  roleSlug = '',
+  roleContextLabel = '',
+  getAuthToken,
+  onNavigate,
+}) => {
+  const [activeTab, setActiveTab] = useState('bot');
+
+  const effectiveRoleSlug = roleSlug || (isRecruiterWorkspace ? workspaceId : '');
+  const recruiterEndpoint = effectiveRoleSlug
+    ? `/api/ai/recruiter-chat?roleSlug=${encodeURIComponent(effectiveRoleSlug)}`
+    : '/api/ai/recruiter-chat';
+
+  const recruiterQuickPrompts = [
+    'Role alignment summary',
+    'Key architecture strengths',
+    'Availability & contact',
+    'How does Jishnu fit this role?',
+  ];
+
   return (
     <div
       className="flex flex-col h-full shrink-0 border-l"
@@ -250,19 +276,19 @@ const VidurRightPane = ({ workspaceId, botName = 'Vidur AI', onClose, width }) =
         className="h-10 flex items-center justify-between px-3 border-b shrink-0"
         style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
       >
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1 min-w-0">
           <button
             type="button"
-            onClick={() => setActiveTab('vidur')}
+            onClick={() => setActiveTab('bot')}
             className="px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 cursor-pointer"
             style={
-              activeTab === 'vidur'
+              activeTab === 'bot'
                 ? { background: 'var(--accent-soft)', color: 'var(--accent)' }
                 : { color: 'var(--text-muted)' }
             }
           >
-            <Bot className="w-3.5 h-3.5" />
-            <span>{botName}</span>
+            <Bot className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{botName}</span>
           </button>
           <button
             type="button"
@@ -274,24 +300,37 @@ const VidurRightPane = ({ workspaceId, botName = 'Vidur AI', onClose, width }) =
                 : { color: 'var(--text-muted)' }
             }
           >
-            <MessageSquare className="w-3.5 h-3.5" />
+            <MessageSquare className="w-3.5 h-3.5 shrink-0" />
             <span>Team Chat</span>
           </button>
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="p-1 rounded hover:opacity-80 cursor-pointer"
+          className="p-1 rounded hover:opacity-80 cursor-pointer shrink-0"
           style={{ color: 'var(--text-muted)' }}
-          title="Close pane"
-          aria-label="Close right pane"
+          title="Collapse right pane"
+          aria-label="Collapse right pane"
         >
-          <X className="w-3.5 h-3.5" />
+          <PanelRightClose className="w-3.5 h-3.5" />
         </button>
       </div>
       <div className="flex-1 min-h-0 overflow-hidden">
-        {activeTab === 'vidur' ? (
-          <OllamaChatPanel isOpen={true} variant="embedded" contextData={{ workspaceId }} />
+        {activeTab === 'bot' ? (
+          isRecruiterWorkspace ? (
+            <RecruiterChatWidget
+              variant="inline"
+              appSlug="cloudbaud"
+              title={botName}
+              welcomeMessage={`Hi, I'm ${botName}. Ask me about Jishnu's fit for this role, architecture experience, resume highlights, or availability.`}
+              showScopeBar={false}
+              contextLabel={roleContextLabel || effectiveRoleSlug}
+              apiEndpoint={recruiterEndpoint}
+              quickPrompts={recruiterQuickPrompts}
+            />
+          ) : (
+            <OllamaChatPanel isOpen={true} variant="embedded" contextData={{ workspaceId }} />
+          )
         ) : (
           <WorkspaceChat workspaceId={workspaceId} className="h-full" />
         )}
@@ -333,14 +372,71 @@ export default function SynolicWorkspaceShell() {
   const [l4Collapsed, setL4Collapsed] = useState(
     () => typeof window !== 'undefined' && localStorage.getItem(L4_COLLAPSED_KEY) === 'true'
   );
-  const [rightOpen, setRightOpen] = useState(false);
-  const [rightWidth] = useState(380);
+  const [rightOpen, setRightOpen] = useState(
+    () => typeof window !== 'undefined' && window.location.pathname.startsWith('/apply/')
+  );
+  const readWidth = (key, fallback, min, max) => {
+    if (typeof window === 'undefined') return fallback;
+    const raw = Number(localStorage.getItem(key));
+    return Number.isFinite(raw) ? Math.min(max, Math.max(min, raw)) : fallback;
+  };
+  const [l3Width, setL3Width] = useState(() => readWidth('synolic_cbdc_l3_width', 210, 160, 420));
+  const [l4Width, setL4Width] = useState(() => readWidth('synolic_cbdc_l4_width', 208, 160, 420));
+  const [rightWidth, setRightWidth] = useState(() => readWidth('synolic_cbdc_right_width', 380, 220, 560));
+  const [resizingPane, setResizingPane] = useState(null); // null | 'l3' | 'l4' | 'right'
+  const resizeOriginRef = useRef({ x: 0, width: 0 });
   const [footerVisible, setFooterVisible] = useState(false);
+
+  const startPaneResize = useCallback((pane, e) => {
+    e.preventDefault();
+    const startW = pane === 'l3' ? l3Width : pane === 'l4' ? l4Width : rightWidth;
+    resizeOriginRef.current = { x: e.clientX, width: startW };
+    setResizingPane(pane);
+  }, [l3Width, l4Width, rightWidth]);
+
+  useEffect(() => {
+    if (!resizingPane) return;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    const onMove = (e) => {
+      const dx = e.clientX - resizeOriginRef.current.x;
+      if (resizingPane === 'l3') {
+        const next = Math.min(420, Math.max(160, resizeOriginRef.current.width + dx));
+        setL3Width(next);
+        try { localStorage.setItem('synolic_cbdc_l3_width', String(next)); } catch {}
+      } else if (resizingPane === 'l4') {
+        const next = Math.min(420, Math.max(160, resizeOriginRef.current.width + dx));
+        setL4Width(next);
+        try { localStorage.setItem('synolic_cbdc_l4_width', String(next)); } catch {}
+      } else if (resizingPane === 'right') {
+        const next = Math.min(560, Math.max(220, resizeOriginRef.current.width - dx));
+        setRightWidth(next);
+        try { localStorage.setItem('synolic_cbdc_right_width', String(next)); } catch {}
+      }
+    };
+    const onUp = () => setResizingPane(null);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [resizingPane]);
 
   const avatarMenuRef = useRef(null);
 
+  const navLoadedOnceRef = useRef(false);
+
   const loadPrimitives = useCallback(async () => {
-    setNavLoading(true);
+    if (!navLoadedOnceRef.current) setNavLoading(true);
     try {
       const [navCtx, avatarPol, brand] = await Promise.all([
         readNavContext(),
@@ -348,6 +444,7 @@ export default function SynolicWorkspaceShell() {
         readAppBranding(),
       ]);
       setNavItems(navCtx.items || []);
+      navLoadedOnceRef.current = true;
       setNavUserRoles(Array.isArray(navCtx.user?.roles) ? navCtx.user.roles : []);
       if (navCtx.topbarScreen) {
         setSearchBoxSpec(extractTopbarSearchSpec(navCtx.topbarScreen));
@@ -367,8 +464,7 @@ export default function SynolicWorkspaceShell() {
   }, [session?.access_token, user?.id]);
 
   useEffect(() => {
-    loadPrimitives();
-    const onNavUpdated = () => loadPrimitives();
+    const onNavUpdated = () => void loadPrimitives();
     window.addEventListener(NAV_UPDATED_EVENT, onNavUpdated);
     return () => window.removeEventListener(NAV_UPDATED_EVENT, onNavUpdated);
   }, [loadPrimitives]);
@@ -463,10 +559,18 @@ export default function SynolicWorkspaceShell() {
     [appNavItems]
   );
 
-  const [activeBotName, setActiveBotName] = useState('Vidur AI');
+  const isApplyRoute = location.pathname.startsWith('/apply/');
+  const isRecruiterWorkspace = isApplyRoute || viewAs?.role === 'recruiter';
+  const defaultBotForRoute = isRecruiterWorkspace ? 'Recruiter Assistant' : 'Vidur AI';
+  const [activeBotName, setActiveBotName] = useState(defaultBotForRoute);
+  const [activeWorkspaceName, setActiveWorkspaceName] = useState('');
+  const applyWorkspaceSlug = useMemo(() => {
+    const m = normalizePath(location.pathname).match(/^\/apply\/([^/]+)/i);
+    return m ? m[1] : null;
+  }, [location.pathname]);
   const activeWorkspaceSlug = useMemo(
-    () => viewAs?.workspace || detectWorkspaceFromPath(location.pathname) || null,
-    [viewAs?.workspace, location.pathname]
+    () => applyWorkspaceSlug || viewAs?.workspace || detectWorkspaceFromPath(location.pathname) || null,
+    [applyWorkspaceSlug, viewAs?.workspace, location.pathname]
   );
 
   useEffect(() => {
@@ -474,25 +578,50 @@ export default function SynolicWorkspaceShell() {
   }, [activeWorkspaceSlug, loadPrimitives]);
 
   useEffect(() => {
+    if (isApplyRoute) {
+      setRightOpen(true);
+    }
+  }, [isApplyRoute, applyWorkspaceSlug]);
+
+  useEffect(() => {
     const targetWs = activeWorkspaceSlug;
     if (!targetWs) {
-      setActiveBotName('Vidur AI');
+      setActiveBotName(defaultBotForRoute);
+      setActiveWorkspaceName('');
       return;
     }
     let alive = true;
-    listSpokeEntities('workspace', { slug: targetWs, limit: 1 })
+    const resolveDisplayName = (row) => {
+      if (!row) return viewAs?.workspaceName || '';
+      if (row.name && String(row.name).trim()) return String(row.name).trim();
+      const company = String(row.company || '').trim();
+      const roleTitle = String(row.roleTitle || row.role_title || '').trim();
+      if (company && roleTitle) return `${company} — ${roleTitle}`;
+      return roleTitle || company || viewAs?.workspaceName || targetWs;
+    };
+    const fetchPromise = isApplyRoute
+      ? listSpokeEntities('job_application', { publicRead: true, slug: targetWs, limit: 1 })
+      : user
+        ? listSpokeEntities('workspace', { slug: targetWs, limit: 1 })
+        : Promise.resolve([]);
+    fetchPromise
       .then((rows) => {
         if (!alive) return;
-        const custom = String(rows?.[0]?.bot_name || '').trim();
-        setActiveBotName(custom || 'Vidur AI');
+        const row = rows?.[0] || null;
+        const customBot = String(row?.bot_name || '').trim();
+        setActiveBotName(customBot || defaultBotForRoute);
+        setActiveWorkspaceName(resolveDisplayName(row));
       })
       .catch(() => {
-        if (alive) setActiveBotName('Vidur AI');
+        if (alive) {
+          setActiveBotName(defaultBotForRoute);
+          setActiveWorkspaceName(viewAs?.workspaceName || '');
+        }
       });
     return () => {
       alive = false;
     };
-  }, [activeWorkspaceSlug]);
+  }, [activeWorkspaceSlug, defaultBotForRoute, isApplyRoute, user, viewAs?.workspaceName]);
 
   const isSettingsRoute = matchesRoute(location.pathname, '/settings');
   const settingsSegments = normalizePath(location.pathname).split('/').filter(Boolean);
@@ -1048,10 +1177,13 @@ export default function SynolicWorkspaceShell() {
           <nav className="synolic-shell-nav flex items-center gap-1 overflow-x-auto no-scrollbar">
             {activeL2Items.map((l2) => {
               const isActive = activeL2?.id === l2.id;
+              const isHomePortalTab = l2.nav_key === 'app_home_portal' || l2.label === 'Home Workspace';
+              const tabLabel = isHomePortalTab && activeWorkspaceName ? activeWorkspaceName : l2.label;
+              const tabHref = isHomePortalTab && isApplyRoute && applyWorkspaceSlug ? `/apply/${applyWorkspaceSlug}` : l2.href;
               return (
                 <Link
                   key={l2.id}
-                  to={l2.href}
+                  to={tabHref}
                   className="px-3 py-1 rounded-md font-semibold transition-all whitespace-nowrap"
                   style={
                     isActive
@@ -1067,7 +1199,7 @@ export default function SynolicWorkspaceShell() {
                         }
                   }
                 >
-                  {l2.label}
+                  {tabLabel}
                 </Link>
               );
             })}
@@ -1090,7 +1222,7 @@ export default function SynolicWorkspaceShell() {
             style={{
               borderColor: 'color-mix(in srgb, currentColor 12%, transparent)',
             }}
-            title={`Expand ${isSettingsRoute ? activeSettingsBladeMeta?.label || 'Settings' : activeL3?.label || activeL2?.label || activeL1?.label || 'Workspace'}`}
+            title={`Expand ${isSettingsRoute ? activeSettingsBladeMeta?.label || 'Settings' : activeL3?.label || (activeL2?.nav_key === 'app_home_portal' && activeWorkspaceName ? activeWorkspaceName : activeL2?.label) || activeL1?.label || 'Workspace'}`}
             aria-label="Expand navigation rail"
           >
             <PanelLeftOpen className="w-3.5 h-3.5 shrink-0" />
@@ -1106,13 +1238,13 @@ export default function SynolicWorkspaceShell() {
             >
               {isSettingsRoute
                 ? activeSettingsBladeMeta?.label || 'Settings'
-                : activeL3?.label || activeL2?.label || activeL1?.label || 'Workspace'}
+                : activeL3?.label || (activeL2?.nav_key === 'app_home_portal' && activeWorkspaceName ? activeWorkspaceName : activeL2?.label) || activeL1?.label || 'Workspace'}
             </span>
           </button>
         ) : (
         <aside
-          className="synolic-shell-aside nav-dark-surface shrink-0 border-r flex flex-col overflow-y-auto transition-[width] duration-150"
-          style={{ width: 210 }}
+          className="synolic-shell-aside nav-dark-surface shrink-0 border-r flex flex-col overflow-y-auto"
+          style={{ width: l3Width }}
         >
           <div
             className="h-9 px-2 border-b flex items-center justify-between shrink-0"
@@ -1120,7 +1252,12 @@ export default function SynolicWorkspaceShell() {
           >
             {!l3Collapsed && (
               <span className="px-1 font-semibold truncate" style={{ fontSize: 'var(--font-l3-size, 13px)' }}>
-                {isSettingsRoute ? 'Settings' : activeL2?.label || activeL1?.label || 'Workspace'}
+                {isSettingsRoute
+                  ? 'Settings'
+                  : (activeL2?.nav_key === 'app_home_portal' && activeWorkspaceName ? activeWorkspaceName : activeL2?.label) ||
+                    activeWorkspaceName ||
+                    activeL1?.label ||
+                    'Workspace'}
               </span>
             )}
             <button
@@ -1218,27 +1355,6 @@ export default function SynolicWorkspaceShell() {
                   </div>
                 ))}
               </div>
-
-              <div
-                className="p-2 border-t"
-                style={{ borderColor: 'color-mix(in srgb, currentColor 12%, transparent)' }}
-              >
-                <button
-                  type="button"
-                  onClick={() => void handleAvatarAction('sign_out')}
-                  className={`w-full flex items-center gap-2 px-2 py-1.5 rounded cursor-pointer ${
-                    l3Collapsed ? 'justify-center' : ''
-                  }`}
-                  style={{
-                    fontSize: 'var(--font-l3-size, 13px)',
-                    color: 'color-mix(in srgb, currentColor 62%, transparent)',
-                  }}
-                  title="Sign out"
-                >
-                  <LogOut className="w-3.5 h-3.5 shrink-0" />
-                  {!l3Collapsed && <span className="truncate">Sign out</span>}
-                </button>
-              </div>
             </>
           ) : activeL1?.nav_key === 'hub_home' || location.pathname.startsWith('/apply') ? (
             <HomeL3Rail
@@ -1321,7 +1437,61 @@ export default function SynolicWorkspaceShell() {
               </div>
             </>
           )}
+
+          {/* Persistent Left-Rail Footer: always displays Invite Others + Logout at the bottom */}
+          <div
+            className="p-2 border-t space-y-1 shrink-0"
+            style={{ borderColor: 'color-mix(in srgb, currentColor 12%, transparent)' }}
+          >
+            <button
+              type="button"
+              onClick={() => navigate('/settings/profile/account-info')}
+              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded font-medium cursor-pointer hover:opacity-90 ${
+                l3Collapsed ? 'justify-center' : ''
+              }`}
+              style={{
+                fontSize: 'var(--font-l3-size, 13px)',
+                color: 'color-mix(in srgb, currentColor 82%, transparent)',
+              }}
+              title="Invite Others"
+            >
+              <UserPlus className="w-3.5 h-3.5 shrink-0" />
+              {!l3Collapsed && <span className="truncate">Invite Others</span>}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleAvatarAction('sign_out')}
+              className={`w-full flex items-center gap-2 px-2 py-1.5 rounded font-medium cursor-pointer hover:opacity-90 ${
+                l3Collapsed ? 'justify-center' : ''
+              }`}
+              style={{
+                fontSize: 'var(--font-l3-size, 13px)',
+                color: 'color-mix(in srgb, currentColor 70%, transparent)',
+              }}
+              title="Logout"
+            >
+              <LogOut className="w-3.5 h-3.5 shrink-0" />
+              {!l3Collapsed && <span className="truncate">Logout</span>}
+            </button>
+          </div>
         </aside>
+        )}
+        {!l3Collapsed && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize left navigation rail"
+            title="Drag to resize left menu (double-click to reset)"
+            onMouseDown={(e) => startPaneResize('l3', e)}
+            onDoubleClick={() => {
+              setL3Width(210);
+              try { localStorage.setItem('synolic_cbdc_l3_width', '210'); } catch {}
+            }}
+            className="w-1 shrink-0 cursor-col-resize transition-colors"
+            style={{
+              background: resizingPane === 'l3' ? 'var(--accent)' : 'var(--border)',
+            }}
+          />
         )}
 
         {/* COLUMN 2: L4 VERTICAL FILTER PANE (hidden on /apply/* recruiter workspaces) */}
@@ -1354,8 +1524,8 @@ export default function SynolicWorkspaceShell() {
         ) : (
           <>
             <aside
-              className="synolic-shell-aside w-52 shrink-0 flex flex-col overflow-y-auto"
-              style={{ background: 'var(--bg-secondary)' }}
+              className="synolic-shell-aside shrink-0 flex flex-col overflow-y-auto"
+              style={{ width: l4Width, background: 'var(--bg-secondary)' }}
             >
               <div
                 className="h-9 px-3 border-b flex items-center justify-between shrink-0"
@@ -1492,29 +1662,85 @@ export default function SynolicWorkspaceShell() {
               </div>
             </aside>
             <div
-              className="w-1 shrink-0"
-              style={{ background: 'var(--border)' }}
-              aria-hidden="true"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize filter pane"
+              title="Drag to resize filter pane (double-click to reset)"
+              onMouseDown={(e) => startPaneResize('l4', e)}
+              onDoubleClick={() => {
+                setL4Width(208);
+                try { localStorage.setItem('synolic_cbdc_l4_width', '208'); } catch {}
+              }}
+              className="w-1 shrink-0 cursor-col-resize transition-colors"
+              style={{
+                background: resizingPane === 'l4' ? 'var(--accent)' : 'var(--border)',
+              }}
             />
           </>
         ))}
 
         {/* OFFICE-FLUSH CENTER CANVAS */}
         <main
-          className="flex-1 min-w-0 min-h-0 flex flex-col overflow-auto rounded-none border-0"
+          className={`flex-1 min-w-0 min-h-0 flex flex-col overflow-auto rounded-none border-0 ${
+            resizingPane ? 'pointer-events-none select-none' : ''
+          }`}
           style={{ background: 'var(--bg-primary)' }}
         >
           <Outlet />
         </main>
 
-        {/* OPTIONAL RIGHT ASSISTANT PANE */}
-        {rightOpen && (
-          <VidurRightPane
-            workspaceId={workspaceId}
-            botName={activeBotName}
-            width={rightWidth}
-            onClose={() => setRightOpen(false)}
-          />
+        {/* DEDICATED RIGHT ASSISTANT PANE (Policy shell.right_pane_canonical_tabs) */}
+        {rightOpen ? (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize right assistant pane"
+              title="Drag to resize assistant pane (double-click to reset)"
+              onMouseDown={(e) => startPaneResize('right', e)}
+              onDoubleClick={() => {
+                setRightWidth(380);
+                try { localStorage.setItem('synolic_cbdc_right_width', '380'); } catch {}
+              }}
+              className="w-1 shrink-0 cursor-col-resize transition-colors"
+              style={{
+                background: resizingPane === 'right' ? 'var(--accent)' : 'var(--border)',
+              }}
+            />
+            <VidurRightPane
+              workspaceId={activeWorkspaceSlug || workspaceId}
+              botName={activeBotName}
+              width={rightWidth}
+              isRecruiterWorkspace={isRecruiterWorkspace}
+              isApplyRoute={isApplyRoute}
+              roleSlug={applyWorkspaceSlug || ''}
+              roleContextLabel={activeWorkspaceName}
+              getAuthToken={() => session?.access_token ?? null}
+              onNavigate={(href) => navigate(href)}
+              onClose={() => setRightOpen(false)}
+            />
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setRightOpen(true)}
+            title={isApplyRoute ? 'Expand Recruiter Assistant' : `Expand ${activeBotName}`}
+            aria-label={isApplyRoute ? 'Expand Recruiter Assistant' : `Expand ${activeBotName}`}
+            className="w-9 h-full shrink-0 border-l flex flex-col items-center py-3 gap-3 cursor-pointer hover:opacity-90 transition-opacity"
+            style={{
+              background: 'var(--bg-secondary)',
+              borderColor: 'var(--border)',
+              color: 'var(--text-muted)',
+            }}
+          >
+            <PanelRightOpen className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+            <span
+              className="text-[11px] font-medium tracking-normal whitespace-nowrap"
+              style={{ writingMode: 'vertical-rl', transform: 'rotate(180deg)' }}
+            >
+              {isApplyRoute ? 'Recruiter Assistant' : activeBotName}
+            </span>
+          </button>
         )}
       </div>
 

@@ -96,10 +96,11 @@ export function computeNavHref(row, byNavKey, workspaceSlug = null) {
     return `${base}/directory`;
   }
 
-  const landing = data.landing_page ? String(data.landing_page).trim() : '';
+  const landing = String(data.landing_page || data.href || '').trim();
   if (landing) {
     if (landing === '/') return base;
     if (landing === '/settings' || landing.startsWith('/settings/')) return landing;
+    if (landing === '/apply' || landing.startsWith('/apply/')) return landing;
     if (landing.startsWith('/collaboration')) return rewriteFriendly(landing);
     if (landing.startsWith('/')) return rewriteFriendly(`/collaboration${landing}`);
     return rewriteFriendly(`/collaboration/${landing}`);

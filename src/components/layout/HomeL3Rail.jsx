@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
+import { supabase } from '@/shared/lib/supabase';
 
 function iconForNavKey(navKey, label) {
   const k = String(navKey || '').toLowerCase();
@@ -56,6 +57,7 @@ export default function HomeL3Rail({
   const [workspaces, setWorkspaces] = useState([]);
   const [jobApps, setJobApps] = useState([]);
   const [people, setPeople] = useState([]);
+  const [workspaceMembers, setWorkspaceMembers] = useState([]);
 
   const userRoles = Array.isArray(user?.roles) ? user.roles.map((r) => String(r || '').toLowerCase()) : [];
   const isAdminReal = userRoles.some((r) => ['app_admin', 'app_owner', 'sys_admin', 'sysadmin'].includes(r));
@@ -68,30 +70,48 @@ export default function HomeL3Rail({
 
   useEffect(() => {
     let active = true;
+    const canFetchPrivate = Boolean(user) && !isRecruiterView;
+    const fetchWorkspaceMembers = async () => {
+      if (!activeWorkspace) return [];
+      try {
+        const headers = {};
+        if (user) {
+          const { data } = await supabase.auth.getSession();
+          const token = data?.session?.access_token;
+          if (token) headers.Authorization = `Bearer ${token}`;
+        }
+        const res = await fetch(
+          `/api/entities?kind=workspace_members&workspace=${encodeURIComponent(activeWorkspace)}`,
+          { headers }
+        );
+        if (!res.ok) return [];
+        const json = await res.json();
+        return Array.isArray(json?.items) ? json.items : [];
+      } catch {
+        return [];
+      }
+    };
     Promise.all([
-      listSpokeEntities('workspace', { limit: 20 }).catch(() => []),
+      canFetchPrivate ? listSpokeEntities('workspace', { limit: 20 }).catch(() => []) : Promise.resolve([]),
       listSpokeEntities('job_application', { publicRead: true, limit: 20 }).catch(() => []),
-      listSpokeEntities('account', { limit: 8 }).catch(() => []),
-    ]).then(([wsRows, appRows, acctRows]) => {
+      canFetchPrivate ? listSpokeEntities('account', { limit: 8 }).catch(() => []) : Promise.resolve([]),
+      fetchWorkspaceMembers(),
+    ]).then(([wsRows, appRows, acctRows, memberRows]) => {
       if (!active) return;
       setWorkspaces(Array.isArray(wsRows) ? wsRows : []);
       setJobApps(Array.isArray(appRows) ? appRows : []);
       setPeople(Array.isArray(acctRows) ? acctRows : []);
+      setWorkspaceMembers(Array.isArray(memberRows) ? memberRows : []);
     });
     return () => {
       active = false;
     };
-  }, [activeWorkspace]);
+  }, [activeWorkspace, user, isRecruiterView]);
 
   // Role-filtered Operations shortcuts hydrated strictly from navItems (zero hardcoded access)
   const operationsShortcuts = useMemo(() => {
     const out = [];
     const seen = new Set();
-    const inboxItem = navItems.find((n) => n.nav_key === 'l3_home_inbox');
-    if (inboxItem) {
-      seen.add('inbox');
-      out.push({ id: inboxItem.id, label: 'Inbox', href: inboxItem.href, icon: MessageSquare });
-    }
 
     const wantedKeys = [
       'hub_finance',
@@ -114,13 +134,15 @@ export default function HomeL3Rail({
       });
     }
 
-    // Also include role-filtered L3 items explicitly parented under hub_home (e.g. Recruiter Application & About)
+    // Also include role-filtered L3 items explicitly parented under hub_home (excluding retired Inbox, Application & Resume, and About & Contact)
     const homeChildren = navItems
       .filter(
         (n) =>
           Number(n.level) === 3 &&
           n.parent_id === 'hub_home' &&
           n.nav_key !== 'l3_home_inbox' &&
+          n.nav_key !== 'recruiter_app_resume' &&
+          n.nav_key !== 'recruiter_about_contact' &&
           !seen.has(n.nav_key)
       )
       .sort((a, b) => Number(a.rank ?? 100) - Number(b.rank ?? 100));
@@ -147,6 +169,7 @@ export default function HomeL3Rail({
 
   const backlogItem = navItems.find((n) => n.nav_key === 'app_backlog');
   const displayPeople = useMemo(() => {
+    if (activeWorkspace && workspaceMembers.length > 0) return workspaceMembers;
     if (people.length > 0) return people.slice(0, 5);
     if (user?.email) {
       return [
@@ -154,16 +177,24 @@ export default function HomeL3Rail({
           id: 'self',
           name: user.user_metadata?.full_name || user.email.split('@')[0],
           email: user.email,
+          access: 'owner',
         },
       ];
     }
     return [];
-  }, [people, user]);
+  }, [activeWorkspace, workspaceMembers, people, user]);
 
   const isPathActive = (href) => {
+    const [tgtPath, tgtQuery] = String(href || '').split('?');
     const cur = location.pathname.replace(/\/+$/, '');
-    const tgt = String(href || '').replace(/\/+$/, '');
-    return cur === tgt;
+    const tgt = tgtPath.replace(/\/+$/, '');
+    if (cur !== tgt) return false;
+    if (tgtQuery) {
+      const curSearch = location.search.replace(/^\?/, '');
+      if (!curSearch && tgtQuery === 'tab=alignment') return true;
+      return curSearch === tgtQuery;
+    }
+    return true;
   };
 
   if (l3Collapsed) {
@@ -408,7 +439,7 @@ export default function HomeL3Rail({
             })}
         </div>
 
-        {isRecruiterView ? (
+        {isRecruiterView && (
           <div className="space-y-1.5 pt-1">
             <div
               className="px-1.5 pb-1 font-semibold"
@@ -432,16 +463,42 @@ export default function HomeL3Rail({
               <Phone className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">+1 (425) 749-2101</span>
             </a>
-            <a
-              href="https://www.linkedin.com/in/jishnunath"
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
-              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
-            >
-              <Linkedin className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">linkedin.com/in/jishnunath</span>
-            </a>
+            {(() => {
+              const targetApplyPath = location.pathname.startsWith('/apply/')
+                ? location.pathname
+                : viewAs?.workspace
+                  ? `/apply/${viewAs.workspace}`
+                  : jobApps[0]?.slug
+                    ? `/apply/${jobApps[0].slug}`
+                    : null;
+              const linkedinHref = targetApplyPath ? `${targetApplyPath}?tab=linkedin` : null;
+              const linkedinActive = linkedinHref ? isPathActive(linkedinHref) : false;
+              return linkedinHref ? (
+                <Link
+                  to={linkedinHref}
+                  className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
+                  style={
+                    linkedinActive
+                      ? { fontSize: 'var(--font-l4-size, 12px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
+                      : { fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }
+                  }
+                >
+                  <Linkedin className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">linkedin.com/in/jishnunath</span>
+                </Link>
+              ) : (
+                <a
+                  href="https://www.linkedin.com/in/jishnunath"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
+                  style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
+                >
+                  <Linkedin className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">linkedin.com/in/jishnunath</span>
+                </a>
+              );
+            })()}
             <a
               href="https://github.com/jishnunath"
               target="_blank"
@@ -460,23 +517,39 @@ export default function HomeL3Rail({
               <span className="truncate">Bellevue, WA (US Citizen)</span>
             </div>
           </div>
-        ) : (
-          <div className="space-y-1 pt-1">
-            <div
-              className="px-1.5 pb-1 font-semibold"
-              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
+        )}
+
+        {/* People Section — shows everyone invited into / member of this workspace */}
+        <div className="space-y-1 pt-1">
+          <div
+            className="px-1.5 pb-1 font-semibold flex items-center justify-between gap-2"
+            style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
+          >
+            <span>People</span>
+            <span
+              className="px-1.5 py-0.5 rounded text-[10px] font-mono"
+              style={{
+                background: 'color-mix(in srgb, currentColor 10%, transparent)',
+                color: 'color-mix(in srgb, currentColor 70%, transparent)',
+              }}
             >
-              People
+              {displayPeople.length.toLocaleString()}
+            </span>
+          </div>
+          {displayPeople.length === 0 ? (
+            <div
+              className="px-2 py-1 text-xs"
+              style={{ color: 'color-mix(in srgb, currentColor 55%, transparent)' }}
+            >
+              No workspace collaborators yet
             </div>
-            {displayPeople.map((p) => {
+          ) : (
+            displayPeople.map((p) => {
               const label = p.name || p.email || p.slug;
-              return (
-                <Link
-                  key={p.id}
-                  to="/collaboration/directory"
-                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
-                  style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
-                >
+              const badge = p.access || p.role || '';
+              const badgeLabel = badge ? badge.charAt(0).toUpperCase() + badge.slice(1) : '';
+              const rowContent = (
+                <>
                   <span
                     className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-semibold shrink-0"
                     style={{
@@ -486,12 +559,49 @@ export default function HomeL3Rail({
                   >
                     {initialsOf(label)}
                   </span>
-                  <span className="truncate">{label}</span>
+                  <span className="truncate flex-1 min-w-0">{label}</span>
+                  {badgeLabel && (
+                    <span
+                      className="px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0"
+                      style={{
+                        background:
+                          badge === 'invited'
+                            ? 'var(--accent-soft)'
+                            : 'color-mix(in srgb, currentColor 10%, transparent)',
+                        color:
+                          badge === 'invited'
+                            ? 'var(--accent)'
+                            : 'color-mix(in srgb, currentColor 72%, transparent)',
+                      }}
+                    >
+                      {badgeLabel}
+                    </span>
+                  )}
+                </>
+              );
+              return isRecruiterView ? (
+                <div
+                  key={p.id}
+                  title={p.email ? `${label} (${p.email})` : label}
+                  className="flex items-center gap-2 px-2 py-1 rounded-md font-medium"
+                  style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 80%, transparent)' }}
+                >
+                  {rowContent}
+                </div>
+              ) : (
+                <Link
+                  key={p.id}
+                  to="/collaboration/directory"
+                  title={p.email ? `${label} (${p.email})` : label}
+                  className="flex items-center gap-2 px-2 py-1.5 rounded-md font-medium"
+                  style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
+                >
+                  {rowContent}
                 </Link>
               );
-            })}
-          </div>
-        )}
+            })
+          )}
+        </div>
       </div>
     </div>
   );

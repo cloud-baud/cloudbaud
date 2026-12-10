@@ -44,10 +44,14 @@ export function buildTree(workspaces) {
 export async function resolveWorkspaceFromRoute(routePath) {
     await getUser();
     const items = await listSpokeEntities('workspace', { limit: 500 });
-    const exact = items.find((w) => w.route === routePath);
-    if (exact) return exact;
     const cleanPath = String(routePath || '').split('?')[0].replace(/\/$/, '');
-    return items.find((w) => w.route === cleanPath) || null;
+    const lastSeg = cleanPath.split('/').filter(Boolean).pop() || '';
+    const exact = items.find((w) => w.route === routePath || w.route === cleanPath);
+    if (exact) return exact;
+    if (lastSeg) {
+        return items.find((w) => String(w.slug || '').toLowerCase() === lastSeg.toLowerCase()) || null;
+    }
+    return null;
 }
 
 // ============================================================
@@ -73,8 +77,8 @@ export async function inviteContact(workspaceId, contactId, role = 'viewer') {
 export async function getWorkspaceMembers(workspaceId) {
     await getUser();
     const [members, contacts] = await Promise.all([
-        listSpokeEntities('workspace_member', { limit: 500 }),
-        listSpokeEntities('contact', { limit: 500 }),
+        listSpokeEntities('workspace_member', { limit: 200, filters: { workspace_id: workspaceId } }).catch(() => []),
+        listSpokeEntities('contact', { limit: 500 }).catch(() => []),
     ]);
     const contactMap = new Map(contacts.map((c) => [c.id, c]));
     return members
@@ -104,38 +108,56 @@ export async function revokeAccess(memberId) {
 // WORKSPACE MESSAGES (saas.entities, entity_type = 'workspace_message')
 // ============================================================
 
-export async function getWorkspaceMessages(workspaceId, limit = 50, offset = 0) {
+export async function getWorkspaceMessages(workspaceId, limit = 100, offset = 0) {
     await getUser();
-    const all = await listSpokeEntities('workspace_message', { limit: 500 });
-    const filtered = all
+    const items = await listSpokeEntities('workspace_message', {
+        limit: Math.max(limit + offset, 200),
+        filters: { workspace_id: workspaceId },
+    });
+    const sorted = items
         .filter((m) => m.workspace_id === workspaceId)
         .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')));
-    return filtered.slice(offset, offset + limit);
+    if (offset > 0) {
+        return sorted.slice(offset, offset + limit);
+    }
+    return sorted.slice(-limit);
 }
 
-export async function sendMessage(workspaceId, content, messageType = 'text') {
+export async function sendMessage(workspaceId, content, messageType = 'text', extra = {}) {
     const user = await getUser();
-    return saveSpokeEntity('workspace_message', {
+    const senderName =
+        extra.senderName ||
+        user.user_metadata?.full_name ||
+        user.user_metadata?.name ||
+        (user.email ? user.email.split('@')[0] : 'Team member');
+    const record = {
         workspace_id: workspaceId,
+        ...(extra.workspaceSlug ? { workspace_slug: extra.workspaceSlug } : {}),
         sender_id: user.id,
+        sender_name: senderName,
+        sender_email: user.email || null,
         content,
         message_type: messageType,
-    }, {
+    };
+    return saveSpokeEntity('workspace_message', record, {
         name: `msg-${workspaceId}-${Date.now()}`,
+        slug: `msg-${workspaceId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         parent_id: workspaceId,
     });
 }
 
 export function subscribeToMessages(workspaceId, onMessage) {
-    let lastSeenIds = new Set();
+    const lastSeenIds = new Set();
+    let initialized = false;
     let active = true;
 
     const poll = async () => {
         if (!active) return;
         try {
-            const msgs = await getWorkspaceMessages(workspaceId, 50, 0);
-            if (lastSeenIds.size === 0) {
+            const msgs = await getWorkspaceMessages(workspaceId, 100, 0);
+            if (!initialized) {
                 msgs.forEach((m) => lastSeenIds.add(m.id));
+                initialized = true;
             } else {
                 for (const m of msgs) {
                     if (!lastSeenIds.has(m.id)) {

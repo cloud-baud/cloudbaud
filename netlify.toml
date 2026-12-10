@@ -43,6 +43,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/ai/recruiter-chat"
+  to = "/.netlify/functions/recruiter-chat"
+  status = 200
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
