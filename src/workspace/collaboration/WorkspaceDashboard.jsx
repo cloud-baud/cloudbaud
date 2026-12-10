@@ -33,6 +33,7 @@ import {
 import { Badge } from '@/shared/ui/badge';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
+import ScEducationHub from '@/workspace/education/ScEducationHub';
 
 
 const QuickAction = ({ icon, label, sublabel, onClick }) => {
@@ -348,5 +349,14 @@ const PortalDashboard = () => {
     );
 };
 
-export default PortalDashboard;
+const WorkspaceDashboardEntry = () => {
+    const { viewAs } = useAuth();
+    const activeWs = String(viewAs?.workspace || '').toLowerCase();
+    if (activeWs.startsWith('sc-')) {
+        return <ScEducationHub mode="executive" />;
+    }
+    return <PortalDashboard />;
+};
+
+export default WorkspaceDashboardEntry;
 

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import AssessmentEngine from './AssessmentEngine';
 import { assessmentConfigs } from './definitions';
-import { supabase } from '@/shared/lib/supabase';
+import { getAssessmentTemplate } from '@/portal/lib/portalEntities';
 import { Loader2 } from 'lucide-react';
 
 const AssessmentWrapper = ({ slug, ...props }) => {
@@ -15,14 +15,7 @@ const AssessmentWrapper = ({ slug, ...props }) => {
         const fetchTemplate = async () => {
             try {
                 // Check if we have a DB override
-                const { data, error } = await supabase
-                    .from('assessment_templates')
-                    .select('*')
-                    .eq('slug', slug)
-                    .eq('is_active', true)
-                    .order('version', { ascending: false })
-                    .limit(1)
-                    .maybeSingle();
+                const data = await getAssessmentTemplate(slug);
 
                 if (isMounted && data && data.content) {
                     // Successfully found a remote template

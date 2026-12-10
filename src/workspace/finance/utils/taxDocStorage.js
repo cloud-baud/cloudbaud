@@ -1,6 +1,15 @@
-import { supabase } from '../../lib/supabase';
+import { supabase } from '@/shared/lib/supabase';
+import { listSpokeEntities, saveSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
 
+// File bytes live in Supabase Storage (bucket below); document records are Synolic `tax_document`
+// entities (owner-scoped, Spoke saas.entities via /api/entities) — no legacy tables / RPCs.
 const BUCKET = 'tax-docs';
+
+const slugPart = (value) => String(value ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
 
 /**
  * Get the Supabase Storage base URL for a file in the tax-docs bucket.
@@ -27,7 +36,7 @@ export async function getSignedDocUrl(storagePath, expiresIn = 3600) {
 }
 
 /**
- * Upload a file to Supabase Storage and register it in the tax_documents table.
+ * Upload a file to Supabase Storage and register it as a `tax_document` entity.
  * 
  * @param {File} file - The file to upload
  * @param {number} year - Tax year
@@ -49,16 +58,20 @@ export async function uploadTaxDocument(file, year, docType = 'SUPPORTING') {
 
     if (uploadErr) throw uploadErr;
 
-    // Register in tax_documents table
-    const { data: doc, error: regErr } = await supabase
-        .rpc('api_register_tax_document', {
-            p_filename: file.name,
-            p_storage_path: storagePath,
-            p_year: year,
-            p_doc_type: docType,
-        });
-
-    if (regErr) throw regErr;
+    // Register (upsert by year + filename, mirroring the storage overwrite)
+    const doc = await saveSpokeEntity('tax_document', {
+        user_id: user.id,
+        filename: file.name,
+        file_name: file.name,
+        storage_path: storagePath,
+        file_path: storagePath,
+        bucket: BUCKET,
+        year: Number(year),
+        doc_type: docType,
+        file_size: file.size,
+        mime_type: file.type || 'application/octet-stream',
+        uploaded_at: new Date().toISOString(),
+    }, { slug: `tdoc-${year}-${slugPart(file.name)}`, name: file.name });
 
     return {
         ...doc,
@@ -100,12 +113,17 @@ export async function batchUploadTaxDocuments(files, year, onProgress) {
 }
 
 /**
- * List all documents for a tax year from Supabase.
+ * List all documents for a tax year (`tax_document` entities owned by the caller).
  * @param {number} year 
  */
 export async function listTaxDocuments(year) {
-    const { data, error } = await supabase
-        .rpc('api_get_tax_documents', { p_year: year });
-    if (error) throw error;
-    return data || [];
+    const docs = await listSpokeEntities('tax_document', {
+        limit: 5000,
+        filters: year != null && year !== '' ? { year: String(year) } : undefined,
+    });
+    return docs.map(d => ({
+        ...d,
+        filename: d.filename || d.file_name,
+        storage_path: d.storage_path || d.file_path,
+    }));
 }

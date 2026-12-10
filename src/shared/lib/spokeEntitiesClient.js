@@ -1,4 +1,5 @@
 import { supabaseHub } from './supabase';
+import { getViewAsHeaders } from './viewAs';
 
 async function getBearerToken() {
   try {
@@ -27,7 +28,8 @@ export function normalizeSpokeEntity(row) {
   };
 }
 
-export async function listSpokeEntities(entityType, { slug, id, limit, publicRead = false } = {}) {
+// filters: { field: value } -> data->>field = value (server-side). ownerId: admin-only "view as" for owner-scoped types.
+export async function listSpokeEntities(entityType, { slug, id, limit, publicRead = false, filters, ownerId, parentId } = {}) {
   const token = await getBearerToken();
   if (!token && !publicRead) return [];
 
@@ -35,9 +37,16 @@ export async function listSpokeEntities(entityType, { slug, id, limit, publicRea
   if (slug) params.set('slug', slug);
   if (id) params.set('id', id);
   if (limit) params.set('limit', String(limit));
+  if (ownerId) params.set('owner_id', ownerId);
+  if (parentId) params.set('parent_id', parentId);
+  if (filters && typeof filters === 'object') {
+    for (const [k, v] of Object.entries(filters)) {
+      if (v !== undefined && v !== null && v !== '') params.set(`filter.${k}`, String(v));
+    }
+  }
 
   const res = await fetch(`/api/entities?${params.toString()}`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    headers: token ? { Authorization: `Bearer ${token}`, ...getViewAsHeaders() } : {},
     cache: 'no-store',
   });
   const json = await res.json().catch(() => ({}));

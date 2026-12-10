@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useForm, Controller } from 'react-hook-form';
 import * as LucideIcons from 'lucide-react';
-import { supabase } from '@/shared/lib/supabase';
+import { listIndustries, submitPortalAssessment } from '@/portal/lib/portalEntities';
 import { Button } from '@/shared/ui/button';
 import { Input } from '@/shared/ui/input';
 import { Textarea } from '@/shared/ui/textarea';
@@ -17,27 +17,24 @@ const AssessmentEngine = ({ config, assessmentType, ...props }) => {
     const [step, setStep] = useState(1);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [isSuccess, setIsSuccess] = useState(false);
-    const { register, handleSubmit, control, watch, setValue, formState: { errors } } = useForm();
-
-    // Config fallback
-    if (!config) return <div className="p-4 text-red-500">Assessment configuration missing.</div>;
-
+    const [submitError, setSubmitError] = useState('');
+    const { register, handleSubmit, control, formState: { errors } } = useForm();
     const [industries, setIndustries] = useState([]);
 
     useEffect(() => {
         const fetchIndustries = async () => {
-            const { data } = await supabase
-                .from('industries')
-                .select('name')
-                .eq('is_active', true)
-                .order('name');
-            
-            if (data) {
+            try {
+                const data = await listIndustries();
                 setIndustries(data.map(i => i.name));
+            } catch (e) {
+                console.warn('industry lookup failed:', e);
             }
         };
         fetchIndustries();
     }, []);
+
+    // Config fallback
+    if (!config) return <div className="p-4 text-red-500">Assessment configuration missing.</div>;
 
     const { steps, title, description } = config;
 
@@ -79,22 +76,19 @@ const AssessmentEngine = ({ config, assessmentType, ...props }) => {
         }
 
         setIsSubmitting(true);
+        setSubmitError('');
         try {
-            // 1. Save to Supabase
-            const { error } = await supabase
-                .from('assessments')
-                .insert([
-                    {
-                        user_email: data.email,
-                        user_name: data.name,
-                        type: assessmentType || config.id || 'general',
-                        status: 'pending',
-                        data: data,
-                        organization: data.company || 'Unknown' // capture company if field exists, else default
-                    }
-                ]);
-
-            if (error) throw error;
+            // 1. Record via Synolic primitives (event always; owner-scoped entity when signed in)
+            await submitPortalAssessment('portal.assessment_submitted', {
+                user_email: data.email,
+                user_name: data.name,
+                type: assessmentType || config.id || 'general',
+                assessment_type: assessmentType || config.id || 'general',
+                status: 'pending',
+                responses: data,
+                organization: data.company || 'Unknown', // capture company if field exists, else default
+                company_name: data.company || undefined,
+            });
 
             // 2. Trigger Email Notification (Mock or Real)
             await fetch('http://localhost:5000/api/notify', {
@@ -120,7 +114,7 @@ const AssessmentEngine = ({ config, assessmentType, ...props }) => {
 
         } catch (error) {
             console.error('Submission error:', error);
-            alert('There was an error submitting your assessment. Please try again.');
+            setSubmitError('There was an error submitting your assessment. Please try again.');
         } finally {
             setIsSubmitting(false);
         }
@@ -307,6 +301,16 @@ const AssessmentEngine = ({ config, assessmentType, ...props }) => {
                         })}
                     </div>
                 </CardContent>
+
+                {submitError && (
+                    <div role="alert" className="mx-6 mb-4 flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+                        <LucideIcons.AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span className="flex-1">{submitError}</span>
+                        <button type="button" aria-label="Dismiss" onClick={() => setSubmitError('')} className="opacity-70 hover:opacity-100">
+                            <LucideIcons.X className="h-4 w-4" />
+                        </button>
+                    </div>
+                )}
 
                 <CardFooter className="flex justify-between border-t border-slate-800 pt-6">
                     <Button

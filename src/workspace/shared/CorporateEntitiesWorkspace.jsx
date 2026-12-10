@@ -7,6 +7,7 @@ import {
   ExternalLink,
   FileText,
   Landmark,
+  MapPin,
   Pencil,
   Plus,
   RefreshCw,
@@ -68,6 +69,16 @@ const INITIAL_NEW_OFFICER = {
   email: '',
   phone: '',
   address: '',
+};
+
+const INITIAL_NEW_OFFICE = {
+  label: '',
+  street: '',
+  city: '',
+  state: '',
+  postal_code: '',
+  country: 'USA',
+  is_headquarters: false,
 };
 
 function DetailRow({ label, value }) {
@@ -144,6 +155,7 @@ export default function CorporateEntitiesWorkspace({
   headerSubtitle,
 }) {
   const [orgs, setOrgs] = useState([]);
+  const [offices, setOffices] = useState([]);
   const [contacts, setContacts] = useState([]);
   const [contracts, setContracts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -166,21 +178,29 @@ export default function CorporateEntitiesWorkspace({
   const [officerSaving, setOfficerSaving] = useState(false);
   const [officerError, setOfficerError] = useState('');
 
+  const [showAddOffice, setShowAddOffice] = useState(false);
+  const [officeForm, setOfficeForm] = useState(INITIAL_NEW_OFFICE);
+  const [officeSaving, setOfficeSaving] = useState(false);
+  const [officeError, setOfficeError] = useState('');
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setLoadError('');
     try {
-      const [orgRes, contactRes, contractRes] = await Promise.all([
+      const [orgRes, officeRes, contactRes, contractRes] = await Promise.all([
         readEntities('organization'),
+        readEntities('office'),
         readEntities('contact'),
         readEntities('contract'),
       ]);
       const errs = [];
       if (!orgRes.ok) errs.push(`organization: ${orgRes.error}`);
+      if (!officeRes.ok) errs.push(`office: ${officeRes.error}`);
       if (!contactRes.ok) errs.push(`contact: ${contactRes.error}`);
       if (!contractRes.ok) errs.push(`contract: ${contractRes.error}`);
       if (errs.length > 0) setLoadError(errs.join(' | '));
       setOrgs(orgRes.items || []);
+      setOffices(officeRes.items || []);
       setContacts(contactRes.items || []);
       setContracts(contractRes.items || []);
     } finally {
@@ -219,7 +239,16 @@ export default function CorporateEntitiesWorkspace({
     setSavedBanner('');
     setShowAddOfficer(false);
     setOfficerError('');
+    setShowAddOffice(false);
+    setOfficeError('');
   }, [selectedId]);
+
+  const orgOffices = useMemo(() => {
+    if (!selectedOrg) return [];
+    return offices
+      .filter((o) => o.data?.organization_slug === selectedOrg.slug)
+      .sort((a, b) => Number(Boolean(b.data?.is_headquarters)) - Number(Boolean(a.data?.is_headquarters)));
+  }, [offices, selectedOrg]);
 
   const orgOfficers = useMemo(() => {
     if (!selectedOrg) return [];
@@ -422,12 +451,59 @@ export default function CorporateEntitiesWorkspace({
     }
   };
 
+  const handleAddOffice = async (e) => {
+    e.preventDefault();
+    if (!selectedOrg) return;
+    const label = String(officeForm.label || '').trim();
+    const street = String(officeForm.street || '').trim();
+    if (!label || !street) {
+      setOfficeError('Office label and street address are required.');
+      return;
+    }
+    const city = String(officeForm.city || '').trim();
+    const state = String(officeForm.state || '').trim();
+    const postalCode = String(officeForm.postal_code || '').trim();
+    const country = String(officeForm.country || '').trim();
+    const stateZip = [state, postalCode].filter(Boolean).join(' ');
+    const fullAddress = [street, city, stateZip, country].filter(Boolean).join(', ');
+    setOfficeSaving(true);
+    setOfficeError('');
+    try {
+      const res = await createEntity({
+        entity_type: 'office',
+        name: city ? `${label} (${city})` : label,
+        status: 'ACTIVE',
+        data: {
+          kind: 'office',
+          organization_slug: selectedOrg.slug,
+          label,
+          street,
+          city: city || null,
+          state: state || null,
+          postal_code: postalCode || null,
+          country: country || null,
+          full_address: fullAddress,
+          is_headquarters: Boolean(officeForm.is_headquarters),
+        },
+      });
+      if (!res.ok) {
+        setOfficeError(res.error || 'Failed to add office.');
+        return;
+      }
+      await loadAll();
+      setOfficeForm(INITIAL_NEW_OFFICE);
+      setShowAddOffice(false);
+    } finally {
+      setOfficeSaving(false);
+    }
+  };
+
   const titleText =
     headerTitle ||
     (mode === 'settings' ? 'Settings · Company Profile' : 'Corporate Governance · Legal Entities');
   const subtitleText =
     headerSubtitle ||
-    'source: saas.entities (organization · self_legal_entity, contact, contract)';
+    'source: saas.entities (organization · self_legal_entity, office, contact, contract)';
 
   const siblingLink =
     mode === 'settings'
@@ -435,9 +511,9 @@ export default function CorporateEntitiesWorkspace({
       : { to: '/settings/company/legal-entity', label: 'Open in Settings' };
 
   const sectionOrder = useMemo(() => {
-    if (filterSlug === 'tax-ids') return ['tax', 'identity', 'officers', 'contracts'];
-    if (filterSlug === 'officers') return ['officers', 'tax', 'identity', 'contracts'];
-    return ['identity', 'tax', 'officers', 'contracts'];
+    if (filterSlug === 'tax-ids') return ['tax', 'identity', 'offices', 'officers', 'contracts'];
+    if (filterSlug === 'officers') return ['officers', 'offices', 'tax', 'identity', 'contracts'];
+    return ['identity', 'tax', 'offices', 'officers', 'contracts'];
   }, [filterSlug]);
 
   const d = selectedOrg?.data || {};
@@ -528,6 +604,214 @@ export default function CorporateEntitiesWorkspace({
             <DetailRow label="Tax ID Status" value={d.tax_id_status || 'MISSING'} />
             <DetailRow label="W-9 on File" value={d.w9_on_file ? 'Yes' : 'No'} />
           </div>
+        </div>
+      );
+    }
+
+    if (key === 'offices') {
+      return (
+        <div
+          key="offices"
+          className="rounded border overflow-hidden"
+          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+        >
+          <div
+            className="px-3 py-2 border-b flex items-center justify-between gap-2"
+            style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
+          >
+            <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+              <MapPin className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+              <span>Offices &amp; Locations ({orgOffices.length.toLocaleString()})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowAddOffice((v) => !v);
+                setOfficeError('');
+              }}
+              className="px-2 py-1 rounded border text-xs flex items-center gap-1 cursor-pointer hover:opacity-85"
+              style={{
+                borderColor: 'var(--border)',
+                background: showAddOffice ? 'var(--accent-soft)' : 'var(--bg-elevated)',
+                color: showAddOffice ? 'var(--accent)' : 'var(--text-primary)',
+              }}
+            >
+              <Plus className="w-3 h-3" />
+              <span>Add Office</span>
+            </button>
+          </div>
+
+          {showAddOffice && (
+            <form
+              onSubmit={handleAddOffice}
+              className="p-3 border-b space-y-2.5 text-xs"
+              style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
+            >
+              <CopyableError message={officeError} onDismiss={() => setOfficeError('')} />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label className="space-y-1">
+                  <span className="block" style={{ color: 'var(--text-muted)' }}>
+                    Office Label *
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={officeForm.label}
+                    onChange={(e) => setOfficeForm((f) => ({ ...f, label: e.target.value }))}
+                    placeholder="e.g. CloudBaud India Office"
+                    className="w-full px-2 py-1 rounded border text-xs"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block" style={{ color: 'var(--text-muted)' }}>
+                    Country
+                  </span>
+                  <input
+                    type="text"
+                    value={officeForm.country}
+                    onChange={(e) => setOfficeForm((f) => ({ ...f, country: e.target.value }))}
+                    placeholder="USA / INDIA"
+                    className="w-full px-2 py-1 rounded border text-xs"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </label>
+                <label className="space-y-1 sm:col-span-2">
+                  <span className="block" style={{ color: 'var(--text-muted)' }}>
+                    Street Address *
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={officeForm.street}
+                    onChange={(e) => setOfficeForm((f) => ({ ...f, street: e.target.value }))}
+                    placeholder="161-D Kankulia Road"
+                    className="w-full px-2 py-1 rounded border text-xs"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="block" style={{ color: 'var(--text-muted)' }}>
+                    City
+                  </span>
+                  <input
+                    type="text"
+                    value={officeForm.city}
+                    onChange={(e) => setOfficeForm((f) => ({ ...f, city: e.target.value }))}
+                    placeholder="Kolkata"
+                    className="w-full px-2 py-1 rounded border text-xs"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="space-y-1">
+                    <span className="block" style={{ color: 'var(--text-muted)' }}>
+                      State / Province
+                    </span>
+                    <input
+                      type="text"
+                      value={officeForm.state}
+                      onChange={(e) => setOfficeForm((f) => ({ ...f, state: e.target.value }))}
+                      placeholder="WB"
+                      className="w-full px-2 py-1 rounded border text-xs"
+                      style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block" style={{ color: 'var(--text-muted)' }}>
+                      Postal Code
+                    </span>
+                    <input
+                      type="text"
+                      value={officeForm.postal_code}
+                      onChange={(e) => setOfficeForm((f) => ({ ...f, postal_code: e.target.value }))}
+                      placeholder="700029"
+                      className="w-full px-2 py-1 rounded border text-xs font-mono"
+                      style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    />
+                  </label>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <label className="flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text-primary)' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(officeForm.is_headquarters)}
+                    onChange={(e) => setOfficeForm((f) => ({ ...f, is_headquarters: e.target.checked }))}
+                  />
+                  <span>Headquarters</span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowAddOffice(false)}
+                    className="px-2.5 py-1 rounded border text-xs cursor-pointer"
+                    style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={officeSaving}
+                    className="px-2.5 py-1 rounded text-xs font-medium cursor-pointer"
+                    style={{ background: 'var(--accent)', color: 'var(--bg-primary)' }}
+                  >
+                    {officeSaving ? 'Saving...' : 'Save Office'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+
+          {orgOffices.length === 0 ? (
+            <div className="px-3 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
+              No offices registered for {selectedOrg.name} yet.
+            </div>
+          ) : (
+            <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+              {orgOffices.map((off) => {
+                const od = off.data || {};
+                return (
+                  <div key={off.id} className="px-3 py-2 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-semibold flex items-center gap-2">
+                        <span className="truncate" style={{ color: 'var(--text-primary)' }}>
+                          {od.label || off.name}
+                        </span>
+                        {od.is_headquarters === true && (
+                          <span
+                            className="px-1.5 py-0.5 rounded font-mono shrink-0"
+                            style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                          >
+                            HQ
+                          </span>
+                        )}
+                      </div>
+                      <div className="truncate select-text" style={{ color: 'var(--text-muted)' }}>
+                        {od.full_address || [od.street, od.city, od.state, od.postal_code, od.country].filter(Boolean).join(', ')}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {od.country && (
+                        <span
+                          className="px-1.5 py-0.5 rounded font-mono"
+                          style={{ background: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
+                        >
+                          {od.country}
+                        </span>
+                      )}
+                      <span
+                        className="px-1.5 py-0.5 rounded font-mono"
+                        style={{ background: 'var(--bg-secondary)', color: 'var(--text-muted)' }}
+                      >
+                        {off.status}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       );
     }

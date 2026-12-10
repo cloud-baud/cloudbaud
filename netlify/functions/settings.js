@@ -109,7 +109,7 @@ async function queryPrimitiveTable(baseUrl, apiKey, authToken, schema, table, { 
 const CANONICAL_ENV_KEYS = [
   { key: 'VITE_CLOUDBAUD_SUPABASE_HUB_URL', group: 'Hub Keys', publicSafe: true },
   { key: 'VITE_CLOUDBAUD_SUPABASE_HUB_PUBLISHABLE_KEY', group: 'Hub Keys', publicSafe: true },
-  { key: 'CLOUDBAUD_SUPABASE_HUB_SECRET_KEY', group: 'Hub Keys', publicSafe: false },
+  { key: 'CLOUDBAUD_SUPABASE_HUB_SERVICE_ROLE_KEY', group: 'Hub Keys', publicSafe: false },
   { key: 'CLOUDBAUD_SUPABASE_HUB_DB_PASSWORD', group: 'Hub Keys', publicSafe: false },
   { key: 'CLOUDBAUD_SUPABASE_SPOKE_URL', group: 'Spoke Proxy', publicSafe: false },
   { key: 'CLOUDBAUD_SUPABASE_SPOKE_PUBLISHABLE_KEY', group: 'Spoke Proxy', publicSafe: false },
@@ -117,7 +117,7 @@ const CANONICAL_ENV_KEYS = [
   { key: 'CLOUDBAUD_SUPABASE_SPOKE_DB_PASSWORD', group: 'Spoke Proxy', publicSafe: false },
   { key: 'CLOUDBAUD_SUPABASE_PAT', group: 'Application Identity', publicSafe: false },
   { key: 'RESEND_API_KEY', group: 'Application Identity', publicSafe: false },
-  { key: 'GITHUB_PAT', group: 'Application Identity', publicSafe: false },
+  { key: 'GITHUB_TOKEN', group: 'Application Identity', publicSafe: false },
   { key: 'NETLIFY_AUTH_TOKEN', group: 'Application Identity', publicSafe: false },
 ];
 
@@ -146,7 +146,7 @@ export async function handleSettingsRequest({ method, headers, env = process.env
       select: 'id,app_slug,slug,name,status,is_active,data',
       order: 'slug.asc',
       limit: 50,
-      extraQuery: '&entity_type=eq.role&is_active=eq.true',
+      extraQuery: `&entity_type=eq.role&is_active=eq.true&app_slug=in.(synolic-hub,${APP_SLUG})`,
     }),
     queryPrimitiveTable(cfg.hubUrl, cfg.hubKey, caller.token, 'udm', 'policies', {
       select: 'id,policy_type,scope,rule,updated_at',
@@ -254,7 +254,19 @@ export async function handleSettingsRequest({ method, headers, env = process.env
         hubRef,
         spokeRef,
       },
-      rolesCatalog: rolesRes.rows,
+      rolesCatalog: (() => {
+        const bySlug = new Map();
+        for (const row of rolesRes.rows || []) {
+          const slug = String(row?.slug || '').trim().toLowerCase();
+          if (!slug) continue;
+          const existing = bySlug.get(slug);
+          // Prefer canonical synolic-hub staple role over legacy app-scoped duplicates
+          if (!existing || (row.app_slug === 'synolic-hub' && existing.app_slug !== 'synolic-hub')) {
+            bySlug.set(slug, row);
+          }
+        }
+        return Array.from(bySlug.values()).sort((a, b) => String(a.slug || '').localeCompare(String(b.slug || '')));
+      })(),
       policies: hubPoliciesRes.rows,
       primitives,
       envStatus,

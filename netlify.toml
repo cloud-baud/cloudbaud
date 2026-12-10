@@ -13,6 +13,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/channels"
+  to = "/.netlify/functions/channels"
+  status = 200
+
+[[redirects]]
   from = "/api/theme"
   to = "/.netlify/functions/theme"
   status = 200

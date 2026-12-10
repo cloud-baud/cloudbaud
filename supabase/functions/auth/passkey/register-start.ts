@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { generateRegistrationOptions } from "https://esm.sh/@simplewebauthn/server@8.3.7?deno-std=0.168.0"
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0"
+import { CREDENTIAL_TYPE, base64urlToUint8Array, hub, issueChallenge } from "./_primitives.ts"
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -23,8 +24,12 @@ serve(async (req) => {
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
   )
 
-  // Get existing credentials to exclude
-  const { data: creds } = await supabaseAdmin.schema('udm').from('webauthn_credentials').select('credential_id, transports').eq('user_id', user.id)
+  // Get existing credentials to exclude (udm.entities, entity_type webauthn_credential)
+  const { data: creds } = await hub(supabaseAdmin).from('entities')
+    .select('data')
+    .eq('entity_type', CREDENTIAL_TYPE)
+    .eq('is_active', true)
+    .eq('data->>user_id', user.id)
 
   const options = await generateRegistrationOptions({
     rpName: 'CloudBaud',
@@ -32,11 +37,13 @@ serve(async (req) => {
     userID: user.id,
     userName: user.email!,
     attestationType: 'none',
-    excludeCredentials: (creds || []).map(c => ({
-      id: c.credential_id,
-      type: 'public-key' as const,
-      transports: c.transports as any,
-    })),
+    excludeCredentials: (creds || [])
+      .filter((c: any) => c?.data?.credential_id)
+      .map((c: any) => ({
+        id: base64urlToUint8Array(c.data.credential_id),
+        type: 'public-key' as const,
+        transports: c.data.transports as any,
+      })),
     authenticatorSelection: {
       residentKey: 'preferred',
       userVerification: 'preferred',
@@ -44,12 +51,17 @@ serve(async (req) => {
     },
   })
 
-  // Save challenge
-  await supabaseAdmin.schema('udm').from('webauthn_challenges').insert({
-    user_id: user.id,
-    challenge: options.challenge,
-    type: 'register'
-  })
+  // Save challenge as a udm.entities row (+ challenge.issued event)
+  try {
+    await issueChallenge(supabaseAdmin, {
+      userId: user.id,
+      email: user.email ?? null,
+      challenge: options.challenge,
+      type: 'register',
+    })
+  } catch (e) {
+    return new Response(JSON.stringify({ error: (e as Error).message }), { status: 500, headers: corsHeaders })
+  }
 
   return new Response(JSON.stringify(options), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
 })

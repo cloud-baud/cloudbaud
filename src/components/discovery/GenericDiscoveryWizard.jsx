@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
 import {
     ChevronRight,
@@ -14,9 +13,11 @@ import {
     Rocket,
     BrainCircuit,
     Wrench,
-    Clock
+    Clock,
+    AlertCircle,
+    X
 } from 'lucide-react';
-import { supabase } from '@/shared/lib/supabase';
+import { submitPortalAssessment } from '@/portal/lib/portalEntities';
 import { Button } from '@/shared/ui/button';
 import { Input } from '@/shared/ui/input';
 import { Textarea } from '@/shared/ui/textarea';
@@ -27,7 +28,8 @@ import { Checkbox } from '@/shared/ui/checkbox';
 import { Progress } from '@/shared/ui/progress';
 
 // Schema for the form
-const formSchema = z.object({
+// Reference schema (resolver intentionally disabled; see useForm below)
+const _formSchema = z.object({
     // Section 1: Organization
     industry: z.string().min(1, "Industry is required"),
 
@@ -49,10 +51,11 @@ const GenericDiscoveryWizard = ({
     const [step, setStep] = useState(1);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [isSuccess, setIsSuccess] = useState(false);
+    const [submitError, setSubmitError] = useState('');
 
     const totalSteps = 3; // Reduced for generic use
 
-    const { register, handleSubmit, formState: { errors }, watch, setValue } = useForm({
+    const { register, handleSubmit, watch, setValue } = useForm({
         defaultValues: {
             platforms: [],
             cloudProviders: [],
@@ -62,25 +65,22 @@ const GenericDiscoveryWizard = ({
 
     const onSubmit = async (data) => {
         setIsSubmitting(true);
+        setSubmitError('');
         console.log("Form Data:", data);
 
         try {
-            // 1. Save to Supabase
-            const { data: dbData, error: dbError } = await supabase
-                .from('assessments')
-                .insert({
-                    user_email: data.email,
-                    user_name: data.name,
-                    industry: data.industry,
-                    type: serviceId,
-                    status: 'pending',
-                    data: data,
-                    organization: data.industry
-                })
-                .select()
-                .single();
-
-            if (dbError) throw dbError;
+            // 1. Record via Synolic primitives (event always; owner-scoped assessment entity when signed in)
+            const dbData = await submitPortalAssessment('portal.discovery_submitted', {
+                user_email: data.email,
+                user_name: data.name,
+                industry: data.industry,
+                type: serviceId,
+                assessment_type: serviceId,
+                service_name: serviceName,
+                status: 'pending',
+                responses: data,
+                organization: data.industry
+            });
 
             // 2. Notify via Email
             try {
@@ -114,7 +114,7 @@ const GenericDiscoveryWizard = ({
             setIsSuccess(true);
         } catch (error) {
             console.error("Submission error:", error);
-            alert("There was an issue submitting your assessment. Please try again.");
+            setSubmitError("There was an issue submitting your assessment. Please try again.");
         } finally {
             setIsSubmitting(false);
         }
@@ -263,6 +263,16 @@ const GenericDiscoveryWizard = ({
                     )}
 
                 </CardContent>
+
+                {submitError && (
+                    <div role="alert" className="mx-6 mb-4 flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span className="flex-1">{submitError}</span>
+                        <button type="button" aria-label="Dismiss" onClick={() => setSubmitError('')} className="opacity-70 hover:opacity-100">
+                            <X className="h-4 w-4" />
+                        </button>
+                    </div>
+                )}
 
                 <CardFooter className="border-t border-slate-800 pt-6 flex justify-between">
                     <Button

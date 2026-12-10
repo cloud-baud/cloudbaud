@@ -1,64 +1,46 @@
+"""Soft-archive known mock calendar_event entities in Spoke saas.entities.
 
-import os
-import requests
-import json
-from load_local_env import load_local_env
+Archives (is_active=false) with an append-only saas.events row each. Never hard deletes.
+Dry run by default; pass --apply to archive.
+"""
+import sys
 
-load_local_env()
+from spoke_entities_rest import archive_spoke_entity, list_spoke_entities, load_root_env, require_spoke_config
 
-SUPABASE_URL = os.getenv("VITE_SUPABASE_URL_TEST") or os.getenv("VITE_SUPABASE_URL")
-SUPABASE_KEY = os.getenv("VITE_SUPABASE_SERVICE_ROLE_KEY_TEST") or os.getenv("VITE_SUPABASE_SERVICE_ROLE_KEY_PROD") or os.getenv("VITE_SUPABASE_ANON_KEY_TEST")
+APPLY = "--apply" in sys.argv
 
-if not SUPABASE_URL:
-    print("No DB URL found.")
-    exit(1)
+load_root_env()
+cfg = require_spoke_config()
 
-url = f"{SUPABASE_URL}/rest/v1/calendar_events"
-headers = {
-    "apikey": SUPABASE_KEY,
-    "Authorization": f"Bearer {SUPABASE_KEY}"
-}
-
-# List of mock titles to remove
 mock_titles = [
     "Quarterly Business Review",
     "Team Lunch",
     "Project Deadline",
-    "Client Meeting - Acme Corp"
+    "Client Meeting - Acme Corp",
 ]
 
-def remove_mock_events():
-    # Construct filter query: title=in.("Title1","Title2")
-    # URL encoding needed for commas and quotes, simpler to delete by ID after fetching or loop delete
-    
-    print("Fetching events to identify mocks...")
-    resp = requests.get(f"{url}?select=id,title", headers=headers)
-    if resp.status_code != 200:
-        print(f"Error fetching: {resp.text}")
-        return
 
-    all_events = resp.json()
-    ids_to_remove = []
-    
-    for e in all_events:
-        if e['title'] in mock_titles:
-            print(f" - Marking for deletion: {e['title']} ({e['id']})")
-            ids_to_remove.append(e['id'])
+def remove_mock_events() -> None:
+    print("Fetching calendar_event entities to identify mocks...")
+    events = list_spoke_entities(cfg, "calendar_event")
+    mocks = [e for e in events if ((e.get("data") or {}).get("title") or e.get("name")) in mock_titles]
 
-    if not ids_to_remove:
+    if not mocks:
         print("No mock events found.")
         return
+    for e in mocks:
+        print(f" - Mock: {(e.get('data') or {}).get('title') or e.get('name')} ({e['id']})")
+    if not APPLY:
+        print(f"Dry run: would archive {len(mocks):,} mock events. Re-run with --apply.")
+        return
 
-    print(f"Deleting {len(ids_to_remove)} mock events...")
-    
-    # Bulk delete
-    id_list = ",".join(ids_to_remove)
-    del_resp = requests.delete(f"{url}?id=in.({id_list})", headers=headers)
-    
-    if del_resp.status_code in [200, 204]:
-        print("✅ Mock events removed successfully.")
-    else:
-        print(f"Failed to delete: {del_resp.text}")
+    for e in mocks:
+        try:
+            archive_spoke_entity(cfg, "calendar_event", e["id"], actor="script:remove_mock_events", reason="mock_data")
+        except Exception as err:  # noqa: BLE001
+            print(f"  ! {err}")
+    print(f"Archived {len(mocks):,} mock events.")
+
 
 if __name__ == "__main__":
     remove_mock_events()

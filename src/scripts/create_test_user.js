@@ -5,6 +5,7 @@ loadRootEnv();
 
 const supabaseUrl = process.env.VITE_CLOUDBAUD_SUPABASE_HUB_URL || process.env.VITE_SUPABASE_HUB_URL || '';
 const supabaseKey =
+  process.env.CLOUDBAUD_SUPABASE_HUB_SERVICE_ROLE_KEY ||
   process.env.CLOUDBAUD_SUPABASE_HUB_SECRET_KEY ||
   process.env.VITE_CLOUDBAUD_SUPABASE_HUB_PUBLISHABLE_KEY ||
   '';
@@ -14,7 +15,7 @@ const fullName = process.env.TEST_USER_NAME || 'Test User';
 
 if (!supabaseUrl || !supabaseKey || !email || !password) {
   console.error(
-    'Missing required env vars: VITE_CLOUDBAUD_SUPABASE_HUB_URL, CLOUDBAUD_SUPABASE_HUB_SECRET_KEY (or publishable key), TEST_USER_EMAIL, TEST_USER_PASSWORD.'
+    'Missing required env vars: VITE_CLOUDBAUD_SUPABASE_HUB_URL, CLOUDBAUD_SUPABASE_HUB_SERVICE_ROLE_KEY (or publishable key), TEST_USER_EMAIL, TEST_USER_PASSWORD.'
   );
   process.exit(1);
 }

@@ -178,7 +178,7 @@ export default function CloudBaudInboxPage() {
       });
       setTimeout(refresh, 1500);
     } catch (e) {
-      alert(`Send failed: ${e.message}`);
+      setError(`Send failed: ${e.message}`);
       throw e;
     }
   };
@@ -200,7 +200,7 @@ export default function CloudBaudInboxPage() {
             ? `Live • Last sync: ${new Date(lastSync).toLocaleString()} • Inbox ${inbound.length} • Sent ${outbound.length}`
             : loading ? 'Loading from Resend...' : 'Not synced'}
         </span>
-        {error && <span className="text-red-600 text-xs">{error}</span>}
+        {error && <span role="alert" className="text-destructive text-xs">{error}</span>}
         <div className="flex gap-1 ml-2">
           {PIPELINE_FOLDERS.filter((f) => ['prospects', 'qualify', 'develop', 'solution', 'proof'].includes(f.id)).map((f) => (
             <span key={f.id} className="px-2 py-0.5 rounded-full bg-muted text-xs">{f.icon} {counts[f.id] || 0}</span>

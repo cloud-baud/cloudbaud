@@ -15,7 +15,7 @@ import {
     HelpCircle
 } from 'lucide-react';
 import { Button } from '@/shared/ui/button';
-import { supabase } from '@/shared/lib/supabase';
+import { getIndustryBySlug } from '@/portal/lib/portalEntities';
 
 const iconMap = {
     Heart,
@@ -36,14 +36,7 @@ const IndustryDetail = () => {
     useEffect(() => {
         const fetchIndustry = async () => {
             try {
-                const { data, error } = await supabase
-                    .from('industries')
-                    .select('*')
-                    .eq('slug', slug)
-                    .eq('is_active', true)
-                    .single();
-
-                if (error) throw error;
+                const data = await getIndustryBySlug(slug);
 
                 if (data) {
                     // Flatten content for easier access

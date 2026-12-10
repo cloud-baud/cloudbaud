@@ -14,7 +14,7 @@ const RUN_ID = '2026-12-08-cloudbaud-typed-entities';
 
 async function q(db, sql) {
   const r = await fetch(`https://api.supabase.com/v1/projects/${REF[db]}/database/query`, {
-    method: 'POST', headers: { Authorization: `Bearer ${env.CBDC_SUPABASE_PAT}`, 'Content-Type': 'application/json' },
+    method: 'POST', headers: { Authorization: `Bearer ${env.CLOUDBAUD_SUPABASE_PAT || env.CBDC_SUPABASE_PAT}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ query: sql }),
   });
   const t = await r.text();

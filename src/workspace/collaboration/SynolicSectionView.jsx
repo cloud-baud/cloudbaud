@@ -24,6 +24,10 @@ import {
   validateAndNormalizeTaxIds,
 } from '@/shared/lib/synolicPrimitives';
 import CorporateEntitiesWorkspace from '@/workspace/shared/CorporateEntitiesWorkspace';
+import BacklogWorkspace from '@/workspace/engineering/BacklogWorkspace';
+import ScEducationHub from '@/workspace/education/ScEducationHub';
+import ProgramDocsWorkbench from '@/workspace/education/ProgramDocsWorkbench';
+import { useAuth } from '@/shared/contexts/AuthContext';
 
 const ENTITY_STRUCTURE_OPTIONS = [
   'LLC',
@@ -165,6 +169,7 @@ function DetailRow({ label, value }) {
 
 export default function SynolicSectionView() {
   const location = useLocation();
+  const { viewAs, effectiveRoles } = useAuth();
   const [navItems, setNavItems] = useState([]);
   const [navLoading, setNavLoading] = useState(true);
 
@@ -504,6 +509,183 @@ export default function SynolicSectionView() {
         headerSubtitle={`${location.pathname} · source: saas.entities (organization · self_legal_entity, contact, contract)`}
       />
     );
+  }
+
+  // Normalize workspace-prefixed & friendly-slug URLs (e.g. /collaboration/sc-bootcamp/curriculum/backlog/sprints)
+  const wsPrefixMatch = currentPath.match(/^\/collaboration\/([a-z0-9][a-z0-9_-]{1,63})(\/.*)?$/i);
+  const RESERVED_SEGMENTS = new Set(['engineering', 'curriculum', 'finance', 'sales-marketing', 'operations', 'settings', 'inbox', 'directory', 'people', 'teams', 'consulting', 'sites']);
+  const urlWorkspaceSlug =
+    wsPrefixMatch && !RESERVED_SEGMENTS.has(wsPrefixMatch[1].toLowerCase())
+      ? wsPrefixMatch[1].toLowerCase()
+      : null;
+  const subPath = urlWorkspaceSlug ? `/collaboration${wsPrefixMatch[2] || ''}` : currentPath;
+  const canonicalSubPath = subPath.replace(/^\/collaboration\/curriculum(?=\/|$)/, '/collaboration/engineering');
+
+  const isEngineeringBacklog =
+    canonicalSubPath === '/collaboration/engineering/backlog' ||
+    canonicalSubPath.startsWith('/collaboration/engineering/backlog/') ||
+    canonicalSubPath === '/collaboration/operations/backlog' ||
+    canonicalSubPath.startsWith('/collaboration/operations/backlog/') ||
+    String(activeNode?.nav_key || '') === 'app_backlog' ||
+    String(activeNode?.nav_key || '').startsWith('l3_backlog_') ||
+    String(activeNode?.nav_key || '').startsWith('l4_backlog_');
+
+  if (isEngineeringBacklog) {
+    return <BacklogWorkspace pathname={currentPath} activeNode={activeNode} />;
+  }
+
+  // SC Education (Contract C6951) tailored workspaces ONLY when an SC workspace (sc-*) is active in URL or View As
+  const effectiveWorkspace = String(urlWorkspaceSlug || viewAs?.workspace || '').toLowerCase();
+  const isScEducationContext = effectiveWorkspace.startsWith('sc-');
+
+  if (isScEducationContext) {
+    const navKey = String(activeNode?.nav_key || '').toLowerCase();
+    if (urlWorkspaceSlug && (!wsPrefixMatch[2] || wsPrefixMatch[2] === '/')) {
+      return <ScEducationHub mode="executive" />;
+    }
+    // Program Overview L3 "ETPL Filing" + L4 Bootcamp Filters
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/etpl-filing/platforms-engineering') ||
+      navKey === 'l4_sc_etpl_platforms'
+    ) {
+      return <ProgramDocsWorkbench section="etpl" trackFilter="platforms-engineering" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/etpl-filing/ai-data') ||
+      navKey === 'l4_sc_etpl_ai_data'
+    ) {
+      return <ProgramDocsWorkbench section="etpl" trackFilter="ai-data" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/etpl-filing/full-stack') ||
+      navKey === 'l4_sc_etpl_fullstack'
+    ) {
+      return <ProgramDocsWorkbench section="etpl" trackFilter="full-stack" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/etpl-filing/cybersecurity') ||
+      navKey === 'l4_sc_etpl_cyber'
+    ) {
+      return <ProgramDocsWorkbench section="etpl" trackFilter="cybersecurity" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/etpl-filing') ||
+      navKey === 'l3_sc_overview_tracks' ||
+      navKey === 'l4_sc_etpl_all'
+    ) {
+      return <ProgramDocsWorkbench section="etpl" />;
+    }
+
+    // Program Overview L3 Pillars (Equity, Employment, Enrollment) + L4 sub-views (ETPL, WIOA, etc.)
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/equity/wioa') ||
+      navKey === 'l4_sc_equity_wioa'
+    ) {
+      return <ProgramDocsWorkbench section="equity-wioa" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/equity/accessibility') ||
+      navKey === 'l4_sc_equity_access'
+    ) {
+      return <ProgramDocsWorkbench section="equity-accessibility" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/equity') ||
+      navKey === 'l3_sc_overview_equity'
+    ) {
+      return <ProgramDocsWorkbench section="equity" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/employment/etpl') ||
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/etpl') ||
+      navKey === 'l4_sc_employment_etpl' ||
+      navKey === 'l3_sc_overview_etpl'
+    ) {
+      return <ProgramDocsWorkbench section="etpl" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/employment/wioa') ||
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/wioa') ||
+      navKey === 'l4_sc_employment_wioa' ||
+      navKey === 'l3_sc_overview_wioa'
+    ) {
+      return <ProgramDocsWorkbench section="wioa" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/employment/partners') ||
+      navKey === 'l4_sc_employment_partners'
+    ) {
+      return <ProgramDocsWorkbench section="employment-partners" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/employment') ||
+      navKey === 'l3_sc_overview_employment'
+    ) {
+      return <ProgramDocsWorkbench section="employment" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/enrollment/etpl') ||
+      navKey === 'l4_sc_enrollment_etpl'
+    ) {
+      return <ProgramDocsWorkbench section="enrollment-etpl" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/enrollment/funnel') ||
+      navKey === 'l4_sc_enrollment_funnel'
+    ) {
+      return <ProgramDocsWorkbench section="enrollment-funnel" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/enrollment') ||
+      navKey === 'l3_sc_overview_enrollment'
+    ) {
+      return <ProgramDocsWorkbench section="enrollment" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/contract') ||
+      navKey === 'l3_sc_overview_contract'
+    ) {
+      return <ProgramDocsWorkbench section="contract" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/cloudbaud') ||
+      canonicalSubPath.startsWith('/collaboration/engineering/classroom') ||
+      canonicalSubPath.startsWith('/collaboration/engineering/cloud-infrastructure') ||
+      canonicalSubPath.startsWith('/collaboration/engineering/platforms-engineering') ||
+      canonicalSubPath.startsWith('/collaboration/engineering/ai-data') ||
+      canonicalSubPath.startsWith('/collaboration/engineering/full-stack') ||
+      canonicalSubPath.startsWith('/collaboration/engineering/cybersecurity') ||
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview') ||
+      canonicalSubPath === '/collaboration/engineering' ||
+      navKey === 'app_cloudbaud' ||
+      navKey.startsWith('app_bootcamp_') ||
+      navKey === 'hub_engineering'
+    ) {
+      return <ScEducationHub mode="classroom" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/operations/logistics') ||
+      navKey === 'ops_logistics' ||
+      navKey.startsWith('l3_sc_logistics_')
+    ) {
+      return <ScEducationHub mode="logistics" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/operations/legal') ||
+      canonicalSubPath === '/collaboration/operations' ||
+      navKey === 'ops_legal' ||
+      navKey === 'hub_operations'
+    ) {
+      return <ScEducationHub mode="operations" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/sales-marketing/marketing') ||
+      canonicalSubPath === '/collaboration/sales-marketing' ||
+      navKey === 'app_marketing' ||
+      navKey === 'hub_sales'
+    ) {
+      return <ScEducationHub mode="marketing" />;
+    }
   }
 
   const HeaderIcon = entityConfig?.icon || Layers;

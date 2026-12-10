@@ -7,21 +7,27 @@ import {
   Check,
   Copy,
   Database,
+  Eye,
   GitBranch,
   Key,
+  MessagesSquare,
   Moon,
   Palette,
+  Plus,
   RefreshCw,
   ShieldAlert,
   Sun,
   Terminal,
   User,
+  X,
 } from 'lucide-react';
 import { ThemeBrandingWorkspace } from 'synolic.core/blueprints';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { supabaseHub } from '@/shared/lib/supabase';
+import { listSpokeEntities, saveSpokeEntity, updateSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
 import CorporateEntitiesWorkspace from '@/workspace/shared/CorporateEntitiesWorkspace';
 import SettingsNavigationPage from './SettingsNavigationPage';
+import CommunicationChannelsWorkspace from './CommunicationChannelsWorkspace';
 
 const BLADE_META = {
   profile: {
@@ -69,6 +75,19 @@ const BLADE_META = {
       { label: 'All Menus', slug: 'all' },
       { label: 'App Menu', slug: 'app-menu' },
       { label: 'Settings Menu', slug: 'settings-menu' },
+    ],
+  },
+  channels: {
+    label: 'Communication Channels',
+    category: 'Integrations',
+    icon: MessagesSquare,
+    adminOnly: true,
+    filters: [
+      { label: 'Email', slug: 'email' },
+      { label: 'SMS', slug: 'sms' },
+      { label: 'WhatsApp', slug: 'whatsapp' },
+      { label: 'Slack', slug: 'slack' },
+      { label: 'Telegram', slug: 'telegram' },
     ],
   },
   primitives: {
@@ -151,7 +170,7 @@ function formatTimeWithZone(isoOrDate) {
 export default function CloudBaudSettingsPage() {
   const { blade: rawBlade, filter: rawFilter } = useParams();
   const navigate = useNavigate();
-  const { user, session } = useAuth();
+  const { user, session, viewAs, startViewAs, stopViewAs } = useAuth();
 
   const activeBlade = BLADE_META[rawBlade] ? rawBlade : 'profile';
   const meta = BLADE_META[activeBlade];
@@ -176,6 +195,57 @@ export default function CloudBaudSettingsPage() {
   const [error, setError] = useState(null);
   const [copiedKey, setCopiedKey] = useState(null);
   const [primitivePlane, setPrimitivePlane] = useState('hub');
+  const [workspaces, setWorkspaces] = useState([]);
+  const [viewAsRoleInput, setViewAsRoleInput] = useState(() => viewAs?.role || '');
+  const [viewAsWorkspaceInput, setViewAsWorkspaceInput] = useState(() => viewAs?.workspace || '');
+  const [newWorkspaceName, setNewWorkspaceName] = useState('');
+  const [newWorkspaceBotName, setNewWorkspaceBotName] = useState('');
+  const [creatingWorkspace, setCreatingWorkspace] = useState(false);
+
+  const loadWorkspaces = useCallback(async () => {
+    try {
+      const list = await listSpokeEntities('workspace', { limit: 100 });
+      setWorkspaces(Array.isArray(list) ? list : []);
+    } catch {
+      setWorkspaces([]);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadWorkspaces();
+  }, [loadWorkspaces]);
+
+  useEffect(() => {
+    setViewAsRoleInput(viewAs?.role || '');
+    setViewAsWorkspaceInput(viewAs?.workspace || '');
+  }, [viewAs?.role, viewAs?.workspace]);
+
+  const handleCreateWorkspace = async (e) => {
+    e.preventDefault();
+    const trimmed = newWorkspaceName.trim();
+    if (!trimmed || creatingWorkspace) return;
+    setCreatingWorkspace(true);
+    setError(null);
+    try {
+      const slug = trimmed
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+      const botName = newWorkspaceBotName.trim() || null;
+      await saveSpokeEntity(
+        'workspace',
+        { name: trimmed, slug, status: 'active', ...(botName ? { bot_name: botName } : {}) },
+        { slug, name: trimmed }
+      );
+      setNewWorkspaceName('');
+      setNewWorkspaceBotName('');
+      await loadWorkspaces();
+    } catch (err) {
+      setError(err?.message || 'Failed to create workspace');
+    } finally {
+      setCreatingWorkspace(false);
+    }
+  };
 
   const loadSettings = useCallback(async () => {
     setLoading(true);
@@ -216,6 +286,17 @@ export default function CloudBaudSettingsPage() {
 
   const Icon = meta.icon;
   const isAdmin = Boolean(data?.user?.isAdmin);
+  const ownedWorkspaces = useMemo(
+    () => (isAdmin ? workspaces : workspaces.filter((w) => w.caller_access === 'owner')),
+    [isAdmin, workspaces]
+  );
+  const canViewAs = isAdmin || ownedWorkspaces.length > 0;
+  const selectableRoles = useMemo(() => {
+    const allRoles = data?.rolesCatalog || [];
+    if (isAdmin) return allRoles;
+    const blocked = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+    return allRoles.filter((r) => !blocked.has(String(r.slug || '').toLowerCase()));
+  }, [data?.rolesCatalog, isAdmin]);
 
   const navScopeFilter =
     activeFilter === 'App Menu'
@@ -252,6 +333,19 @@ export default function CloudBaudSettingsPage() {
           storageKey="cbdc-theme-workspace"
         />
       </div>
+    );
+  }
+
+  if (activeBlade === 'channels') {
+    return (
+      <CommunicationChannelsWorkspace
+        channelKey={activeFilterObj.slug}
+        session={session}
+        headerIcon={meta.icon}
+        filters={meta.filters}
+        activeFilter={activeFilter}
+        onFilterChange={(slug) => navigate(`/settings/channels/${slug}`)}
+      />
     );
   }
 
@@ -373,6 +467,193 @@ export default function CloudBaudSettingsPage() {
                 <div className="font-mono" style={{ color: 'var(--text-muted)' }}>
                   Spoke: {data?.app?.spokeRef || 'Unconfigured'}
                 </div>
+              </div>
+            </div>
+
+            {canViewAs && (
+              <div className="border rounded overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+                <div
+                  className="px-3 py-2 border-b flex items-center justify-between gap-2"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Eye className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                    <span className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                      View As (Audited role &amp; workspace preview)
+                    </span>
+                  </div>
+                  {viewAs?.role && (
+                    <button
+                      type="button"
+                      onClick={() => stopViewAs()}
+                      className="h-6 px-2 rounded border text-xs flex items-center gap-1 cursor-pointer shrink-0"
+                      style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                    >
+                      <X className="w-3 h-3" />
+                      <span>Exit View As</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="p-3 space-y-3">
+                  <p style={{ color: 'var(--text-muted)' }}>
+                    {isAdmin
+                      ? 'Preview L1–L4 menus and workspace-scoped data as another role without signing out. Start/stop events are logged to saas.events.'
+                      : 'Preview L1–L4 menus and scoped data inside a workspace you own as a non-admin role. Server endpoints verify workspace ownership and log start/stop events to saas.events.'}
+                  </p>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2 items-end">
+                    <label className="block space-y-1">
+                      <span style={{ color: 'var(--text-muted)' }}>Role (Hub udm.entities)</span>
+                      <select
+                        value={viewAsRoleInput}
+                        onChange={(e) => setViewAsRoleInput(e.target.value)}
+                        className="w-full h-8 px-2 rounded border text-xs"
+                        style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                      >
+                        <option value="">Select a role...</option>
+                        {selectableRoles.map((r) => (
+                          <option key={r.id} value={r.slug}>
+                            {r.name || r.slug} ({r.slug})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="block space-y-1">
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        {isAdmin ? 'Workspace (Spoke saas.entities)' : 'Owned workspace (required)'}
+                      </span>
+                      <select
+                        value={viewAsWorkspaceInput}
+                        onChange={(e) => setViewAsWorkspaceInput(e.target.value)}
+                        className="w-full h-8 px-2 rounded border text-xs"
+                        style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                      >
+                        <option value="">{isAdmin ? 'All / none scoped' : 'Select a workspace you own...'}</option>
+                        {ownedWorkspaces.map((w) => (
+                          <option key={w.id} value={w.slug}>
+                            {w.name || w.slug} ({w.slug})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!viewAsRoleInput || (!isAdmin && !viewAsWorkspaceInput)}
+                        onClick={() => {
+                          const ws = ownedWorkspaces.find((w) => w.slug === viewAsWorkspaceInput);
+                          startViewAs({
+                            role: viewAsRoleInput,
+                            workspace: viewAsWorkspaceInput || null,
+                            workspaceName: ws?.name || null,
+                          });
+                          navigate(viewAsWorkspaceInput ? `/collaboration/${viewAsWorkspaceInput}` : '/collaboration');
+                        }}
+                        className="h-8 px-3 rounded border text-xs font-medium cursor-pointer disabled:opacity-50"
+                        style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                      >
+                        {viewAs?.role ? 'Update View As' : 'Start View As'}
+                      </button>
+                      {viewAs?.role && (
+                        <button
+                          type="button"
+                          onClick={() => stopViewAs()}
+                          className="h-8 px-2.5 rounded border text-xs cursor-pointer"
+                          style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="border rounded overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+              <div
+                className="px-3 py-2 border-b flex items-center justify-between gap-2"
+                style={{ borderColor: 'var(--border)' }}
+              >
+                <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
+                  Workspaces ({workspaces.length.toLocaleString()})
+                </span>
+                <span style={{ color: 'var(--text-muted)' }}>
+                  Any signed-in user can create a workspace and becomes its owner member
+                </span>
+              </div>
+              <div className="p-3 space-y-2.5">
+                <form onSubmit={handleCreateWorkspace} className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={newWorkspaceName}
+                    onChange={(e) => setNewWorkspaceName(e.target.value)}
+                    placeholder="New workspace name (e.g. SC Bootcamp)"
+                    className="h-7 px-2 rounded border text-xs min-w-[220px]"
+                    style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                  <input
+                    type="text"
+                    value={newWorkspaceBotName}
+                    onChange={(e) => setNewWorkspaceBotName(e.target.value)}
+                    placeholder="Bot alias (optional, e.g. SC Assistant)"
+                    className="h-7 px-2 rounded border text-xs min-w-[210px]"
+                    style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                  <button
+                    type="submit"
+                    disabled={!newWorkspaceName.trim() || creatingWorkspace}
+                    className="h-7 px-2.5 rounded border text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{creatingWorkspace ? 'Creating...' : 'Create workspace'}</span>
+                  </button>
+                </form>
+
+                {workspaces.length === 0 ? (
+                  <div style={{ color: 'var(--text-muted)' }}>No workspaces yet. Create one above to start scoping projects and collaborators.</div>
+                ) : (
+                  <div className="divide-y border rounded" style={{ borderColor: 'var(--border)' }}>
+                    {workspaces.map((w) => (
+                      <div key={w.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                            {w.name || w.slug}
+                          </span>
+                          <span className="font-mono" style={{ color: 'var(--text-muted)' }}>
+                            {w.slug}
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <input
+                            type="text"
+                            defaultValue={w.bot_name || ''}
+                            placeholder="Bot: Vidur (default)"
+                            onBlur={async (e) => {
+                              const next = e.target.value.trim();
+                              if (next === String(w.bot_name || '')) return;
+                              await updateSpokeEntity(w.id, 'workspace', { bot_name: next || null });
+                              await loadWorkspaces();
+                            }}
+                            className="h-6 px-2 rounded border text-xs w-40"
+                            style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                            title="Optional workspace bot alias (ai.workspace_bot_alias)"
+                          />
+                          <span
+                            className="px-1.5 py-0.5 rounded border shrink-0"
+                            style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                          >
+                            {w.status || 'active'}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
 

@@ -1,5 +1,10 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { supabase } from '../../lib/supabase';
+import { useState, useEffect, useCallback } from 'react';
+import { getChartOfAccounts, getTaxEntries, upsertTaxEntry, getMyDocuments } from '../api/taxService';
+
+// Backed by Synolic Spoke primitives (via taxService / /api/entities):
+//   line items    -> tax_input_category | coa_account (chart) joined with tax_entry (+ legacy tax_input_value)
+//   carryforwards -> prior-year tax_entry records flagged data.carryforward = true
+//   updates       -> tax_entry upsert (one per owner + year + category)
 
 // ─── Section metadata (UI-only, not stored in DB) ───────────
 const SECTION_META = {
@@ -34,7 +39,6 @@ export function useTaxData(year) {
     const [yearData, setYearData] = useState(null);
     const [carryforwards, setCarryforwards] = useState([]);
     const [source, setSource] = useState('supabase');
-    const pendingUpdates = useRef(new Map());
 
     // ─── Load from Supabase ─────────────────────────────
     const loadFromSupabase = useCallback(async () => {
@@ -42,10 +46,7 @@ export function useTaxData(year) {
             setLoading(true);
 
             // Fetch line items (COA + entries joined)
-            const { data: lineItems, error: itemsErr } = await supabase
-                .rpc('api_get_tax_line_items', { p_year: year });
-
-            if (itemsErr) throw itemsErr;
+            const lineItems = await loadTaxLineItems(year);
 
             if (!lineItems || lineItems.length === 0) {
                 setSource('supabase');
@@ -55,8 +56,7 @@ export function useTaxData(year) {
             }
 
             // Fetch carryforwards
-            const { data: cfs } = await supabase
-                .rpc('api_get_carryforwards', { p_year: year });
+            const cfs = await loadCarryforwards(year);
             setCarryforwards(cfs || []);
 
             // Transform DB rows → TAX_DATA_BY_YEAR shape
@@ -81,16 +81,11 @@ export function useTaxData(year) {
     // ─── Update a single amount ────────────────────────
     const updateAmount = useCallback(async (accountId, newAmount, notes = null, source = 'MANUAL') => {
         try {
-            const { data, error: updateErr } = await supabase
-                .rpc('api_update_tax_cell', {
-                    p_account_id: accountId,
-                    p_year: year,
-                    p_amount: newAmount,
-                    p_notes: notes,
-                    p_source: source
-                });
-
-            if (updateErr) throw updateErr;
+            const amountNum = Number(newAmount) || 0;
+            const patch = source === 'CPA_VERIFIED'
+                ? { amount_cpa: amountNum, verified_cpa: true, source, ...(notes != null ? { notes_cpa: notes } : {}) }
+                : { amount: amountNum, amount_draft: amountNum, verified: true, source, ...(notes != null ? { notes, notes_draft: notes } : {}) };
+            const data = await upsertTaxEntry(accountId, year, patch);
 
             // Optimistic update: patch local state
             setYearData(prev => {
@@ -188,6 +183,78 @@ export function useTaxData(year) {
 }
 
 // ─────────────────────────────────────────────────────────────
+// Build line-item rows (legacy api_get_tax_line_items shape) from primitives
+// ─────────────────────────────────────────────────────────────
+async function loadTaxLineItems(year) {
+    const [accounts, entries, docs] = await Promise.all([
+        getChartOfAccounts(),
+        getTaxEntries(year),
+        getMyDocuments(year).catch(() => []),
+    ]);
+    if (!accounts || accounts.length === 0) return [];
+
+    // Legacy parent ids (data.parent_id from the source table) resolve via `_source.id`.
+    const idByLegacy = new Map();
+    for (const acc of accounts) {
+        const legacyId = acc._source?.id ?? acc._raw?.data?._source?.id;
+        if (legacyId != null) idByLegacy.set(String(legacyId), acc.id);
+    }
+    const accountIds = new Set(accounts.map(a => a.id));
+    const entryByAccount = new Map(entries.map(e => [e.category_id, e]));
+    const docsById = new Map((docs || []).map(d => [d.id, d]));
+
+    return accounts.map(acc => {
+        const e = entryByAccount.get(acc.id) || {};
+        const rawParent = acc._raw?.parent_id ?? acc.parent_account_id ?? acc.parent_id ?? null;
+        const parentId = rawParent == null ? null
+            : accountIds.has(rawParent) ? rawParent
+            : idByLegacy.get(String(rawParent)) || null;
+        const linkedDocs = (Array.isArray(e.doc_ids) ? e.doc_ids : [])
+            .map(id => docsById.get(id))
+            .filter(Boolean);
+        const cellDocs = (docs || []).filter(d => d.category_id === acc.id && !linkedDocs.includes(d));
+        return {
+            id: acc.id,
+            code: acc.code,
+            parent_id: parentId,
+            section: String(acc.section || 'other').toLowerCase(),
+            label: acc.label || acc.name,
+            form_line: acc.form_line,
+            amount: e.amount ?? 0,
+            amount_draft: e.amount_draft,
+            amount_cpa: e.amount_cpa,
+            notes: e.notes ?? null,
+            notes_draft: e.notes_draft,
+            notes_cpa: e.notes_cpa,
+            verified: e.verified || false,
+            verified_cpa: e.verified_cpa || false,
+            is_computed: acc.is_computed || false,
+            is_expandable: acc.is_expandable || false,
+            return_schedule: acc.return_schedule,
+            category: acc.category ?? acc.type,
+            docs: [...linkedDocs, ...cellDocs].map(d => ({ ...d, filename: d.filename || d.file_name })),
+            source: e.source,
+            status: e.status ?? e.data_status,
+        };
+    });
+}
+
+// Carryforwards: prior-year tax_entry records flagged data.carryforward = true, carried into `year`.
+async function loadCarryforwards(year) {
+    const entries = await getTaxEntries().catch(() => []);
+    return entries
+        .filter(e => e.carryforward === true && e.year != null && e.year < Number(year))
+        .map(e => ({
+            ...e,
+            account_id: e.category_id,
+            from_year: e.year,
+            to_year: Number(year),
+            label: e.category?.name || e.carryforward_label || null,
+            amount: e.carryforward_amount ?? e.amount,
+        }));
+}
+
+// ─────────────────────────────────────────────────────────────
 // Transform Supabase rows → TAX_DATA_BY_YEAR viewer shape
 // ─────────────────────────────────────────────────────────────
 function transformToViewerShape(dbRows, year) {
@@ -255,7 +322,9 @@ function transformToViewerShape(dbRows, year) {
     }
 
     // Build sections array in correct order
-    const sectionOrder = ['income', 'adjustments', 'deductions', 'retirement', 'computation', 'payments'];
+    const canonicalOrder = ['income', 'adjustments', 'deductions', 'retirement', 'computation', 'payments'];
+    // Non-canonical chart sections (e.g. from tax_input_category / coa_account) render after the canonical ones.
+    const sectionOrder = [...canonicalOrder, ...Object.keys(sectionMap).filter(k => !canonicalOrder.includes(k))];
     const sections = sectionOrder
         .filter(key => sectionMap[key]?.length > 0)
         .map(key => ({

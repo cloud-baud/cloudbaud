@@ -3,6 +3,7 @@ import { CheckCircle2, XCircle, AlertCircle, RefreshCw, Activity, Database, Clou
 import { Button } from '@/shared/ui/button';
 import { cn } from '@/shared/lib/utils';
 import { supabase } from '@/shared/lib/supabase';
+import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 
 const SystemStatus = () => {
     const [statuses, setStatuses] = useState({
@@ -18,14 +19,13 @@ const SystemStatus = () => {
     const checkSupabase = async () => {
         const start = Date.now();
         try {
-            const { data, error } = await supabase.from('assessments').select('count', { count: 'exact', head: true });
+            // Health probe via Synolic Spoke primitives gateway (public read, no legacy tables)
+            await listSpokeEntities('industry', { publicRead: true, limit: 1 });
             const latency = Date.now() - start;
-            
-            if (error) throw error;
             
             return {
                 status: 'healthy',
-                message: `Connected to ${supabase.supabaseUrl.includes('knhrygguhgfpimaogfkw') ? 'TEST' : 'PROD'} database`,
+                message: `Connected to ${String(supabase?.supabaseUrl || '').includes('knhrygguhgfpimaogfkw') ? 'TEST' : 'PROD'} database (Spoke entities gateway)`,
                 latency
             };
         } catch (error) {
@@ -107,7 +107,7 @@ const SystemStatus = () => {
                 message: isNetlify ? 'Running on Netlify' : 'Running locally',
                 latency
             };
-        } catch (error) {
+        } catch {
             return {
                 status: 'warning',
                 message: 'Could not determine hosting',

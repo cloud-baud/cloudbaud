@@ -1,48 +1,10 @@
-import { createClient } from '@supabase/supabase-js';
-import { readFileSync } from 'fs';
-import { loadRootEnv } from './loadRootEnv.js';
-
-loadRootEnv();
-
-const supabaseUrl = process.env.CLOUDBAUD_SUPABASE_SPOKE_URL || '';
-const supabaseServiceKey = process.env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY || '';
-
-if (!supabaseUrl || !supabaseServiceKey) {
-  console.error('Missing CLOUDBAUD_SUPABASE_SPOKE_URL or CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY in .env');
-  process.exit(1);
-}
-
-const supabase = createClient(supabaseUrl, supabaseServiceKey);
-
-console.log('Deploying Tax Database...');
-console.log('Target:', supabaseUrl);
-
-async function deploySQL(filePath, description) {
-  console.log(`\nExecuting ${description}...`);
-  const sql = readFileSync(filePath, 'utf-8');
-
-  const { error } = await supabase.rpc('exec_sql', { sql_query: sql });
-
-  if (error) {
-    console.error(`Error in ${description}:`, error);
-    return false;
-  }
-
-  console.log(`${description} completed`);
-  return true;
-}
-
-async function main() {
-  try {
-    await deploySQL('src/data/tax_deploy_multi_schema.sql', 'Schema Deployment');
-    await deploySQL('src/data/tax_rpc_helpers.sql', 'RPC Functions');
-    await deploySQL('src/data/seed_2017_data.sql', '2017 Data Seeding');
-
-    console.log('\nDeployment Complete!');
-  } catch (err) {
-    console.error('Deployment failed:', err);
-    process.exit(1);
-  }
-}
-
-main();
+/* global process */
+// RETIRED: src/scripts/deploy-tax-db.mjs
+// This script executed DDL / legacy-table SQL through an `exec_sql`-style RPC, which violates the Synolic
+// `only_four_primitives` policy (no CREATE TABLE outside entities, relationships, events, policies).
+// Tax data now lives in Spoke saas.entities as typed entities (tax_input_category, tax_input_value, tax_entry,
+// tax_state, tax_document, coa_account, ...), with append-only saas.events for every write.
+// Use scripts/seed-typed-entities.cjs (repo root) to seed/migrate typed entities instead.
+console.error('[retired] src/scripts/deploy-tax-db.mjs is retired: it ran DDL via exec_sql, which violates only_four_primitives.');
+console.error('[retired] Use scripts/seed-typed-entities.cjs to seed typed entities into Spoke saas.entities.');
+process.exit(1);

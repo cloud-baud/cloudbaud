@@ -12,6 +12,7 @@ import WorkspaceLayout from './workspace/collaboration/WorkspaceLayout';
 import ContextLayout from './workspace/ContextLayout';
 import ConsultingDashboard from './workspace/consulting/ConsultingDashboard';
 import PortalDashboard from './workspace/collaboration/WorkspaceDashboard';
+import WorkspaceCalendar from './workspace/collaboration/WorkspaceCalendar';
 import FinanceApp from './workspace/finance/FinanceApp';
 import FabricDemo from './workspace/sales/FabricDemo';
 import AuthConfirmPage from "./portal/pages/auth/AuthConfirmPage"
@@ -141,7 +142,9 @@ function App() {
                     
                     {/* HUMAN UI - finished */}
                     <Route path="inbox" element={<CloudBaudInboxPage />} />
-                    <Route path="unifiedinbox" element={<CloudBaudInboxPage />} />
+                    <Route path="unifiedinbox" element={<Navigate to="/collaboration/inbox" replace />} />
+                    <Route path="calendar" element={<WorkspaceCalendar />} />
+                    <Route path=":workspaceSlug/calendar" element={<WorkspaceCalendar />} />
 
                     {/* PEOPLE DIRECTORY - IdP: cloudbaud-hub */}
                     <Route path="directory" element={<CloudBaudDirectoryPage />} />
@@ -154,6 +157,7 @@ function App() {
                     <Route element={<FinanceGuard />}>
                       <Route element={<ContextLayout />}>
                         <Route path="finance/*" element={<FinanceApp />} />
+                        <Route path=":workspaceSlug/finance/*" element={<FinanceApp />} />
                       </Route>
                     </Route>
                     <Route path="*" element={<SynolicSectionView />} />

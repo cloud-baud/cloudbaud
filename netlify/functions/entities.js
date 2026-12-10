@@ -6,11 +6,183 @@
 import crypto from 'crypto';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const FIELD_RE = /^[a-z_][a-z0-9_]{0,63}$/;
+
+// ── Entity type access registry ──────────────────────────────────────────────
+// public_read : anonymous portal visitors may list/get (catalog content; writes are admin-only).
+// owner       : rows scoped to data.owner_id === caller (admins may target ?owner_id=).
+// admin       : app_admin / sys_admin only (legacy row mirrors, schema metadata).
+// (anything else): shared workspace data for any authenticated Hub user (existing behaviour).
 const PUBLIC_READ_ENTITY_TYPES = new Set([
   'booking_availability',
   'calendar_busy_slot',
+  'industry',
+  'portal_nav_item',
+  'assessment_template',
+  'competency',
+  'competency_demo',
+  'geo_country',
+  'geo_region',
+  'jurisdiction',
+  'naics_code',
 ]);
 const PUBLIC_WRITE_ENTITY_TYPES = new Set(['calendar_event']);
+const PUBLIC_EVENT_TYPES = new Set([
+  'portal.demo_interaction',
+  'portal.assessment_submitted',
+  'portal.discovery_submitted',
+]);
+const OWNER_SCOPED_ENTITY_TYPES = new Set([
+  'coa_account',
+  'business_entity',
+  'tax_input_category',
+  'tax_input_value',
+  'tax_entry',
+  'tax_state',
+  'tax_document',
+  'consulting_project',
+  'consulting_close_doc',
+  'org_membership',
+  'assessment',
+  'job_prospect',
+]);
+const ADMIN_ONLY_ENTITY_TYPES = new Set(['row', 'table', 'column', 'workflow_checkpoint']);
+const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+
+const isAdmin = (caller) => Boolean(caller?.roles?.some((r) => ADMIN_ROLES.has(r)));
+
+/**
+ * Resolves workspace memberships for a caller via saas.relationships (member_of -> workspace).
+ * Returns { all: string[], owned: string[], accessBySlug: Map<string, string> }.
+ */
+async function resolveMemberWorkspaces(cfg, appSlug, caller) {
+  const empty = { all: [], owned: [], accessBySlug: new Map() };
+  if (!caller?.email && !caller?.userId) return empty;
+  try {
+    const acctRes = await fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.account&is_active=eq.true&select=id,slug,data`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    );
+    if (!acctRes.ok) return empty;
+    const accounts = (await acctRes.json()) || [];
+    const acct = accounts.find(
+      (a) =>
+        String(a?.data?.email || '').trim().toLowerCase() === caller.email ||
+        (caller.userId && String(a?.data?.user_id || '') === String(caller.userId))
+    );
+    if (!acct?.id) return empty;
+
+    const relRes = await fetch(
+      `${cfg.spokeUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(appSlug)}&from_entity_id=eq.${encodeURIComponent(acct.id)}&relationship_type=eq.member_of&is_active=eq.true&select=to_entity_id,metadata`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    );
+    if (!relRes.ok) return empty;
+    const rels = (await relRes.json()) || [];
+    const accessById = new Map();
+    for (const r of rels) {
+      if (!r?.to_entity_id) continue;
+      const access = String(r?.metadata?.access || 'member').trim().toLowerCase();
+      if (accessById.get(r.to_entity_id) !== 'owner') {
+        accessById.set(r.to_entity_id, access);
+      }
+    }
+    const wsIds = [...accessById.keys()];
+    if (!wsIds.length) return empty;
+
+    const wsRes = await fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&is_active=eq.true&id=in.(${wsIds.join(',')})&select=id,slug`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    );
+    if (!wsRes.ok) return empty;
+    const workspaces = (await wsRes.json()) || [];
+    const all = [];
+    const owned = [];
+    const accessBySlug = new Map();
+    for (const w of workspaces) {
+      const slug = String(w.slug || '').trim().toLowerCase();
+      if (!slug) continue;
+      const access = accessById.get(w.id) || 'member';
+      all.push(slug);
+      accessBySlug.set(slug, access);
+      if (access === 'owner') owned.push(slug);
+    }
+    return { all, owned, accessBySlug };
+  } catch {
+    return empty;
+  }
+}
+
+function resolveViewAs(headers, caller, membership) {
+  const role = String(getHeader(headers, 'x-synolic-view-as-role') || '').trim().toLowerCase();
+  const rawWs = String(getHeader(headers, 'x-synolic-view-as-workspace') || '').trim().toLowerCase();
+  if (!role || !SLUG_RE.test(role)) return null;
+  const workspace = rawWs && SLUG_RE.test(rawWs) ? rawWs : null;
+
+  if (isAdmin(caller)) {
+    return { active: true, role, workspace, scope: 'admin' };
+  }
+  // Workspace owners may View As non-admin roles strictly within a workspace they own.
+  if (!workspace || ADMIN_ROLES.has(role)) return null;
+  if (!membership?.owned?.includes(workspace)) return null;
+  return { active: true, role, workspace, scope: 'workspace_owner' };
+}
+
+/**
+ * Ensures the authenticated creator of a workspace has an account entity in saas.entities
+ * and an active `member_of` (access: owner) edge in saas.relationships.
+ */
+async function ensureWorkspaceOwnerMembership(cfg, appSlug, caller, workspaceRow) {
+  if (!caller?.email || !workspaceRow?.id) return;
+  try {
+    const acctSlug = `acct-${String(caller.email).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')}`;
+    const acctRes = await fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?on_conflict=app_slug,entity_type,slug`,
+      {
+        method: 'POST',
+        headers: spokeHeaders(cfg.spokeKey, true, 'resolution=merge-duplicates,return=representation'),
+        body: JSON.stringify({
+          app_slug: appSlug,
+          entity_type: 'account',
+          slug: acctSlug,
+          name: caller.email,
+          is_active: true,
+          data: { email: caller.email, user_id: caller.userId || null },
+        }),
+      }
+    );
+    if (!acctRes.ok) return;
+    const acctRows = await acctRes.json();
+    const acctId = acctRows?.[0]?.id;
+    if (!acctId) return;
+
+    await fetch(`${cfg.spokeUrl}/rest/v1/relationships`, {
+      method: 'POST',
+      headers: spokeHeaders(cfg.spokeKey, true, 'resolution=ignore-duplicates,return=minimal'),
+      body: JSON.stringify({
+        app_slug: appSlug,
+        from_entity_id: acctId,
+        to_entity_id: workspaceRow.id,
+        relationship_type: 'member_of',
+        is_active: true,
+        metadata: { access: 'owner', created_by: caller.email },
+      }),
+    });
+  } catch {
+    // Non-blocking membership link
+  }
+}
+
+// Whose rows an owner-scoped request targets. Non-admins can only ever target themselves.
+function resolveOwnerId(caller, requested) {
+  const req = String(requested || '').trim();
+  if (req && UUID_RE.test(req) && isAdmin(caller)) return req;
+  return caller?.userId || null;
+}
+
+function accessDenied(message = 'Not allowed for this entity type.') {
+  return { status: 403, body: { ok: false, error: message } };
+}
 
 function resolveAppIdentity(env = process.env) {
   return {
@@ -256,19 +428,58 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
 
     const isPublicRead = PUBLIC_READ_ENTITY_TYPES.has(entityType);
     let caller = null;
+    let viewAs = null;
+    let effectiveIsAdmin = false;
+    let allowedWorkspaces = null;
+    let membership = null;
     if (!isPublicRead) {
       caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
       if (!caller.ok) return { status: caller.status, body: { ok: false, error: caller.error } };
+      const needsMembership = !isAdmin(caller) || entityType === 'workspace';
+      membership = needsMembership ? await resolveMemberWorkspaces(cfg, appSlug, caller) : null;
+      viewAs = resolveViewAs(headers, caller, membership);
+      effectiveIsAdmin = viewAs ? ADMIN_ROLES.has(viewAs.role) : isAdmin(caller);
+      if (ADMIN_ONLY_ENTITY_TYPES.has(entityType) && !effectiveIsAdmin) return accessDenied();
+      if (!effectiveIsAdmin) {
+        allowedWorkspaces = viewAs
+          ? (viewAs.workspace ? [viewAs.workspace] : [])
+          : (membership?.all || []);
+      }
     }
 
     const queryType = entityType === 'calendar_busy_slot' ? 'calendar_event' : entityType;
     const id = String(parsedUrl.searchParams.get('id') || '').trim();
     const slug = String(parsedUrl.searchParams.get('slug') || '').trim();
-    const limit = Math.min(Math.max(Number(parsedUrl.searchParams.get('limit') || 200), 1), 1000);
+    const limit = Math.min(Math.max(Number(parsedUrl.searchParams.get('limit') || 200), 1), 5000);
 
     let qs = `select=id,app_slug,entity_type,slug,name,parent_id,status,is_active,data,created_at,updated_at&app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.${encodeURIComponent(queryType)}&is_active=eq.true&order=created_at.desc&limit=${limit}`;
     if (id && UUID_RE.test(id)) qs += `&id=eq.${encodeURIComponent(id)}`;
     if (slug) qs += `&slug=eq.${encodeURIComponent(slug)}`;
+    const parentFilter = String(parsedUrl.searchParams.get('parent_id') || '').trim();
+    if (parentFilter && UUID_RE.test(parentFilter)) qs += `&parent_id=eq.${encodeURIComponent(parentFilter)}`;
+
+    // Data field filters: ?filter.<field>=<value>  ->  data->>field = value
+    for (const [key, value] of parsedUrl.searchParams.entries()) {
+      if (!key.startsWith('filter.')) continue;
+      const field = key.slice(7);
+      if (!FIELD_RE.test(field) || field === 'owner_id') continue;
+      qs += `&data->>${field}=eq.${encodeURIComponent(value)}`;
+    }
+
+    if (OWNER_SCOPED_ENTITY_TYPES.has(entityType)) {
+      if (viewAs && !effectiveIsAdmin) {
+        // When previewing a non-admin role/workspace, never leak the admin's private owner-scoped rows;
+        // only return rows explicitly tagged to the previewed workspace.
+        if (!allowedWorkspaces || allowedWorkspaces.length === 0) {
+          return { status: 200, body: { ok: true, items: [], caller: caller?.email || null, viewAs } };
+        }
+        qs += `&data->>workspace_slug=eq.${encodeURIComponent(allowedWorkspaces[0])}`;
+      } else {
+        const ownerId = resolveOwnerId(caller, parsedUrl.searchParams.get('owner_id'));
+        if (!ownerId) return accessDenied('Owner-scoped entity type requires a Hub user id.');
+        qs += `&data->>owner_id=eq.${encodeURIComponent(ownerId)}`;
+      }
+    }
 
     const res = await fetch(`${cfg.spokeUrl}/rest/v1/entities?${qs}`, {
       headers: spokeHeaders(cfg.spokeKey, false),
@@ -279,6 +490,26 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     }
 
     let items = (await res.json()) || [];
+    if (entityType === 'workspace' && !isPublicRead) {
+      items = items.map((row) => {
+        const wsSlug = String(row.slug || '').trim().toLowerCase();
+        const callerAccess = isAdmin(caller)
+          ? 'owner'
+          : (membership?.accessBySlug?.get(wsSlug) || 'member');
+        return { ...row, data: { ...(row.data || {}), caller_access: callerAccess } };
+      });
+    }
+    if (!isPublicRead && !effectiveIsAdmin && Array.isArray(allowedWorkspaces)) {
+      const wsSet = new Set(allowedWorkspaces);
+      if (entityType === 'workspace') {
+        items = items.filter((row) => wsSet.has(String(row.slug || '').trim().toLowerCase()));
+      } else {
+        items = items.filter((row) => {
+          const rowWs = row?.data?.workspace_slug ? String(row.data.workspace_slug).trim().toLowerCase() : null;
+          return !rowWs || wsSet.has(rowWs);
+        });
+      }
+    }
     if (entityType === 'calendar_busy_slot') {
       items = items.map((row) => ({
         id: row.id,
@@ -298,11 +529,16 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
 
     if (input.kind === 'event') {
       const eventType = String(input.event_type || '').trim();
-      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
-      if (!caller.ok) return { status: caller.status, body: { ok: false, error: caller.error } };
-      const actor = caller.email;
       if (!eventType) {
         return { status: 400, body: { ok: false, error: 'event_type is required.' } };
+      }
+      // Anonymous portal telemetry / submissions: append-only events on an allow-list.
+      let actor = 'public';
+      const isPublicEvent = PUBLIC_EVENT_TYPES.has(eventType);
+      if (getHeader(headers, 'authorization') || !isPublicEvent) {
+        const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
+        if (caller.ok) actor = caller.email;
+        else if (!isPublicEvent) return { status: caller.status, body: { ok: false, error: caller.error } };
       }
 
       const entityType = String(input.entity_type || 'event').trim();
@@ -326,16 +562,38 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     const isPublicWrite = Boolean(input.publicSubmission) && PUBLIC_WRITE_ENTITY_TYPES.has(entityType);
     let actor = String(input?.data?.email || input?.data?.user_email || 'public').trim().toLowerCase();
     let userId = null;
+    let caller = null;
     if (!isPublicWrite) {
-      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
+      caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
       if (!caller.ok) return { status: caller.status, body: { ok: false, error: caller.error } };
+      if (ADMIN_ONLY_ENTITY_TYPES.has(entityType) && !isAdmin(caller)) return accessDenied();
+      if (PUBLIC_READ_ENTITY_TYPES.has(entityType) && !isAdmin(caller)) return accessDenied('Catalog content is admin-managed.');
       actor = caller.email;
       userId = caller.userId;
     }
 
     const dataObj = input.data && typeof input.data === 'object' ? { ...input.data } : {};
     if (userId && !dataObj.user_id) dataObj.user_id = userId;
-    const slug = buildSlug(entityType, input.slug, input.name || dataObj.name || dataObj.title || dataObj.email);
+
+    let ownerId = null;
+    if (OWNER_SCOPED_ENTITY_TYPES.has(entityType)) {
+      ownerId = resolveOwnerId(caller, input.owner_id || dataObj.owner_id);
+      if (!ownerId) return accessDenied('Owner-scoped entity type requires a Hub user id.');
+      dataObj.owner_id = ownerId;
+    }
+
+    // Owner-scoped slugs are namespaced per owner so users can never collide with or overwrite each other.
+    const baseSlug = buildSlug(entityType, input.slug, input.name || dataObj.name || dataObj.title || dataObj.email);
+    const slug = ownerId && !baseSlug.startsWith(`u-${ownerId}-`) ? `u-${ownerId}-${baseSlug}`.slice(0, 160) : baseSlug;
+    if (ownerId) {
+      const exRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?select=id,data&app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.${encodeURIComponent(entityType)}&slug=eq.${encodeURIComponent(slug)}`,
+        { headers: spokeHeaders(cfg.spokeKey, false) },
+      );
+      const existing = exRes.ok ? (await exRes.json())?.[0] : null;
+      if (existing?.data?.owner_id && existing.data.owner_id !== ownerId) return accessDenied('Slug belongs to another owner.');
+      if (existing) Object.assign(dataObj, { ...(existing.data || {}), ...dataObj });
+    }
     const name = String(input.name || dataObj.name || dataObj.title || slug).trim();
     const parentId = UUID_RE.test(String(input.parent_id || '')) ? input.parent_id : null;
 
@@ -357,6 +615,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
       slug,
       name,
       ...(parentId ? { parent_id: parentId } : {}),
+      ...(ownerId ? { created_by: ownerId } : {}),
       is_active: true,
       data: finalData,
     };
@@ -372,6 +631,10 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     }
     const rows = await res.json();
     const saved = rows?.[0] || null;
+
+    if (entityType === 'workspace' && caller && saved?.id) {
+      await ensureWorkspaceOwnerMembership(cfg, appSlug, caller, saved);
+    }
 
     await appendSpokeEvent(cfg, appSlug, appDomain, {
       entityId: saved?.id || null,
@@ -399,6 +662,19 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     const action = String(input.action || 'update').trim().toLowerCase();
     let filterQs = `id=eq.${encodeURIComponent(id)}&app_slug=eq.${encodeURIComponent(appSlug)}`;
     if (entityType) filterQs += `&entity_type=eq.${encodeURIComponent(entityType)}`;
+
+    // Access check against the stored row (the entity_type in the body is not trusted).
+    const guardRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?select=id,entity_type,data&${filterQs}`, {
+      headers: spokeHeaders(cfg.spokeKey, false),
+    });
+    const guardRow = guardRes.ok ? (await guardRes.json())?.[0] : null;
+    if (!guardRow) return { status: 404, body: { ok: false, error: 'Entity not found.' } };
+    if ((ADMIN_ONLY_ENTITY_TYPES.has(guardRow.entity_type) || PUBLIC_READ_ENTITY_TYPES.has(guardRow.entity_type)) && !isAdmin(caller)) {
+      return accessDenied();
+    }
+    if (OWNER_SCOPED_ENTITY_TYPES.has(guardRow.entity_type) && !isAdmin(caller) && guardRow.data?.owner_id !== caller.userId) {
+      return { status: 404, body: { ok: false, error: 'Entity not found.' } };
+    }
 
     if (action === 'archive') {
       const res = await fetch(`${cfg.spokeUrl}/rest/v1/entities?${filterQs}`, {
@@ -435,7 +711,8 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
       return { status: 404, body: { ok: false, error: 'Entity not found.' } };
     }
 
-    const updates = input.data && typeof input.data === 'object' ? input.data : {};
+    const updates = input.data && typeof input.data === 'object' ? { ...input.data } : {};
+    delete updates.owner_id; // ownership is immutable through the API
     let mergedData = { ...(existing.data || {}), ...updates };
     if (existing.entity_type === 'organization') {
       const norm = normalizeOrganizationTaxIds(mergedData);

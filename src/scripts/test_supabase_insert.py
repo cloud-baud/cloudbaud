@@ -1,47 +1,30 @@
+"""Smoke test: upsert one calendar_event entity into Spoke saas.entities (+ append-only saas.events row).
 
-import os
-import requests
+Uses a fixed slug so repeated runs update the same row instead of adding new ones.
+"""
 import json
-from datetime import datetime, timedelta
-from load_local_env import load_local_env
+from datetime import datetime, timedelta, timezone
 
-load_local_env()
+from spoke_entities_rest import load_root_env, require_spoke_config, upsert_spoke_entity
 
-SUPABASE_URL = os.getenv("VITE_SUPABASE_URL")
-SUPABASE_KEY = os.getenv("VITE_SUPABASE_ANON_KEY")
+load_root_env()
+cfg = require_spoke_config()
 
-if not SUPABASE_URL or not SUPABASE_KEY:
-    print("Error: Missing Supabase credentials in .env.test or .env")
-    exit(1)
-
-# API Endpoint for inserting into calendar_events
-url = f"{SUPABASE_URL}/rest/v1/calendar_events"
-
-headers = {
-    "apikey": SUPABASE_KEY,
-    "Authorization": f"Bearer {SUPABASE_KEY}",
-    "Content-Type": "application/json",
-    "Prefer": "return=representation"
-}
-
-# Test Event Data
+now = datetime.now(timezone.utc)
 event = {
     "title": "Test Event from Python Agent",
-    "start_time": (datetime.now() + timedelta(hours=1)).isoformat(),
-    "end_time": (datetime.now() + timedelta(hours=2)).isoformat(),
+    "start_time": (now + timedelta(hours=1)).isoformat(),
+    "end_time": (now + timedelta(hours=2)).isoformat(),
     "description": "This is a test to check write access.",
     "category": "Test",
-    "user_email": "agent@cloudbaud.com"
+    "user_email": "agent@cloudbaud.com",
 }
 
 try:
-    response = requests.post(url, headers=headers, json=event)
-    print(f"Status Code: {response.status_code}")
-    if response.status_code in [200, 201]:
-        print("Success! Event inserted.")
-        print(json.dumps(response.json(), indent=2))
-    else:
-        print("Failed to insert event.")
-        print(response.text)
-except Exception as e:
-    print(f"Error: {e}")
+    saved = upsert_spoke_entity(
+        cfg, "calendar_event", "cal-smoke-test-python-agent", event["title"], event, actor="script:test_supabase_insert"
+    )
+    print("PASSED: calendar_event upserted.")
+    print(json.dumps({"id": (saved or {}).get("id"), "slug": (saved or {}).get("slug")}, indent=2))
+except Exception as e:  # noqa: BLE001
+    print(f"ERROR: {e}")

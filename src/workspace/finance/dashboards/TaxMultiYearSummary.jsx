@@ -8,7 +8,6 @@ import {
     AlignLeft, AlignCenter, AlignRight,
     Lock, LockOpen, Upload, X, Activity, MessageSquare, Bot, Sparkles, FileText, ListTodo, Check, Paperclip
 } from 'lucide-react';
-import { supabase } from '@/shared/lib/supabase';
 import { Button } from '@/shared/ui/button';
 import { Separator } from '@/shared/ui/separator';
 
@@ -18,6 +17,7 @@ import WorkspaceChat from '../../workspace/WorkspaceChat';
 import OllamaChatPanel from '../../workspace/OllamaChatPanel';
 import { 
     updateTaxCell, 
+    populateDefaultChartOfAccounts,
 } from '../api/taxService';
 import { useTaxYears } from '../hooks/useTaxYears';
 
@@ -214,13 +214,11 @@ const TaxMultiYearSummary = () => {
     const populateCoa = async () => {
         setIsSaving(true);
         try {
-            const { error } = await supabase.rpc('populate_default_coa');
-            if (error) throw error;
+            await populateDefaultChartOfAccounts();
             // Reload data
             window.location.reload(); 
         } catch (err) {
             console.error("Failed to populate COA:", err);
-            alert("Failed to populate accounts: " + err.message);
         } finally {
             setIsSaving(false);
         }
@@ -548,7 +546,7 @@ const TaxMultiYearSummary = () => {
         const entries = Object.entries(data || {});
         if (entries.length > 0) {
             // Look for wages/w2 keys or fallback to first numeric value
-            const wageEntry = entries.find(([k, v]) => 
+            const wageEntry = entries.find(([k]) => 
                 k.toLowerCase().includes('w2') || 
                 k.toLowerCase().includes('wage') || 
                 k.toLowerCase().includes('amount') ||
@@ -557,13 +555,13 @@ const TaxMultiYearSummary = () => {
             if (wageEntry && !isNaN(parseFloat(wageEntry[1]))) {
                 amount = parseFloat(wageEntry[1]);
             } else {
-                const numEntry = entries.find(([k, v]) => !isNaN(parseFloat(v)));
+                const numEntry = entries.find(([, v]) => !isNaN(parseFloat(v)));
                 if (numEntry) {
                     amount = parseFloat(numEntry[1]);
                 }
             }
             
-            const yearEntry = entries.find(([k, v]) => k.toLowerCase().includes('year'));
+            const yearEntry = entries.find(([k]) => k.toLowerCase().includes('year'));
             if (yearEntry && !isNaN(parseInt(yearEntry[1]))) {
                 year = parseInt(yearEntry[1]);
             }

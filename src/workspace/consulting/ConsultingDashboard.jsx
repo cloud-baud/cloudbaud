@@ -1,6 +1,6 @@
 // ConsultingDashboard — consulting pipeline backed by Synolic primitives.
-// Data: saas.entities (entity_type = 'consulting_project') via the Hub `spoke-data` edge function,
-// with every write audited in append-only saas.events. No inner logout; uses shared supabase singleton.
+// Data: Spoke saas.entities (entity_type = 'consulting_project', owner-scoped) via the canonical /api/entities
+// gateway (spokeEntitiesClient); every write is audited in append-only saas.events. Archive = soft-archive.
 // UI: inline editor pane + inline confirmations (ui.no_modal_dialogs_mobile_first), semantic theme tokens only.
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { Briefcase, Plus, Search, MoreHorizontal, Pencil, Archive, FolderKanban, Table as TableIcon, X, AlertTriangle } from 'lucide-react';
@@ -8,28 +8,36 @@ import { Button } from '@/shared/ui/button';
 import { Input } from '@/shared/ui/input';
 import { Badge } from '@/shared/ui/badge';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from '@/shared/ui/dropdown-menu';
-import { supabase } from '@/shared/lib/supabase.js'; // SINGLETON - do NOT createClient here
+import { supabase } from '@/shared/lib/supabase.js'; // SINGLETON - auth session only
+import { listSpokeEntities, saveSpokeEntity, updateSpokeEntity, archiveSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
 
 const ENTITY_TYPE = 'consulting_project';
-const HUB_PUBLISHABLE_KEY = import.meta.env.VITE_CLOUDBAUD_SUPABASE_HUB_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_HUB_PUBLISHABLE_KEY || '';
-const HUB_URL = import.meta.env.VITE_CLOUDBAUD_SUPABASE_HUB_URL || import.meta.env.VITE_SUPABASE_HUB_URL || '';
-const EDGE_URL = HUB_URL ? `${HUB_URL}/functions/v1/spoke-data` : '';
+const STAGE_IDS = ['prospect', 'qualify', 'develop', 'solution', 'proof', 'close'];
 
-async function callSpoke(action, payload = {}) {
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session?.access_token) throw new Error('Not authenticated');
-  const res = await fetch(EDGE_URL, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${session.access_token}`,
-      'apikey': HUB_PUBLISHABLE_KEY,
-    },
-    body: JSON.stringify({ action, entity_type: ENTITY_TYPE, ...payload }),
-  });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(json.error || `Spoke call failed (${res.status})`);
-  return json.data;
+function validate(fields) {
+  if (fields.title !== undefined && !String(fields.title).trim()) throw new Error('Title is required.');
+  if (fields.stage !== undefined && !STAGE_IDS.includes(fields.stage)) throw new Error(`Invalid stage "${fields.stage}".`);
+  if (fields.probability !== undefined && fields.probability !== null) {
+    const p = Number(fields.probability);
+    if (!Number.isFinite(p) || p < 0 || p > 100) throw new Error('Probability must be 0-100.');
+  }
+}
+
+async function callSpoke(action, { id, payload } = {}) {
+  switch (action) {
+    case 'list':
+      return listSpokeEntities(ENTITY_TYPE, { limit: 500 });
+    case 'create':
+      validate(payload);
+      return saveSpokeEntity(ENTITY_TYPE, payload, { slug: `cp-${crypto.randomUUID()}`, name: payload.title });
+    case 'update':
+      validate(payload);
+      return updateSpokeEntity(id, ENTITY_TYPE, payload);
+    case 'archive':
+      return archiveSpokeEntity(id, ENTITY_TYPE);
+    default:
+      throw new Error(`Unsupported action ${action}`);
+  }
 }
 
 const STAGES = [

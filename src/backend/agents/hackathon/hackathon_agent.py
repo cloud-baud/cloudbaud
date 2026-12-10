@@ -8,6 +8,7 @@ import os
 import uuid
 from datetime import datetime, timedelta
 import re
+import sys
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -29,25 +30,26 @@ except ImportError:
     DDG_SEARCH_AVAILABLE = False
     print("⚠️  'duckduckgo-search' not found. DuckDuckGo fallback disabled.")
 
+# Synolic primitives helper (Spoke saas.entities + append-only saas.events) lives in src/scripts.
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from spoke_entities_rest import (  # noqa: E402
+    SpokeConfig,
+    calendar_event_slug,
+    load_root_env,
+    upsert_spoke_entity,
+)
+
+load_root_env()
+
+
 class CalendarManager:
     def __init__(self):
-        # Prefer TEST/DEV environment variables to align with local dev server
-        self.supabase_url = os.getenv("VITE_SUPABASE_URL_TEST") or os.getenv("VITE_SUPABASE_URL")
-        
-        # Use Service Role Key to bypass RLS for backend agent operations
-        self.supabase_key = os.getenv("VITE_SUPABASE_SERVICE_ROLE_KEY_TEST") or os.getenv("VITE_SUPABASE_SERVICE_ROLE_KEY_PROD")
-        
-        # Fallback to Anon key if Service Key is missing (though write ops will fail if RLS blocks anon)
-        if not self.supabase_key:
-             self.supabase_key = os.getenv("VITE_SUPABASE_ANON_KEY_TEST") or os.getenv("VITE_SUPABASE_ANON_KEY")
-             print("⚠️  Service Role Key missing. Using Anon Key (writes may fail due to RLS).")
-        
-        if self.supabase_url:
-            self.api_url = f"{self.supabase_url}/rest/v1/calendar_events"
-            print(f"🔗 Connected to Supabase: {self.supabase_url}")
+        # Server-side only: CLOUDBAUD_SUPABASE_SPOKE_URL + CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY (never printed).
+        self.spoke = SpokeConfig()
+        if self.spoke.ok:
+            print("🔗 Spoke saas.entities configured (calendar_event).")
         else:
-            self.api_url = None
-            print("⚠️  Supabase URL missing in .env")
+            print("⚠️  CLOUDBAUD_SUPABASE_SPOKE_URL / CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY missing in .env")
 
     def parse_date(self, date_str: str) -> tuple[Optional[str], Optional[str]]:
         """
@@ -126,19 +128,12 @@ class CalendarManager:
         print(f"📅 ICS file generated: {filename}")
 
     def sync_to_supabase(self, hackathons: List[Dict]):
-        """Attempts to insert hackathons into Supabase calendar_events."""
-        if not self.api_url or not self.supabase_key:
-            print("⚠️  Supabase credentials missing. Skipping DB sync.")
+        """Upserts hackathons as calendar_event entities in Spoke saas.entities (+ append-only saas.events)."""
+        if not self.spoke.ok:
+            print("⚠️  Spoke credentials missing. Skipping DB sync.")
             return
             
-        print("🔄 Syncing to Supabase Calendar...")
-        headers = {
-            "apikey": self.supabase_key,
-            "Authorization": f"Bearer {self.supabase_key}",
-            "Content-Type": "application/json",
-            "Prefer": "return=representation"
-        }
-        
+        print("🔄 Syncing hackathons to saas.entities (calendar_event)...")
         success_count = 0
         for hack in hackathons:
             start_iso, end_iso = self.parse_date(hack['date_info'])
@@ -156,19 +151,16 @@ class CalendarManager:
             }
             
             try:
-                # Check duplication? (Simplified: just insert)
-                res = requests.post(self.api_url, headers=headers, json=event)
-                if res.status_code in [200, 201]:
-                    success_count += 1
-                elif res.status_code == 404:
-                    print("   ! Error: Table 'calendar_events' not found via API. Please run setup SQL.")
-                    return # Stop trying if table is missing
-                else:
-                    print(f"   ! Failed to insert '{hack['name']}': {res.status_code} - {res.text}")
+                # Deterministic slug (title + start) -> re-runs upsert instead of duplicating.
+                slug = calendar_event_slug(event["title"], event["start_time"])
+                upsert_spoke_entity(
+                    self.spoke, "calendar_event", slug, event["title"], event, actor="agent:hackathon_scout"
+                )
+                success_count += 1
             except Exception as e:
-                print(f"   ! Sync error: {e}")
+                print(f"   ! Sync error for '{hack['name']}': {e}")
                 
-        print(f"✅ Synced {success_count} events to Supabase.")
+        print(f"✅ Synced {success_count:,} calendar_event entities.")
 
 
 class HackathonScoutAgent:

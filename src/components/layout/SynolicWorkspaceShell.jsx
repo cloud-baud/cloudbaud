@@ -10,11 +10,13 @@ import {
   ChevronRight,
   Database,
   ExternalLink,
+  Eye,
   GitBranch,
   Key,
   LayoutDashboard,
   LogOut,
   MessageSquare,
+  MessagesSquare,
   Moon,
   Palette,
   PanelLeftClose,
@@ -37,6 +39,7 @@ import {
   DEFAULT_TOPBAR_SEARCH_SPEC,
   NAV_UPDATED_EVENT,
   TOPBAR_BRAND_SCREEN_SLUG,
+  detectWorkspaceFromPath,
   extractTopbarSearchSpec,
   readAppBranding,
   readAvatarMenuPolicy,
@@ -44,6 +47,9 @@ import {
 } from '@/shared/lib/synolicPrimitives';
 import OllamaChatPanel from '@/workspace/collaboration/OllamaChatPanel';
 import WorkspaceChat from '@/workspace/collaboration/WorkspaceChat';
+import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
+import HomeL3Rail from './HomeL3Rail';
+import WorkspaceSwitcher from './WorkspaceSwitcher';
 
 const L3_COLLAPSED_KEY = 'synolic_cbdc_l3_collapsed';
 const L4_COLLAPSED_KEY = 'synolic_cbdc_l4_collapsed';
@@ -53,6 +59,7 @@ const SETTINGS_BLADE_ICONS = {
   company: Building2,
   theme: Palette,
   navigation: GitBranch,
+  channels: MessagesSquare,
   primitives: Boxes,
   env: Key,
   llm: Bot,
@@ -60,7 +67,7 @@ const SETTINGS_BLADE_ICONS = {
   cli: Terminal,
 };
 
-const ADMIN_ONLY_BLADES = new Set(['primitives', 'env', 'llm', 'cli']);
+const ADMIN_ONLY_BLADES = new Set(['channels', 'primitives', 'env', 'llm', 'cli']);
 const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
 
 const SETTINGS_CATEGORIES_FALLBACK = [
@@ -111,6 +118,23 @@ const SETTINGS_CATEGORIES_FALLBACK = [
           { label: 'All Menus', slug: 'all' },
           { label: 'App Menu', slug: 'app-menu' },
           { label: 'Settings Menu', slug: 'settings-menu' },
+        ],
+      },
+    ],
+  },
+  {
+    key: 'settings_cat_integrations',
+    label: 'Integrations',
+    items: [
+      {
+        key: 'channels',
+        label: 'Communication Channels',
+        filters: [
+          { label: 'Email', slug: 'email' },
+          { label: 'SMS', slug: 'sms' },
+          { label: 'WhatsApp', slug: 'whatsapp' },
+          { label: 'Slack', slug: 'slack' },
+          { label: 'Telegram', slug: 'telegram' },
         ],
       },
     ],
@@ -211,7 +235,7 @@ function matchesRoute(pathname, href) {
   return cur === target || cur.startsWith(target + '/');
 }
 
-const VidurRightPane = ({ workspaceId, onClose, width }) => {
+const VidurRightPane = ({ workspaceId, botName = 'Vidur AI', onClose, width }) => {
   const [activeTab, setActiveTab] = useState('vidur');
   return (
     <div
@@ -238,7 +262,7 @@ const VidurRightPane = ({ workspaceId, onClose, width }) => {
             }
           >
             <Bot className="w-3.5 h-3.5" />
-            <span>Vidur AI</span>
+            <span>{botName}</span>
           </button>
           <button
             type="button"
@@ -277,7 +301,7 @@ const VidurRightPane = ({ workspaceId, onClose, width }) => {
 };
 
 export default function SynolicWorkspaceShell() {
-  const { user, session, signOut } = useAuth();
+  const { user, session, viewAs, stopViewAs, signOut } = useAuth();
   const { resolvedTheme, setTheme } = useTheme();
   const appearance = useAppearance();
   const location = useLocation();
@@ -438,6 +462,37 @@ export default function SynolicWorkspaceShell() {
     () => appNavItems.filter((n) => n.level === 4 || n.kind === 'filter_nav_item'),
     [appNavItems]
   );
+
+  const [activeBotName, setActiveBotName] = useState('Vidur AI');
+  const activeWorkspaceSlug = useMemo(
+    () => viewAs?.workspace || detectWorkspaceFromPath(location.pathname) || null,
+    [viewAs?.workspace, location.pathname]
+  );
+
+  useEffect(() => {
+    void loadPrimitives();
+  }, [activeWorkspaceSlug, loadPrimitives]);
+
+  useEffect(() => {
+    const targetWs = activeWorkspaceSlug;
+    if (!targetWs) {
+      setActiveBotName('Vidur AI');
+      return;
+    }
+    let alive = true;
+    listSpokeEntities('workspace', { slug: targetWs, limit: 1 })
+      .then((rows) => {
+        if (!alive) return;
+        const custom = String(rows?.[0]?.bot_name || '').trim();
+        setActiveBotName(custom || 'Vidur AI');
+      })
+      .catch(() => {
+        if (alive) setActiveBotName('Vidur AI');
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activeWorkspaceSlug]);
 
   const isSettingsRoute = matchesRoute(location.pathname, '/settings');
   const settingsSegments = normalizePath(location.pathname).split('/').filter(Boolean);
@@ -633,6 +688,45 @@ export default function SynolicWorkspaceShell() {
       }}
     >
       {/* TIER 1 TOPBAR (59px, theme-adapting SDP parity, 1fr auto 1fr centered L1) */}
+      {viewAs?.role && (
+        <div
+          className="shrink-0 px-4 py-1 border-b flex items-center justify-between gap-2 text-xs"
+          style={{
+            background: 'var(--accent-soft)',
+            borderColor: 'var(--accent)',
+            color: 'var(--accent)',
+          }}
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Eye className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate font-medium">
+              Viewing as role <span className="font-mono">{viewAs.role}</span>
+              {viewAs.workspace ? (
+                <>
+                  {' '}
+                  in workspace <span className="font-mono">{viewAs.workspaceName || viewAs.workspace}</span>
+                </>
+              ) : null}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              stopViewAs();
+              navigate('/collaboration');
+            }}
+            className="px-2 py-0.5 rounded border text-xs font-medium cursor-pointer shrink-0 flex items-center gap-1"
+            style={{
+              background: 'var(--bg-surface)',
+              borderColor: 'var(--accent)',
+              color: 'var(--accent)',
+            }}
+          >
+            <X className="w-3 h-3" />
+            <span>Exit View As</span>
+          </button>
+        </div>
+      )}
       <header
         className="synolic-shell-header shrink-0 border-b z-50 sticky top-0 grid items-center gap-3"
         style={{
@@ -940,6 +1034,13 @@ export default function SynolicWorkspaceShell() {
               )}
             </button>
           </div>
+          {!isSettingsRoute && (
+            <WorkspaceSwitcher
+              activeWorkspace={activeWorkspaceSlug}
+              collapsed={l3Collapsed}
+              appName={branding.name}
+            />
+          )}
           {isSettingsRoute ? (
             <>
               <div
@@ -1043,6 +1144,13 @@ export default function SynolicWorkspaceShell() {
                 </button>
               </div>
             </>
+          ) : activeL1?.nav_key === 'hub_home' ? (
+            <HomeL3Rail
+              l3Collapsed={l3Collapsed}
+              onToggleL3={toggleL3}
+              navItems={navItems}
+              activeWorkspace={activeWorkspaceSlug}
+            />
           ) : (
             <>
               <div className="p-2 space-y-1 flex-1">
@@ -1295,6 +1403,7 @@ export default function SynolicWorkspaceShell() {
         {rightOpen && (
           <VidurRightPane
             workspaceId={workspaceId}
+            botName={activeBotName}
             width={rightWidth}
             onClose={() => setRightOpen(false)}
           />

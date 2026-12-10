@@ -1,41 +1,36 @@
-import { createClient } from '@supabase/supabase-js';
+/* global process */
+// Verify read access to CloudBaud Spoke saas.entities (Synolic primitives) via REST.
+// Never prints secret values.
 import { loadRootEnv } from './loadRootEnv.js';
+import { requireSpokeConfig } from './spokeEntitiesRest.js';
 
 loadRootEnv();
-
-const supabaseUrl =
-  process.env.CLOUDBAUD_SUPABASE_SPOKE_URL ||
-  process.env.VITE_CLOUDBAUD_SUPABASE_HUB_URL ||
-  '';
-const supabaseKey =
-  process.env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY ||
-  process.env.VITE_CLOUDBAUD_SUPABASE_HUB_PUBLISHABLE_KEY ||
-  '';
-
-if (!supabaseUrl || !supabaseKey) {
-  console.error(
-    'Missing CLOUDBAUD_SUPABASE_SPOKE_URL/CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY (or Hub equivalents) in .env'
-  );
-  process.exit(1);
-}
-
-const supabase = createClient(supabaseUrl, supabaseKey);
+const cfg = requireSpokeConfig();
 
 async function verifyConnection() {
-  console.log('Verifying connection to Supabase...');
+  console.log('Verifying connection to Spoke saas.entities...');
   try {
-    const { error } = await supabase
-      .schema('saas')
-      .from('entities')
-      .select('id', { count: 'exact', head: true });
-
-    if (error) {
-      console.error('Connection failed:', error.message);
+    const res = await fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?select=id&app_slug=eq.${encodeURIComponent(cfg.appSlug)}&limit=1`,
+      {
+        headers: {
+          apikey: cfg.spokeKey,
+          Authorization: `Bearer ${cfg.spokeKey}`,
+          'Accept-Profile': 'saas',
+          Prefer: 'count=exact',
+        },
+      }
+    );
+    if (!res.ok) {
+      console.error(`Connection failed: HTTP ${res.status}`);
       process.exit(1);
     }
-    console.log('Successfully connected to Supabase saas.entities!');
+    const range = res.headers.get('content-range') || '';
+    const total = Number(range.split('/')[1]);
+    const totalLabel = Number.isFinite(total) ? total.toLocaleString() : 'unknown';
+    console.log(`PASSED: connected to saas.entities (${totalLabel} rows for app_slug=${cfg.appSlug}).`);
   } catch (err) {
-    console.error('Unexpected error:', err);
+    console.error('ERROR:', String(err?.message || err));
     process.exit(1);
   }
 }

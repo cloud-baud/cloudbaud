@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { industryStats } from '@/workspace/data/industries';
 import { Button } from '@/shared/ui/button';
-import { supabase } from '@/shared/lib/supabase';
+import { listIndustries } from '@/portal/lib/portalEntities';
 
 const iconMap = {
     Heart,
@@ -33,13 +33,7 @@ const IndustriesPage = () => {
     useEffect(() => {
         const fetchIndustries = async () => {
             try {
-                const { data, error } = await supabase
-                    .from('industries')
-                    .select('*')
-                    .eq('is_active', true)
-                    .order('name');
-                
-                if (error) throw error;
+                const data = await listIndustries();
                 if (data) setIndustries(data);
             } catch (error) {
                 console.error('Error fetching industries:', error);

@@ -6,7 +6,7 @@ import SEO from '@/components/common/SEO';
 import InteractiveArchitecture from '@/components/competencies/InteractiveArchitecture';
 import BeforeAfterComparison from '@/components/competencies/BeforeAfterComparison';
 import FearFactorAlert from '@/components/competencies/FearFactorAlert';
-import { supabase } from '@/shared/lib/supabase';
+import { getCompetencyDemo, trackDemoInteraction } from '@/portal/lib/portalEntities';
 import { useAuth } from '@/shared/contexts/AuthContext';
 
 const CompetencyLandingPage = () => {
@@ -15,7 +15,7 @@ const CompetencyLandingPage = () => {
   const [competency, setCompetency] = useState(null);
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState('with'); // 'with' | 'without'
-  const [showDemo, setShowDemo] = useState(false);
+  const [, setShowDemo] = useState(false);
 
   useEffect(() => {
     fetchCompetency();
@@ -25,19 +25,9 @@ const CompetencyLandingPage = () => {
     try {
       setLoading(true);
       
-      // Query from marketing schema
-      const { data, error } = await supabase
-        .from('competency_demos')
-        .select(`
-          *,
-          competency:competencies(id, slug, title, category, icon, tagline, overview),
-          industry:industries(id, slug, name, icon)
-        `)
-        .eq('slug', slug)
-        .eq('is_active', true)
-        .single();
-
-      if (error) throw error;
+      // Synolic primitives: competency_demo (+ competency / industry refs), public read
+      const data = await getCompetencyDemo(slug);
+      if (!data) throw new Error(`Competency demo not found: ${slug}`);
       setCompetency(data);
       
       // Track view analytics
@@ -50,32 +40,26 @@ const CompetencyLandingPage = () => {
   };
 
   const trackView = async (demoId) => {
-    try {
-      await supabase.from('demo_analytics').insert({
-        demo_id: demoId,
-        user_id: user?.id || null,
-        session_id: getSessionId(),
-        interaction_type: 'view',
-        demo_opened: false,
-      });
-    } catch (err) {
-      console.error('Analytics error:', err);
-    }
+    await trackDemoInteraction({
+      demo_id: demoId,
+      demo_slug: slug,
+      user_id: user?.id || null,
+      session_id: getSessionId(),
+      interaction_type: 'view',
+      demo_opened: false,
+    });
   };
 
   const trackInteraction = async (interactionType) => {
     if (!competency) return;
-    try {
-      await supabase.from('demo_analytics').insert({
-        demo_id: competency.id,
-        user_id: user?.id || null,
-        session_id: getSessionId(),
-        interaction_type: interactionType,
-        demo_opened: interactionType.includes('demo'),
-      });
-    } catch (err) {
-      console.error('Analytics error:', err);
-    }
+    await trackDemoInteraction({
+      demo_id: competency.id,
+      demo_slug: slug,
+      user_id: user?.id || null,
+      session_id: getSessionId(),
+      interaction_type: interactionType,
+      demo_opened: interactionType.includes('demo'),
+    });
   };
 
   const getSessionId = () => {

@@ -1,6 +1,10 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { verifyRegistrationResponse } from "https://esm.sh/@simplewebauthn/server@8.3.7?deno-std=0.168.0"
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0"
+import {
+  APP_SLUG, CHALLENGE_TYPE, CREDENTIAL_TYPE,
+  appendEvent, bytesToBase64url, consumeChallenge, credentialSlug, hub,
+} from "./_primitives.ts"
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -24,15 +28,17 @@ serve(async (req) => {
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
   )
 
-  // Get latest challenge
-  const { data: challengeRow } = await supabaseAdmin
-    .schema('udm').from('webauthn_challenges')
+  // Get latest active, unexpired register challenge (udm.entities)
+  const { data: challengeRow } = await hub(supabaseAdmin).from('entities')
     .select('*')
-    .eq('user_id', user.id)
-    .eq('type', 'register')
+    .eq('entity_type', CHALLENGE_TYPE)
+    .eq('is_active', true)
+    .eq('data->>user_id', user.id)
+    .eq('data->>type', 'register')
+    .gt('data->>expires_at', new Date().toISOString())
     .order('created_at', { ascending: false })
     .limit(1)
-    .single()
+    .maybeSingle()
 
   if (!challengeRow) return new Response(JSON.stringify({ error: 'No challenge' }), { status: 400, headers: corsHeaders })
 
@@ -43,25 +49,40 @@ serve(async (req) => {
   try {
     verification = await verifyRegistrationResponse({
       response: body,
-      expectedChallenge: challengeRow.challenge,
+      expectedChallenge: challengeRow.data.challenge,
       expectedOrigin: origin,
       expectedRPID: rpID,
     })
   } catch (e) {
-    return new Response(JSON.stringify({ error: e.message }), { status: 400, headers: corsHeaders })
+    return new Response(JSON.stringify({ error: (e as Error).message }), { status: 400, headers: corsHeaders })
   }
 
   if (verification.verified && verification.registrationInfo) {
     const { credentialID, credentialPublicKey, counter } = verification.registrationInfo
-    await supabaseAdmin.schema('udm').from('webauthn_credentials').insert({
-      user_id: user.id,
-      credential_id: credentialID,
-      public_key: Buffer.from(credentialPublicKey).toString('base64url'),
-      counter,
-      transports: body.response.transports,
-      device_name: body.deviceName || 'Passkey'
-    })
-    await supabaseAdmin.schema('udm').from('webauthn_challenges').delete().eq('id', challengeRow.id)
+    const credentialId = typeof credentialID === 'string' ? credentialID : bytesToBase64url(credentialID)
+    const slug = credentialSlug(credentialId)
+    const { data: credRow, error } = await hub(supabaseAdmin).from('entities').upsert({
+      app_slug: APP_SLUG,
+      entity_type: CREDENTIAL_TYPE,
+      slug,
+      name: body.deviceName || 'Passkey',
+      status: 'ACTIVE',
+      is_active: true,
+      data: {
+        user_id: user.id,
+        owner_id: user.id,
+        credential_id: credentialId,
+        public_key: bytesToBase64url(credentialPublicKey),
+        counter,
+        transports: body.response?.transports ?? null,
+        device_name: body.deviceName || 'Passkey',
+      },
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'app_slug,entity_type,slug' }).select('*').single()
+    if (error) return new Response(JSON.stringify({ error: error.message }), { status: 500, headers: corsHeaders })
+
+    await appendEvent(supabaseAdmin, credRow, 'credential.registered', user.id, { device_name: body.deviceName || 'Passkey' })
+    await consumeChallenge(supabaseAdmin, challengeRow, user.id)
 
     return new Response(JSON.stringify({ verified: true }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
   }

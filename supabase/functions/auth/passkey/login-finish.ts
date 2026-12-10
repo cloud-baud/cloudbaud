@@ -1,19 +1,22 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { verifyAuthenticationResponse } from "https://esm.sh/@simplewebauthn/server@8.3.7?deno-std=0.168.0"
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.0"
+import {
+  CHALLENGE_TYPE, appendEvent, base64urlToUint8Array, consumeChallenge, findCredential, hub,
+} from "./_primitives.ts"
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
 }
 
-function base64urlToUint8Array(base64url: string) {
-  const padding = '='.repeat((4 - base64url.length % 4) % 4)
-  const base64 = (base64url + padding).replace(/-/g, '+').replace(/_/g, '/')
-  const raw = atob(base64)
-  const arr = new Uint8Array(raw.length)
-  for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i)
-  return arr
+function challengeFromClientData(body: any): string | null {
+  try {
+    const json = new TextDecoder().decode(base64urlToUint8Array(body?.response?.clientDataJSON || ''))
+    return JSON.parse(json)?.challenge ?? null
+  } catch {
+    return null
+  }
 }
 
 serve(async (req) => {
@@ -25,19 +28,33 @@ serve(async (req) => {
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
   )
 
-  // Get challenge by credential
+  // Resolve credential (udm.entities, entity_type webauthn_credential)
   const credentialID = body.id
-  const { data: cred } = await supabaseAdmin.schema('udm').from('webauthn_credentials').select('*').eq('credential_id', credentialID).single()
-  if (!cred) return new Response(JSON.stringify({ error: 'Credential not found' }), { status: 404, headers: corsHeaders })
+  const credRow = credentialID ? await findCredential(supabaseAdmin, credentialID) : null
+  if (!credRow) return new Response(JSON.stringify({ error: 'Credential not found' }), { status: 404, headers: corsHeaders })
+  const cred = credRow.data || {}
 
-  const { data: challengeRow } = await supabaseAdmin
-    .schema('udm').from('webauthn_challenges')
+  // Resolve the active, unexpired auth challenge: prefer exact match on the
+  // challenge echoed in clientDataJSON; fall back to latest challenge for the user.
+  const nowIso = new Date().toISOString()
+  const base = () => hub(supabaseAdmin).from('entities')
     .select('*')
-    .eq('user_id', cred.user_id)
-    .eq('type', 'auth')
-    .order('created_at', { ascending: false })
-    .limit(1)
-    .single()
+    .eq('entity_type', CHALLENGE_TYPE)
+    .eq('is_active', true)
+    .eq('data->>type', 'auth')
+    .gt('data->>expires_at', nowIso)
+  let challengeRow: any = null
+  const echoed = challengeFromClientData(body)
+  if (echoed) {
+    const { data } = await base().eq('data->>challenge', echoed).limit(1).maybeSingle()
+    challengeRow = data
+  }
+  if (!challengeRow) {
+    const { data } = await base().eq('data->>user_id', cred.user_id)
+      .order('created_at', { ascending: false }).limit(1).maybeSingle()
+    challengeRow = data
+  }
+  if (challengeRow?.data?.user_id && challengeRow.data.user_id !== cred.user_id) challengeRow = null
 
   if (!challengeRow) return new Response(JSON.stringify({ error: 'No challenge' }), { status: 400, headers: corsHeaders })
 
@@ -48,36 +65,41 @@ serve(async (req) => {
   try {
     verification = await verifyAuthenticationResponse({
       response: body,
-      expectedChallenge: challengeRow.challenge,
+      expectedChallenge: challengeRow.data.challenge,
       expectedOrigin: origin,
       expectedRPID: rpID,
       authenticator: {
         credentialID: base64urlToUint8Array(cred.credential_id),
         credentialPublicKey: base64urlToUint8Array(cred.public_key),
-        counter: Number(cred.counter),
+        counter: Number(cred.counter || 0),
       }
     })
   } catch (e) {
-    return new Response(JSON.stringify({ error: e.message }), { status: 400, headers: corsHeaders })
+    return new Response(JSON.stringify({ error: (e as Error).message }), { status: 400, headers: corsHeaders })
   }
 
   if (verification.verified) {
-    // Update counter
-    await supabaseAdmin.schema('udm').from('webauthn_credentials').update({ counter: verification.authenticationInfo.newCounter }).eq('id', cred.id)
-    await supabaseAdmin.schema('udm').from('webauthn_challenges').delete().eq('id', challengeRow.id)
+    // Update counter (merge into entity data) + consume challenge (soft-archive)
+    const newCounter = verification.authenticationInfo.newCounter
+    await hub(supabaseAdmin).from('entities')
+      .update({ data: { ...cred, counter: newCounter, last_used_at: nowIso }, updated_at: new Date().toISOString() })
+      .eq('id', credRow.id)
+    await appendEvent(supabaseAdmin, credRow, 'credential.used', cred.user_id, { counter: newCounter })
+    await consumeChallenge(supabaseAdmin, challengeRow, cred.user_id)
 
     // Create Supabase session via magiclink generation
     const { data: userData } = await supabaseAdmin.auth.admin.getUserById(cred.user_id)
+    if (!userData?.user?.email) return new Response(JSON.stringify({ error: 'User not found' }), { status: 404, headers: corsHeaders })
     const { data: linkData, error } = await supabaseAdmin.auth.admin.generateLink({
       type: 'magiclink',
       email: userData.user.email!,
     })
     if (error) return new Response(JSON.stringify({ error: error.message }), { status: 500, headers: corsHeaders })
 
-    return new Response(JSON.stringify({ 
-      verified: true, 
+    return new Response(JSON.stringify({
+      verified: true,
       hashed_token: linkData.properties.hashed_token,
-      email: userData.user.email 
+      email: userData.user.email
     }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
   }
 

@@ -1,67 +1,49 @@
+"""Soft-archive duplicate calendar_event entities (same title + start_time) in Spoke saas.entities.
 
-import os
-import requests
-import json
+Keeps the oldest row per (title, start_time); archives the rest (is_active=false) with an append-only
+saas.events row each. Never hard deletes. Dry run by default; pass --apply to archive.
+"""
+import sys
 from collections import defaultdict
-from load_local_env import load_local_env
 
-load_local_env()
+from spoke_entities_rest import archive_spoke_entity, list_spoke_entities, load_root_env, require_spoke_config
 
-SUPABASE_URL = os.getenv("VITE_SUPABASE_URL_TEST") or os.getenv("VITE_SUPABASE_URL")
-SUPABASE_KEY = os.getenv("VITE_SUPABASE_SERVICE_ROLE_KEY_TEST") or os.getenv("VITE_SUPABASE_SERVICE_ROLE_KEY_PROD") or os.getenv("VITE_SUPABASE_ANON_KEY_TEST")
+APPLY = "--apply" in sys.argv
 
-if not SUPABASE_URL:
-    print("Cannot deduplicate: No DB URL found.")
-    exit(1)
+load_root_env()
+cfg = require_spoke_config()
 
-url = f"{SUPABASE_URL}/rest/v1/calendar_events"
-headers = {
-    "apikey": SUPABASE_KEY,
-    "Authorization": f"Bearer {SUPABASE_KEY}"
-}
 
-def remove_duplicates():
-    # 1. Fetch all events
-    resp = requests.get(f"{url}?select=id,title,start_time", headers=headers)
-    if resp.status_code != 200:
-        print(f"Failed to fetch events: {resp.text}")
-        return
+def remove_duplicates() -> None:
+    events = list_spoke_entities(cfg, "calendar_event")
+    print(f"Checking {len(events):,} calendar_event entities for duplicates...")
 
-    events = resp.json()
-    print(f"Checking {len(events)} events for duplicates...")
-
-    # 2. Group by title + start_time unique key
     grouped = defaultdict(list)
-    for e in events:
-        key = (e['title'], e['start_time'])
-        grouped[key].append(e)
+    for e in events:  # ordered by created_at asc -> first is the keeper
+        d = e.get("data") or {}
+        grouped[(d.get("title") or e.get("name"), d.get("start_time"))].append(e)
 
-    # 3. Identify duplicates (keep the first one, delete rest)
-    to_delete = []
-    for key, duplicates in grouped.items():
-        if len(duplicates) > 1:
-            print(f"Found {len(duplicates)} copies of: {key[0]}")
-            # Keep the first, delete the rest
-            ids_to_del = [d['id'] for d in duplicates[1:]]
-            to_delete.extend(ids_to_del)
-    
-    if not to_delete:
+    to_archive = []
+    for key, dups in grouped.items():
+        if len(dups) > 1:
+            print(f"Found {len(dups):,} copies of: {key[0]}")
+            to_archive.extend(dups[1:])
+
+    if not to_archive:
         print("No duplicates found.")
         return
+    if not APPLY:
+        print(f"Dry run: would archive {len(to_archive):,} duplicates. Re-run with --apply.")
+        return
 
-    print(f"Deleting {len(to_delete)} duplicate events...")
+    print(f"Archiving {len(to_archive):,} duplicate calendar_event entities...")
+    for e in to_archive:
+        try:
+            archive_spoke_entity(cfg, "calendar_event", e["id"], actor="script:deduplicate_events", reason="duplicate")
+        except Exception as err:  # noqa: BLE001
+            print(f"  ! {err}")
+    print("Duplicates archived.")
 
-    # 4. Delete in batches or individually
-    # Supabase allows `id=in.(...)` filtering for bulk delete
-    joined_ids = ",".join(to_delete)
-    
-    del_url = f"{url}?id=in.({joined_ids})"
-    del_resp = requests.delete(del_url, headers=headers)
-    
-    if del_resp.status_code in [200, 204]:
-        print("✅ Duplicates removed successfully.")
-    else:
-        print(f"Failed to delete: {del_resp.status_code} - {del_resp.text}")
 
 if __name__ == "__main__":
     remove_duplicates()

@@ -11,7 +11,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/dropdown-menu";
-import { supabaseSpoke } from '@/shared/lib/supabase';
+import { listPortalNavItems, listIndustries } from '@/portal/lib/portalEntities';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import CloudBaudLogo from '../common/CloudBaudLogo';
 
@@ -30,21 +30,20 @@ const Header = () => {
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const spoke = supabaseSpoke;
-        const [navRes, indRes] = await Promise.all([
-          spoke.from('site_navigation').select('label, path').eq('is_active', true).order('order_index'),
-          spoke.from('industries').select('name, slug').eq('is_active', true).order('name')
+        const [navRes, indRes] = await Promise.allSettled([
+          listPortalNavItems(),
+          listIndustries()
         ]);
-        if (navRes.data) {
-          const filtered = navRes.data.filter(i => {
+        if (navRes.status === 'fulfilled' && navRes.value.length) {
+          const filtered = navRes.value.filter(i => {
             const l=(i.label||'').toLowerCase(); const p=(i.path||'').toLowerCase();
             return !l.includes('methodology') && !l.includes('metholody') && !l.includes('resource') && !p.includes('resource');
           });
           setServices(filtered.map(i=>({name:i.label, href:i.path})));
         }
-        if (indRes.data) setIndustries(indRes.data);
-        if (navRes.error) console.warn('site_navigation error:', navRes.error);
-        if (indRes.error) console.warn('industries error:', indRes.error);
+        if (indRes.status === 'fulfilled') setIndustries(indRes.value);
+        if (navRes.status === 'rejected') console.warn('portal_nav_item error:', navRes.reason);
+        if (indRes.status === 'rejected') console.warn('industry error:', indRes.reason);
       } catch(e){ console.error(e); }
     };
     fetchData();

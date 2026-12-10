@@ -1,5 +1,6 @@
 import { supabaseHub } from './supabase';
 import { APP_SLUG, APP_DOMAIN } from './appConfig';
+import { getViewAsHeaders } from './viewAs';
 
 export const NAV_UPDATED_EVENT = 'synolic:nav_updated';
 export const TOPBAR_BRAND_SCREEN_SLUG = 'component-topbar-brand';
@@ -66,26 +67,42 @@ export function kindForNavLevel(level) {
   }
 }
 
-export function computeNavHref(row, byNavKey) {
+export function computeNavHref(row, byNavKey, workspaceSlug = null) {
+  const base = workspaceSlug ? `/collaboration/${workspaceSlug}` : '/collaboration';
+  const engRow = byNavKey?.get('hub_engineering');
+  const engSlug = String(engRow?.data?.slug || engRow?.slug || 'engineering').replace(/^\/+|\/+$/g, '');
+
+  const rewriteFriendly = (p) => {
+    let out = String(p || '');
+    if (engSlug && engSlug !== 'engineering') {
+      out = out.replace(/^\/collaboration\/engineering(?=\/|$)/, `/collaboration/${engSlug}`);
+      out = out.replace(/^\/engineering(?=\/|$)/, `/${engSlug}`);
+    }
+    if (workspaceSlug && out.startsWith('/collaboration') && !out.startsWith(`${base}/`) && out !== base) {
+      out = out.replace(/^\/collaboration/, base);
+    }
+    return out;
+  };
+
   const data = row?.data || {};
   const navKey = String(data.nav_key || row.slug || '');
   if (navKey === 'hub_home' || navKey === 'app_home_portal' || navKey === 'l3_home_overview') {
-    return '/collaboration';
+    return base;
   }
   if (navKey === 'hub_finance') {
-    return '/collaboration/finance';
+    return `${base}/finance`;
   }
   if (navKey === 'l3_ops_hr_directory') {
-    return '/collaboration/directory';
+    return `${base}/directory`;
   }
 
   const landing = data.landing_page ? String(data.landing_page).trim() : '';
   if (landing) {
-    if (landing === '/') return '/collaboration';
+    if (landing === '/') return base;
     if (landing === '/settings' || landing.startsWith('/settings/')) return landing;
-    if (landing.startsWith('/collaboration')) return landing;
-    if (landing.startsWith('/')) return `/collaboration${landing}`;
-    return `/collaboration/${landing}`;
+    if (landing.startsWith('/collaboration')) return rewriteFriendly(landing);
+    if (landing.startsWith('/')) return rewriteFriendly(`/collaboration${landing}`);
+    return rewriteFriendly(`/collaboration/${landing}`);
   }
 
   const segments = [];
@@ -100,11 +117,61 @@ export function computeNavHref(row, byNavKey) {
     const parentKey = cur.data?.parent_id || null;
     cur = parentKey ? byNavKey.get(String(parentKey)) : null;
   }
-  return segments.length > 0 ? `/collaboration/${segments.join('/')}` : '/collaboration';
+  return segments.length > 0 ? `${base}/${segments.join('/')}` : base;
 }
 
-function normalizeNavRows(rows) {
-  const list = Array.isArray(rows) ? rows : [];
+// Pinned shell nodes: always present regardless of what is stored in saas.entities (or role filtering).
+// Unified Inbox lives at L3 under Home Workspace (L2) under Home (L1). Home itself is not a topbar tab;
+// it is reached via the logo / site name.
+const PINNED_NAV_ROWS = [
+  { id: 'pinned:hub_home', slug: 'hub_home', name: 'Home', data: { nav_key: 'hub_home', label: 'Home', level: 1, rank: 10 } },
+  {
+    id: 'pinned:app_home_portal',
+    slug: 'app_home_portal',
+    name: 'Home Workspace',
+    data: { nav_key: 'app_home_portal', label: 'Home Workspace', level: 2, rank: 10, parent_id: 'hub_home' },
+  },
+  {
+    id: 'pinned:l3_home_inbox',
+    slug: 'l3_home_inbox',
+    name: 'Unified Inbox',
+    data: {
+      nav_key: 'l3_home_inbox',
+      label: 'Unified Inbox',
+      level: 3,
+      rank: 15,
+      parent_id: 'app_home_portal',
+      landing_page: '/inbox',
+    },
+  },
+];
+
+function ensurePinnedNavRows(rows) {
+  const list = Array.isArray(rows) ? [...rows] : [];
+  const keyOf = (r) => String(r?.data?.nav_key || r?.slug || '');
+  for (const pinned of PINNED_NAV_ROWS) {
+    const idx = list.findIndex((r) => keyOf(r) === pinned.data.nav_key);
+    if (idx === -1) {
+      list.push(pinned);
+    } else if (pinned.data.landing_page || pinned.data.parent_id) {
+      // Keep the stored row (label/rank edits allowed) but lock placement and route.
+      const row = list[idx];
+      list[idx] = {
+        ...row,
+        data: {
+          ...(row.data || {}),
+          level: pinned.data.level,
+          ...(pinned.data.parent_id ? { parent_id: pinned.data.parent_id } : {}),
+          ...(pinned.data.landing_page ? { landing_page: pinned.data.landing_page } : {}),
+        },
+      };
+    }
+  }
+  return list;
+}
+
+function normalizeNavRows(rows, { pin = true, workspaceSlug = null } = {}) {
+  const list = pin ? ensurePinnedNavRows(rows) : Array.isArray(rows) ? rows : [];
   const byNavKey = new Map();
   for (const r of list) {
     const key = String(r?.data?.nav_key || r?.slug || '');
@@ -131,7 +198,7 @@ function normalizeNavRows(rows) {
         icon: data.icon || null,
         roles: Array.isArray(data.roles) ? data.roles : [],
         landing_page: data.landing_page ? String(data.landing_page) : null,
-        href: computeNavHref(row, byNavKey),
+        href: computeNavHref(row, byNavKey, workspaceSlug),
         is_placeholder: Boolean(data.is_placeholder),
         data,
       };
@@ -146,6 +213,19 @@ async function getBearerToken() {
   return session?.access_token || '';
 }
 
+const RESERVED_COLLAB_SEGMENTS = new Set([
+  'engineering', 'curriculum', 'finance', 'sales-marketing', 'operations',
+  'settings', 'inbox', 'calendar', 'directory', 'people', 'teams', 'consulting', 'sites',
+]);
+
+export function detectWorkspaceFromPath(pathname) {
+  const p = String(pathname || (typeof window !== 'undefined' ? window.location.pathname : '') || '');
+  const m = p.match(/^\/collaboration\/([a-z0-9][a-z0-9_-]{1,63})(?:\/|$)/i);
+  if (!m) return null;
+  const seg = m[1].toLowerCase();
+  return RESERVED_COLLAB_SEGMENTS.has(seg) ? null : seg;
+}
+
 /**
  * Reads role-filtered canonical nav_item primitives from Spoke saas.entities via /api/nav.
  */
@@ -155,9 +235,14 @@ export async function readNavContext({ includeAll = false } = {}) {
     return { items: [], user: null, source: 'unauthenticated' };
   }
 
+  const urlWs = includeAll ? null : detectWorkspaceFromPath();
   const qs = includeAll ? '?includeAll=1' : '';
   const res = await fetch(`/api/nav${qs}`, {
-    headers: { Authorization: `Bearer ${token}` },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(includeAll ? {} : getViewAsHeaders()),
+      ...(urlWs ? { 'X-Synolic-Workspace': urlWs } : {}),
+    },
     cache: 'no-store',
   });
   const json = await res.json().catch(() => ({}));
@@ -166,9 +251,13 @@ export async function readNavContext({ includeAll = false } = {}) {
     return { items: [], user: json?.user || null, source: json?.source || 'error', error: json?.error };
   }
 
+  const activeWorkspace = !includeAll ? (json.activeWorkspace || json.viewAs?.workspace || urlWs || null) : null;
   return {
-    items: normalizeNavRows(json.items),
+    // Admin editor (includeAll) sees only real stored rows; the live shell always gets pinned nodes.
+    items: normalizeNavRows(json.items, { pin: !includeAll, workspaceSlug: activeWorkspace }),
     user: json.user || null,
+    viewAs: json.viewAs || null,
+    activeWorkspace,
     topbarScreen: json.topbarScreen || null,
     source: json.source || 'saas.entities',
   };

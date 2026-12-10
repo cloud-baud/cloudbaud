@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { supabaseHUB } from '@/shared/lib/supabase'
 import { APP_SLUG } from '@/shared/lib/appConfig'
+import { VIEW_AS_CHANGED_EVENT, clearViewAs, getViewAs, setViewAs } from '@/shared/lib/viewAs'
 
 const AuthContext = createContext({})
 export const useAuth = () => {
@@ -49,6 +50,59 @@ export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null)
   const [session, setSession] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [viewAs, setViewAsState] = useState(() => getViewAs())
+
+  useEffect(() => {
+    const onChanged = (ev) => setViewAsState(ev?.detail ?? getViewAs())
+    window.addEventListener(VIEW_AS_CHANGED_EVENT, onChanged)
+    return () => window.removeEventListener(VIEW_AS_CHANGED_EVENT, onChanged)
+  }, [])
+
+  const recordViewAsAudit = async (eventType, payload) => {
+    try {
+      const token = session?.access_token
+      if (!token) return
+      await fetch('/api/entities', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          kind: 'event',
+          entity_type: 'account',
+          entity_slug: user?.email || 'admin',
+          event_type: eventType,
+          payload,
+        }),
+      })
+    } catch {
+      // Non-blocking audit write
+    }
+  }
+
+  const startViewAs = ({ role, workspace = null, workspaceName = null }) => {
+    const next = setViewAs({ role, workspace, workspaceName })
+    setViewAsState(next)
+    if (next) {
+      void recordViewAsAudit('auth.view_as.started', {
+        impersonated_role: next.role,
+        impersonated_workspace: next.workspace,
+        real_roles: user?.roles || [],
+      })
+    }
+    return next
+  }
+
+  const stopViewAs = () => {
+    const prev = getViewAs()
+    clearViewAs()
+    setViewAsState(null)
+    if (prev) {
+      void recordViewAsAudit('auth.view_as.ended', {
+        impersonated_role: prev.role,
+        impersonated_workspace: prev.workspace,
+        real_roles: user?.roles || [],
+      })
+    }
+  }
 
   const isDevAutoLoginAllowed = () => {
     return import.meta.env.DEV && localStorage.getItem(SIGNED_OUT_KEY) !== '1'
@@ -151,6 +205,8 @@ export const AuthProvider = ({ children }) => {
     // NEW: These 3 lines are the core fix for Sign Out
     // Why 1: Remember that user intentionally signed out
     localStorage.setItem(SIGNED_OUT_KEY, '1')
+    clearViewAs()
+    setViewAsState(null)
     // Why 2: Immediately clear React state so UI updates
     setUser(null)
     setSession(null)
@@ -159,8 +215,10 @@ export const AuthProvider = ({ children }) => {
     return { error }
   }
 
+  const effectiveRoles = viewAs?.role ? [viewAs.role] : (user?.roles || [])
+
   return (
-    <AuthContext.Provider value={{ user, session, loading, signInWithOtp, signUpWithEmail, signInWithPassword, signOut, supabaseHUB }}>
+    <AuthContext.Provider value={{ user, session, loading, viewAs, effectiveRoles, startViewAs, stopViewAs, signInWithOtp, signUpWithEmail, signInWithPassword, signOut, supabaseHUB }}>
       {children}
     </AuthContext.Provider>
   )
