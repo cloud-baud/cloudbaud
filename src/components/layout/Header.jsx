@@ -60,7 +60,7 @@ const Header = () => {
       }`} 
       style={{boxShadow: isLight ? '0 1px 10px rgba(0,0,0,0.05)' : '0 4px 10px rgba(0,0,0,0.5)'}}
     >
-      <div className="relative flex h-17.5 w-full items-center justify-between">
+      <div className="relative flex h-17.5 w-full max-w-7xl mx-auto items-center justify-between">
         <div className="flex items-center justify-start">
           <Link to="/" className="flex items-center gap-3 group">
             <div className="h-12 w-auto flex items-center shrink-0 group-hover:scale-105 transition-transform">

@@ -473,42 +473,63 @@ export default function HomeL3Rail({
                     : null;
               const linkedinHref = targetApplyPath ? `${targetApplyPath}?tab=linkedin` : null;
               const linkedinActive = linkedinHref ? isPathActive(linkedinHref) : false;
-              return linkedinHref ? (
-                <Link
-                  to={linkedinHref}
-                  className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
-                  style={
-                    linkedinActive
-                      ? { fontSize: 'var(--font-l4-size, 12px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
-                      : { fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }
-                  }
-                >
-                  <Linkedin className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">linkedin.com/in/jishnunath</span>
-                </Link>
-              ) : (
-                <a
-                  href="https://www.linkedin.com/in/jishnunath"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
-                  style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
-                >
-                  <Linkedin className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">linkedin.com/in/jishnunath</span>
-                </a>
+              const githubHref = targetApplyPath ? `${targetApplyPath}?tab=github` : null;
+              const githubActive = githubHref ? isPathActive(githubHref) : false;
+              return (
+                <>
+                  {linkedinHref ? (
+                    <Link
+                      to={linkedinHref}
+                      className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
+                      style={
+                        linkedinActive
+                          ? { fontSize: 'var(--font-l4-size, 12px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
+                          : { fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }
+                      }
+                    >
+                      <Linkedin className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">linkedin.com/in/jishnunath</span>
+                    </Link>
+                  ) : (
+                    <a
+                      href="https://www.linkedin.com/in/jishnunath"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
+                      style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
+                    >
+                      <Linkedin className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">linkedin.com/in/jishnunath</span>
+                    </a>
+                  )}
+                  {githubHref ? (
+                    <Link
+                      to={githubHref}
+                      className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
+                      style={
+                        githubActive
+                          ? { fontSize: 'var(--font-l4-size, 12px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
+                          : { fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }
+                      }
+                    >
+                      <Github className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">github.com/jishnunath</span>
+                    </Link>
+                  ) : (
+                    <a
+                      href="https://github.com/jishnunath"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
+                      style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
+                    >
+                      <Github className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">github.com/jishnunath</span>
+                    </a>
+                  )}
+                </>
               );
             })()}
-            <a
-              href="https://github.com/jishnunath"
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
-              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
-            >
-              <Github className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">github.com/jishnunath</span>
-            </a>
             <div
               className="flex items-center gap-2 px-2 py-1 rounded-md font-medium"
               style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 65%, transparent)' }}

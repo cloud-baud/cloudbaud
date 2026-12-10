@@ -96,7 +96,7 @@ const HomePage = () => {
   ];
 
   return (
-    <div className="relative min-h-screen bg-background text-foreground transition-colors duration-300">
+    <div className="w-full relative min-h-screen bg-background text-foreground transition-colors duration-300">
       <SEO
         title="CloudBaud - Intelligent Systems Engineering"
         description="Hire expert AI Engineers for custom ML/LLM solutions. We build production-grade RAG systems, AI agents, and scalable data platforms on Azure Databricks. Specializing in Healthcare & Finance."

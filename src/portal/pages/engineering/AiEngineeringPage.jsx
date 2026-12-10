@@ -5,26 +5,30 @@ import { Button } from '@/shared/ui/button';
 import { useTheme } from 'next-themes';
 import SEO from '@/components/common/SEO';
 
-const AiEngineeringPage = () => {
+const AiEngineeringPage = ({ embedded = false, section = 'all', scheduleHref = '/contact' } = {}) => {
     const vantaRef = useRef(null);
     const { theme } = useTheme();
-
-    // Re-use Vanta effect from HomePage for consistency if desired, or keep it cleaner. 
-    // For this specific service page, a cleaner tech background might be better to focus on content.
-    // I'll use a subtle grid or gradient instead to differentiate, unless requested otherwise.
-    // Actually, let's keep it consistent with the "Premium" feel.
+    const showAll = !section || section === 'all';
+    const showOverview = showAll || section === 'overview';
+    const showArchitecture = showAll || section === 'architecture';
+    const showCaseStudies = showAll || section === 'case-studies';
+    const padY = embedded ? 'py-8' : 'py-20';
+    const heroPadY = embedded ? 'py-10' : 'py-24';
 
     return (
-        <div className="min-h-screen bg-background text-foreground transition-colors duration-300">
-            <SEO
-                title="AI Engineering Services: Custom ML & LLM Solutions for Enterprise"
-                description="Hire an expert AI Engineer for custom ML/LLM solutions. We build production-grade RAG systems, AI agents, and scalable machine learning architectures for enterprise data platforms."
-                keywords="hire AI engineer, custom LLM integration developer, AI system architecture consultant, RAG system development, Azure Databricks AI, Enterprise AI solutions"
-                canonical="/ai-engineering"
-            />
+        <div className={`${embedded ? 'w-full' : 'min-h-screen'} bg-background text-foreground transition-colors duration-300`}>
+            {!embedded && (
+                <SEO
+                    title="AI Engineering Services: Custom ML & LLM Solutions for Enterprise"
+                    description="Hire an expert AI Engineer for custom ML/LLM solutions. We build production-grade RAG systems, AI agents, and scalable machine learning architectures for enterprise data platforms."
+                    keywords="hire AI engineer, custom LLM integration developer, AI system architecture consultant, RAG system development, Azure Databricks AI, Enterprise AI solutions"
+                    canonical="/ai-engineering"
+                />
+            )}
 
             {/* Hero Section */}
-            <section className="relative py-24 px-4 sm:px-6 lg:px-8 bg-slate-900 overflow-hidden">
+            {showOverview && (
+            <section className={`relative ${heroPadY} px-4 sm:px-6 lg:px-8 bg-slate-900 overflow-hidden`}>
                 <div className="absolute inset-0 z-0">
                     <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-slate-900 to-slate-800 opacity-90"></div>
                     {/* Abstract grid/tech pattern could go here */}
@@ -32,37 +36,41 @@ const AiEngineeringPage = () => {
                 </div>
 
                 <div className="max-w-7xl mx-auto relative z-10 text-center">
-                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-blue/10 border border-brand-blue/20 text-brand-blue text-sm font-semibold mb-8 backdrop-blur-sm">
+                    <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-blue/10 border border-brand-blue/20 text-brand-blue text-sm font-semibold mb-6 backdrop-blur-sm">
                         <Brain className="w-4 h-4" />
                         <span>Specialized AI Engineering</span>
                     </div>
 
-                    <h1 className="text-5xl md:text-6xl font-bold mb-8 leading-tight text-white tracking-tight">
+                    <h1 className={`${embedded ? 'text-3xl md:text-4xl mb-4' : 'text-5xl md:text-6xl mb-8'} font-bold leading-tight text-white tracking-tight`}>
                         Turn GenAI Hype into <br />
                         <span className="text-brand-blue drop-shadow-[0_0_15px_rgba(0,210,255,0.5)]">Production Reality</span>
                     </h1>
 
-                    <p className="text-xl text-slate-300 max-w-3xl mx-auto mb-10 leading-relaxed">
+                    <p className={`${embedded ? 'text-base mb-6' : 'text-xl mb-10'} text-slate-300 max-w-3xl mx-auto leading-relaxed`}>
                         We don't just write prompts. We engineer robust, scalable <span className="text-brand-aqua font-semibold">AI Systems</span>.
                         From RAG optimization to private LLM deployment, we bridge the gap between "it works in a notebook" and "it works for users."
                     </p>
 
-                    <div className="flex flex-col sm:flex-row gap-4 justify-center">
-                        <Button asChild size="lg" className="bg-brand-blue hover:bg-brand-blue/80 text-black font-bold px-8 py-6 text-lg rounded-lg shadow-lg shadow-brand-blue/20">
-                            <Link to="/contact">
-                                Discuss Your AI Strategy
-                                <ArrowRight className="ml-2 h-5 w-5" />
+                    <div className="flex flex-col sm:flex-row gap-3 justify-center">
+                        <Button asChild size={embedded ? 'default' : 'lg'} className={`bg-brand-blue hover:bg-brand-blue/80 text-black font-bold ${embedded ? 'px-5 py-2.5 text-sm' : 'px-8 py-6 text-lg'} rounded-lg shadow-lg shadow-brand-blue/20`}>
+                            <Link to={scheduleHref}>
+                                {embedded ? 'Schedule Architecture Call' : 'Discuss Your AI Strategy'}
+                                <ArrowRight className="ml-2 h-4 w-4" />
                             </Link>
                         </Button>
-                        <Button asChild variant="outline" size="lg" className="border-slate-700 text-white hover:bg-white/5 px-8 py-6 text-lg rounded-lg">
-                            <Link to="#case-studies">View Case Examples</Link>
-                        </Button>
+                        {!embedded && (
+                            <Button asChild variant="outline" size="lg" className="border-slate-700 text-white hover:bg-white/5 px-8 py-6 text-lg rounded-lg">
+                                <Link to="#case-studies">View Case Examples</Link>
+                            </Button>
+                        )}
                     </div>
                 </div>
             </section>
+            )}
 
             {/* The "Real Problems" Section - Addressing Pain Points */}
-            <section className="py-20 px-4 sm:px-6 lg:px-8 bg-background">
+            {showOverview && (
+            <section className={`${padY} px-4 sm:px-6 lg:px-8 bg-background`}>
                 <div className="max-w-7xl mx-auto">
                     <div className="text-center mb-16">
                         <h2 className="text-3xl md:text-4xl font-bold mb-4">Why AI Projects Fail (And How We Fix It)</h2>
@@ -114,9 +122,11 @@ const AiEngineeringPage = () => {
                     </div>
                 </div>
             </section>
+            )}
 
             {/* Technical Capabilities */}
-            <section className="py-20 px-4 sm:px-6 lg:px-8 bg-slate-50 dark:bg-slate-900/30">
+            {showArchitecture && (
+            <section className={`${padY} px-4 sm:px-6 lg:px-8 bg-slate-50 dark:bg-slate-900/30`}>
                 <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-16 items-center">
                     <div>
                         <h2 className="text-3xl md:text-4xl font-bold mb-6">Built on Modern AI Architecture</h2>
@@ -181,9 +191,11 @@ const AiEngineeringPage = () => {
                     </div>
                 </div>
             </section>
+            )}
 
             {/* Case Studies */}
-            <section id="case-studies" className="py-24 px-4 sm:px-6 lg:px-8 bg-background">
+            {showCaseStudies && (
+            <section id="case-studies" className={`${embedded ? 'py-8' : 'py-24'} px-4 sm:px-6 lg:px-8 bg-background`}>
                 <div className="max-w-7xl mx-auto">
                     <h2 className="text-3xl md:text-4xl font-bold mb-12 text-center">Proven Engineering Results</h2>
 
@@ -244,8 +256,10 @@ const AiEngineeringPage = () => {
                     </div>
                 </div>
             </section>
+            )}
 
             {/* Final CTA */}
+            {!embedded && (
             <section className="py-24 px-4 sm:px-6 lg:px-8 bg-slate-900 border-t border-slate-800 relative overflow-hidden">
                 <div className="absolute top-0 left-1/2 -translate-x-1/2 w-1/2 h-1 bg-gradient-to-r from-transparent via-brand-blue to-transparent opacity-50"></div>
 
@@ -256,7 +270,7 @@ const AiEngineeringPage = () => {
                     </p>
                     <div className="flex justify-center">
                         <Button asChild size="lg" className="bg-brand-blue hover:bg-brand-blue/80 text-black px-12 py-8 text-xl rounded-xl font-bold shadow-[0_0_20px_rgba(0,210,255,0.3)] hover:shadow-[0_0_30px_rgba(0,210,255,0.5)] transition-all transform hover:-translate-y-1">
-                            <Link to="/contact">
+                            <Link to={scheduleHref}>
                                 Schedule Strategy Call
                                 <ArrowRight className="ml-2 h-6 w-6" />
                             </Link>
@@ -265,6 +279,7 @@ const AiEngineeringPage = () => {
                     <p className="mt-6 text-sm text-slate-500">Limited availability for Q1 2026. Prioritizing enterprise RAG & Platform projects.</p>
                 </div>
             </section>
+            )}
         </div>
     );
 };

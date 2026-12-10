@@ -682,19 +682,29 @@ export default function SynolicWorkspaceShell() {
 
   const fullPath = `${location.pathname}${location.search || ''}`;
 
+  const scopeApplyHref = useCallback(
+    (href) => {
+      if (!href || !applyWorkspaceSlug) return href;
+      return String(href).replace(/^\/apply\/[^/?#]+/i, `/apply/${applyWorkspaceSlug}`);
+    },
+    [applyWorkspaceSlug]
+  );
+
   const matchedNode = useMemo(() => {
-    const candidates = appNavItems.filter((n) => matchesRoute(location.pathname, n.href));
+    const candidates = appNavItems.filter((n) => matchesRoute(location.pathname, scopeApplyHref(n.href)));
     if (candidates.length === 0) return null;
     candidates.sort((a, b) => {
-      const aExact = a.href === fullPath ? 1 : 0;
-      const bExact = b.href === fullPath ? 1 : 0;
+      const aHref = scopeApplyHref(a.href);
+      const bHref = scopeApplyHref(b.href);
+      const aExact = aHref === fullPath ? 1 : 0;
+      const bExact = bHref === fullPath ? 1 : 0;
       if (aExact !== bExact) return bExact - aExact;
-      const lenDiff = normalizePath(b.href).length - normalizePath(a.href).length;
+      const lenDiff = normalizePath(bHref).length - normalizePath(aHref).length;
       if (lenDiff !== 0) return lenDiff;
       return b.level - a.level;
     });
     return candidates[0];
-  }, [appNavItems, location.pathname, fullPath]);
+  }, [appNavItems, location.pathname, fullPath, scopeApplyHref]);
 
   const resolveAncestorAtLevel = useCallback(
     (node, targetLevel) => {
@@ -806,13 +816,13 @@ export default function SynolicWorkspaceShell() {
 
   const filteredL3Rail = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return activeL3Items;
+    if (!q) return activeL3Items.length > 0 ? activeL3Items : activeL2Items;
     return appNavItems.filter(
       (item) =>
         (item.level === 2 || item.level === 3) &&
         (item.label.toLowerCase().includes(q) || String(item.href || '').toLowerCase().includes(q))
     );
-  }, [activeL3Items, appNavItems, searchQuery]);
+  }, [activeL3Items, activeL2Items, appNavItems, searchQuery]);
 
   const globalSearchItems = useMemo(() => {
     const seen = new Set();
@@ -968,7 +978,7 @@ export default function SynolicWorkspaceShell() {
             return (
               <Link
                 key={item.id}
-                to={item.href}
+                to={scopeApplyHref(item.href)}
                 className="px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap"
                 style={
                   isActive
@@ -1179,7 +1189,10 @@ export default function SynolicWorkspaceShell() {
               const isActive = activeL2?.id === l2.id;
               const isHomePortalTab = l2.nav_key === 'app_home_portal' || l2.label === 'Home Workspace';
               const tabLabel = isHomePortalTab && activeWorkspaceName ? activeWorkspaceName : l2.label;
-              const tabHref = isHomePortalTab && isApplyRoute && applyWorkspaceSlug ? `/apply/${applyWorkspaceSlug}` : l2.href;
+              const tabHref =
+                isHomePortalTab && isApplyRoute && applyWorkspaceSlug
+                  ? `/apply/${applyWorkspaceSlug}`
+                  : scopeApplyHref(l2.href);
               return (
                 <Link
                   key={l2.id}
@@ -1254,10 +1267,12 @@ export default function SynolicWorkspaceShell() {
               <span className="px-1 font-semibold truncate" style={{ fontSize: 'var(--font-l3-size, 13px)' }}>
                 {isSettingsRoute
                   ? 'Settings'
-                  : (activeL2?.nav_key === 'app_home_portal' && activeWorkspaceName ? activeWorkspaceName : activeL2?.label) ||
-                    activeWorkspaceName ||
-                    activeL1?.label ||
-                    'Workspace'}
+                  : activeL3Items.length === 0 && activeL2Items.length > 0
+                    ? activeL1?.label || 'Workspace'
+                    : (activeL2?.nav_key === 'app_home_portal' && activeWorkspaceName ? activeWorkspaceName : activeL2?.label) ||
+                      activeWorkspaceName ||
+                      activeL1?.label ||
+                      'Workspace'}
               </span>
             )}
             <button
@@ -1356,7 +1371,7 @@ export default function SynolicWorkspaceShell() {
                 ))}
               </div>
             </>
-          ) : activeL1?.nav_key === 'hub_home' || location.pathname.startsWith('/apply') ? (
+          ) : activeL1?.nav_key === 'hub_home' ? (
             <HomeL3Rail
               l3Collapsed={l3Collapsed}
               onToggleL3={toggleL3}
@@ -1382,7 +1397,7 @@ export default function SynolicWorkspaceShell() {
                     return (
                       <Link
                         key={item.id}
-                        to={item.href}
+                        to={scopeApplyHref(item.href)}
                         className={`flex items-center gap-2 px-2 py-1.5 rounded font-medium ${
                           l3Collapsed ? 'justify-center' : ''
                         }`}
@@ -1494,8 +1509,8 @@ export default function SynolicWorkspaceShell() {
           />
         )}
 
-        {/* COLUMN 2: L4 VERTICAL FILTER PANE (hidden on /apply/* recruiter workspaces) */}
-        {!location.pathname.startsWith('/apply') && (l4Collapsed ? (
+        {/* COLUMN 2: L4 VERTICAL FILTER PANE */}
+        {l4Collapsed ? (
           <button
             type="button"
             onClick={toggleL4}
@@ -1507,7 +1522,7 @@ export default function SynolicWorkspaceShell() {
             }}
             title={`Expand ${collapsedL4Label}`}
           >
-            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+            <PanelLeftOpen className="w-3.5 h-3.5 shrink-0" />
             <span
               className="font-sans font-medium leading-none tracking-normal whitespace-nowrap"
               style={{
@@ -1544,7 +1559,7 @@ export default function SynolicWorkspaceShell() {
                   style={{ color: 'var(--text-muted)' }}
                   title="Collapse Filters pane"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <PanelLeftClose className="w-3.5 h-3.5" />
                 </button>
               </div>
 
@@ -1608,14 +1623,15 @@ export default function SynolicWorkspaceShell() {
                         }
                         return normalizePath(location.pathname) === normalizePath(href);
                       };
-                      const hasExactMatch = activeL4Items.some((item) => matchesItemHref(item.href));
+                      const hasExactMatch = activeL4Items.some((item) => matchesItemHref(scopeApplyHref(item.href)));
                       return activeL4Items.map((f, idx) => {
-                        const isMatched = matchesItemHref(f.href);
+                        const scopedHref = scopeApplyHref(f.href);
+                        const isMatched = matchesItemHref(scopedHref);
                         const isExact = isMatched || (!hasExactMatch && idx === 0);
                         return (
                           <Link
                             key={f.id}
-                            to={f.href}
+                            to={scopedHref}
                             onClick={() => {
                               const count = f.count ?? f.meta?.count ?? f.data?.count;
                               setLastClickedL4Label(
@@ -1648,18 +1664,20 @@ export default function SynolicWorkspaceShell() {
                 )}
               </div>
 
-              <div className="p-2 border-t" style={{ borderColor: 'var(--border)' }}>
-                <Link
-                  to="/settings/navigation/all"
-                  className="block px-2 py-1 rounded hover:opacity-80"
-                  style={{
-                    fontSize: 'var(--font-l4-size, 12px)',
-                    color: 'var(--accent)',
-                  }}
-                >
-                  Manage L1–L4 Tree
-                </Link>
-              </div>
+              {isAdminCaller && (
+                <div className="p-2 border-t" style={{ borderColor: 'var(--border)' }}>
+                  <Link
+                    to="/settings/navigation/all"
+                    className="block px-2 py-1 rounded hover:opacity-80"
+                    style={{
+                      fontSize: 'var(--font-l4-size, 12px)',
+                      color: 'var(--accent)',
+                    }}
+                  >
+                    Manage L1–L4 Tree
+                  </Link>
+                </div>
+              )}
             </aside>
             <div
               role="separator"
@@ -1677,7 +1695,7 @@ export default function SynolicWorkspaceShell() {
               }}
             />
           </>
-        ))}
+        )}
 
         {/* OFFICE-FLUSH CENTER CANVAS */}
         <main

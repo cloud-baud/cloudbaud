@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
     Database,
     Filter,
@@ -32,7 +33,20 @@ import {
 } from 'recharts';
 
 const FabricDemo = () => {
+    const [searchParams] = useSearchParams();
+    const activeLayer = String(searchParams.get('layer') || 'all').toLowerCase();
+    const [activeTab, setActiveTab] = useState('architecture');
     const [loading, setLoading] = useState(true);
+
+    useEffect(() => {
+        if (activeLayer === 'gold') {
+            setActiveTab('analytics');
+        } else if (activeLayer === 'kql') {
+            setActiveTab('kql');
+        } else {
+            setActiveTab('architecture');
+        }
+    }, [activeLayer]);
     const [initializing, setInitializing] = useState(true);
     const [data, setData] = useState(null);
     const [pyodide, setPyodide] = useState(null);
@@ -277,7 +291,7 @@ generate_and_analyze()
             </div>
 
             {/* Main Content Tabs */}
-            <Tabs defaultValue="architecture" className="space-y-6">
+            <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
                 <TabsList className="bg-slate-900/50 border border-slate-800 p-1">
                     <TabsTrigger value="architecture" className="data-[state=active]:bg-indigo-600">Medallion Architecture</TabsTrigger>
                     <TabsTrigger value="analytics" className="data-[state=active]:bg-indigo-600">Live Analytics</TabsTrigger>

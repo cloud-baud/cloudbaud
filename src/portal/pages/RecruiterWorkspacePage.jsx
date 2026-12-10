@@ -31,6 +31,10 @@ import {
   Globe,
   ExternalLink,
   ArrowLeft,
+  Star,
+  GitFork,
+  Code2,
+  BookOpen,
 } from 'lucide-react';
 import { listSpokeEntities, updateSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
 import { BookingService } from '@/workspace/services/calendarService';
@@ -181,15 +185,58 @@ export default function RecruiterWorkspacePage() {
   const [linkedDeal, setLinkedDeal] = useState(null);
   const [advancingDeal, setAdvancingDeal] = useState(false);
 
-  // Left-panel active tab synced with ?tab=alignment|qa|schedule|linkedin
+  // Left-panel active tab synced with ?tab=alignment|qa|schedule|linkedin|github
   const tabFromUrl = searchParams.get('tab');
   const activeTab =
-    tabFromUrl === 'qa' || tabFromUrl === 'schedule' || tabFromUrl === 'alignment' || tabFromUrl === 'linkedin'
+    tabFromUrl === 'qa' ||
+    tabFromUrl === 'schedule' ||
+    tabFromUrl === 'alignment' ||
+    tabFromUrl === 'linkedin' ||
+    tabFromUrl === 'github'
       ? tabFromUrl
       : 'alignment';
   const setActiveTab = (nextTab) => {
     setSearchParams({ tab: nextTab }, { replace: true });
   };
+
+  // Live GitHub profile & public repos state for the GitHub left-split tab
+  const GITHUB_USERNAME = 'jishnunath';
+  const [ghProfile, setGhProfile] = useState(null);
+  const [ghRepos, setGhRepos] = useState([]);
+  const [ghLoading, setGhLoading] = useState(false);
+  const [ghError, setGhError] = useState('');
+  const [previewRepo, setPreviewRepo] = useState(null);
+
+  useEffect(() => {
+    if (activeTab !== 'github' || ghProfile || ghLoading) return;
+    let cancelled = false;
+    setGhLoading(true);
+    setGhError('');
+    Promise.all([
+      fetch(`https://api.github.com/users/${GITHUB_USERNAME}`).then((r) => {
+        if (!r.ok) throw new Error(`GitHub API returned ${r.status}`);
+        return r.json();
+      }),
+      fetch(`https://api.github.com/users/${GITHUB_USERNAME}/repos?sort=updated&per_page=8`).then((r) =>
+        r.ok ? r.json() : []
+      ),
+    ])
+      .then(([profileData, reposData]) => {
+        if (cancelled) return;
+        setGhProfile(profileData);
+        setGhRepos(Array.isArray(reposData) ? reposData.filter((r) => !r.fork).slice(0, 6) : []);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setGhError(err?.message || 'Unable to load live GitHub data right now.');
+      })
+      .finally(() => {
+        if (!cancelled) setGhLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, ghProfile, ghLoading]);
 
   // Hydrate LinkedIn's official profile badge script when the LinkedIn left-split tab is active
   useEffect(() => {
@@ -1219,15 +1266,14 @@ export default function RecruiterWorkspacePage() {
                         <Linkedin className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                         <span className="truncate">linkedin.com/in/jishnunath</span>
                       </button>
-                      <a
-                        href="https://github.com/jishnunath"
-                        target="_blank"
-                        rel="noreferrer"
-                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition"
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('github')}
+                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/[0.03] border border-white/10 hover:border-cyan-400/40 transition cursor-pointer text-left"
                       >
                         <Github className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
                         <span className="truncate">github.com/jishnunath</span>
-                      </a>
+                      </button>
                     </div>
                     <div className="flex items-center gap-1.5 text-[11px] text-slate-400 pt-1">
                       <MapPin className="w-3.5 h-3.5 text-cyan-400" />
@@ -1398,6 +1444,244 @@ export default function RecruiterWorkspacePage() {
                     </div>
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* TAB 5: GitHub Profile & Live Repositories (Left Split Panel) */}
+            {activeTab === 'github' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('alignment')}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-white/10 bg-white/5 hover:bg-white/10 text-xs text-slate-300 transition cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Back to Alignment
+                  </button>
+                  <a
+                    href={`https://github.com/${GITHUB_USERNAME}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-slate-800 hover:bg-slate-700 border border-white/15 text-white font-semibold text-xs transition"
+                  >
+                    <Github className="w-3.5 h-3.5" />
+                    Open on GitHub
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+
+                {/* GitHub Profile Card (live from api.github.com with graceful fallback) */}
+                <div className="rounded-xl border border-white/10 bg-[#0b1120] overflow-hidden">
+                  <div className="h-20 bg-gradient-to-r from-slate-900 via-[#161b22] to-cyan-950/60 border-b border-white/5" />
+                  <div className="px-4 sm:px-5 pb-5">
+                    <div className="flex items-end justify-between gap-3 -mt-8 mb-3 relative z-10">
+                      {ghProfile?.avatar_url ? (
+                        <img
+                          src={ghProfile.avatar_url}
+                          alt={ghProfile.name || GITHUB_USERNAME}
+                          className="w-16 h-16 rounded-full border-4 border-[#0b1120] object-cover shadow-lg bg-slate-900"
+                        />
+                      ) : (
+                        <div className="w-16 h-16 rounded-full border-4 border-[#0b1120] bg-gradient-to-br from-slate-700 to-cyan-500 flex items-center justify-center text-white font-extrabold text-lg shadow-lg">
+                          JN
+                        </div>
+                      )}
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/5 border border-white/15 text-[11px] font-mono text-slate-300">
+                        <Github className="w-3 h-3" />
+                        github.com/{GITHUB_USERNAME}
+                      </span>
+                    </div>
+
+                    <div className="flex items-baseline justify-between gap-2 flex-wrap">
+                      <div>
+                        <h2 className="text-lg font-extrabold text-white">
+                          {ghProfile?.name || 'Jishnu Nath'}
+                        </h2>
+                        <p className="text-xs font-mono text-slate-400">@{GITHUB_USERNAME}</p>
+                      </div>
+                      {ghProfile && (
+                        <div className="flex items-center gap-3 text-[11px] text-slate-300">
+                          <span>
+                            <strong className="text-white">{ghProfile.public_repos ?? 0}</strong> repos
+                          </span>
+                          <span>
+                            <strong className="text-white">{ghProfile.followers ?? 0}</strong> followers
+                          </span>
+                          <span>
+                            <strong className="text-white">{ghProfile.following ?? 0}</strong> following
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <p className="text-xs text-slate-300 leading-relaxed mt-3 pt-3 border-t border-white/10">
+                      {ghProfile?.bio ||
+                        'AI & Enterprise Cloud Solutions Architect • CloudBaud LLC — Building multi-cloud architectures, agentic AI systems, and full-stack platforms.'}
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-2 mt-4">
+                      <a
+                        href={`https://github.com/${GITHUB_USERNAME}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-white/15 text-white font-semibold text-xs transition"
+                      >
+                        <Github className="w-3.5 h-3.5" />
+                        View Full GitHub
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('schedule')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/40 bg-cyan-400/10 hover:bg-cyan-400/20 text-cyan-200 font-semibold text-xs transition cursor-pointer"
+                      >
+                        <Calendar className="w-3.5 h-3.5" />
+                        Schedule Interview
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('qa')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-slate-200 font-medium text-xs transition cursor-pointer"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        Send Note
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Contribution Activity Chart */}
+                <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                      Contribution Activity
+                    </h3>
+                    <span className="text-[10px] text-slate-500">
+                      GitHub blocks full-page iframes; live API &amp; graph shown below
+                    </span>
+                  </div>
+                  <div className="rounded-lg bg-slate-950/70 border border-white/5 p-3 overflow-x-auto">
+                    <img
+                      src={`https://ghchart.rshah.org/22d3ee/${GITHUB_USERNAME}`}
+                      alt={`${GITHUB_USERNAME} GitHub Contribution Graph`}
+                      className="w-full min-w-[460px] h-auto opacity-90"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {/* Live Public Repositories */}
+                <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-violet-300 flex items-center gap-1.5">
+                      <BookOpen className="w-3.5 h-3.5" />
+                      Public Repositories
+                    </h3>
+                    {ghLoading && <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />}
+                  </div>
+
+                  {ghError && (
+                    <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
+                      {ghError}{' '}
+                      <a
+                        href={`https://github.com/${GITHUB_USERNAME}?tab=repositories`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline text-cyan-300 ml-1"
+                      >
+                        Browse repositories on GitHub
+                      </a>
+                    </div>
+                  )}
+
+                  {!ghLoading && !ghError && ghRepos.length === 0 && (
+                    <p className="text-xs text-slate-400">
+                      No public repositories returned.{' '}
+                      <a
+                        href={`https://github.com/${GITHUB_USERNAME}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-cyan-300 hover:underline"
+                      >
+                        View profile on GitHub
+                      </a>
+                    </p>
+                  )}
+
+                  {ghRepos.length > 0 && (
+                    <div className="space-y-2.5">
+                      {ghRepos.map((repo) => {
+                        const isPreviewOpen = previewRepo === repo.name;
+                        return (
+                          <div
+                            key={repo.id}
+                            className="rounded-lg border border-white/10 bg-white/[0.02] p-3 space-y-2 hover:border-cyan-400/30 transition"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <a
+                                href={repo.html_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-sm font-semibold text-cyan-300 hover:underline flex items-center gap-1.5 min-w-0"
+                              >
+                                <span className="truncate">{repo.name}</span>
+                                <ExternalLink className="w-3 h-3 shrink-0 opacity-70" />
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => setPreviewRepo(isPreviewOpen ? null : repo.name)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-white/10 bg-white/5 hover:bg-white/10 text-[11px] text-slate-300 transition cursor-pointer shrink-0"
+                                title="Open interactive code preview via StackBlitz iframe"
+                              >
+                                <Code2 className="w-3 h-3 text-cyan-400" />
+                                {isPreviewOpen ? 'Hide Code' : 'Browse Code'}
+                              </button>
+                            </div>
+                            {repo.description && (
+                              <p className="text-xs text-slate-400 leading-relaxed">{repo.description}</p>
+                            )}
+                            <div className="flex items-center flex-wrap gap-3 text-[11px] text-slate-400">
+                              {repo.language && (
+                                <span className="inline-flex items-center gap-1">
+                                  <span className="w-2 h-2 rounded-full bg-cyan-400" />
+                                  {repo.language}
+                                </span>
+                              )}
+                              <span className="inline-flex items-center gap-1">
+                                <Star className="w-3 h-3" />
+                                {repo.stargazers_count ?? 0}
+                              </span>
+                              <span className="inline-flex items-center gap-1">
+                                <GitFork className="w-3 h-3" />
+                                {repo.forks_count ?? 0}
+                              </span>
+                              {repo.updated_at && (
+                                <span className="text-slate-500">
+                                  Updated {new Date(repo.updated_at).toLocaleDateString()}
+                                </span>
+                              )}
+                            </div>
+
+                            {isPreviewOpen && (
+                              <div className="pt-2">
+                                <iframe
+                                  src={`https://stackblitz.com/github/${GITHUB_USERNAME}/${repo.name}?embed=1&view=editor&theme=dark`}
+                                  title={`${repo.name} interactive code preview`}
+                                  className="w-full h-[420px] rounded-lg border border-white/10 bg-slate-950"
+                                  allow="accelerometer; ambient-light-sensor; camera; encrypted-media; geolocation; gyroscope; hid; microphone; midi; payment; usb; vr; xr-spatial-tracking"
+                                  sandbox="allow-forms allow-modals allow-popups allow-presentation allow-same-origin allow-scripts"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>

@@ -1,5 +1,5 @@
 import React, { useCallback } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import './App.css';
 import { ThemeProvider } from 'next-themes';
 import { AppearanceProvider, createHttpThemePersistenceAdapter } from 'synolic.core/blueprints';
@@ -54,6 +54,39 @@ const LEGACY_SETTINGS_FILTER_ALIASES = {
   'layout-shell': 'layout',
   'all-menus': 'all',
 };
+
+// Workspace-embedded wrapper for reusable Engineering / Demo pages (stays inside WorkspaceLayout)
+function EmbeddedAiEngineeringView() {
+  const { roleSlug, section } = useParams();
+  const scheduleHref = roleSlug ? `/apply/${roleSlug}?tab=schedule` : '/contact';
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto">
+      <AiEngineeringPage embedded section={section || 'overview'} scheduleHref={scheduleHref} />
+    </div>
+  );
+}
+
+function EmbeddedFabricDemoView() {
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto">
+      <FabricDemo />
+    </div>
+  );
+}
+
+function EmbeddedCapabilityView({ defaultSlug = 'devops-infrastructure' }) {
+  const { roleSlug, slug, subSlug } = useParams();
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto">
+      <CapabilityDetailPage
+        embedded
+        slugOverride={slug || defaultSlug}
+        subSlugOverride={subSlug || null}
+        basePath={roleSlug ? `/apply/${roleSlug}` : ''}
+      />
+    </div>
+  );
+}
 
 // Redirect legacy /collaboration/settings* URLs to canonical root /settings/* (Policy: nav.route_and_page_mapping)
 function LegacySettingsRedirect() {
@@ -135,6 +168,12 @@ function App() {
                 <Route element={<WorkspaceLayout />}>
                   {/* Public unlisted recruiter workspace (keeps menu rails visible, no login required) */}
                   <Route path="/apply/:roleSlug" element={<RecruiterWorkspacePage />} />
+                  <Route path="/apply/:roleSlug/ai-engineering" element={<EmbeddedAiEngineeringView />} />
+                  <Route path="/apply/:roleSlug/ai-engineering/:section" element={<EmbeddedAiEngineeringView />} />
+                  <Route path="/apply/:roleSlug/fabric-demo" element={<EmbeddedFabricDemoView />} />
+                  <Route path="/apply/:roleSlug/cloud-devops" element={<EmbeddedCapabilityView defaultSlug="devops-infrastructure" />} />
+                  <Route path="/apply/:roleSlug/capabilities/:slug" element={<EmbeddedCapabilityView />} />
+                  <Route path="/apply/:roleSlug/capabilities/:slug/:subSlug" element={<EmbeddedCapabilityView />} />
                   <Route element={<ProtectedRoute />}>
                     <Route path="/collaboration">
                       <Route index element={<PortalDashboard />} />
