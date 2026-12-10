@@ -618,6 +618,63 @@ export default function SynolicWorkspaceShell() {
     return l4All.filter((item) => item.parent_id === key || item.parent_id === activeL3.id);
   }, [activeL3, l4All]);
 
+  const [lastClickedL4Label, setLastClickedL4Label] = useState('');
+
+  useEffect(() => {
+    setLastClickedL4Label('');
+  }, [activeL3?.id, activeSettingsBladeMeta?.key]);
+
+  const collapsedL4Label = useMemo(() => {
+    const formatItem = (item) => {
+      if (!item) return '';
+      const base = String(item.label || item.name || '').trim();
+      if (!base) return '';
+      const count = item.count ?? item.meta?.count ?? item.data?.count;
+      return typeof count === 'number' && !base.endsWith(String(count))
+        ? `${base} ${count.toLocaleString()}`
+        : base;
+    };
+
+    if (lastClickedL4Label) return lastClickedL4Label;
+
+    if (isSettingsRoute) {
+      const filters = activeSettingsBladeMeta.filters || [];
+      const selected =
+        filters.find((f) => activeSettingsFilterSlug && f.slug === activeSettingsFilterSlug) ||
+        filters[0];
+      return formatItem(selected) || activeSettingsBladeMeta.label || 'Filters';
+    }
+
+    if (activeL4Items.length > 0) {
+      const currentSearchParams = new URLSearchParams(location.search || '');
+      const matchesHref = (href) => {
+        if (!href) return false;
+        if (href.includes('?')) {
+          if (fullPath === href) return true;
+          const [, rawQs] = href.split('?');
+          const entries = Array.from(new URLSearchParams(rawQs).entries());
+          return entries.length > 0 && entries.every(([k, v]) => currentSearchParams.get(k) === v);
+        }
+        return normalizePath(location.pathname) === normalizePath(href);
+      };
+      const selected = activeL4Items.find((item) => matchesHref(item.href)) || activeL4Items[0];
+      return formatItem(selected) || activeL3?.label || activeL2?.label || 'Filters';
+    }
+
+    return activeL3?.label || activeL2?.label || 'Filters';
+  }, [
+    lastClickedL4Label,
+    isSettingsRoute,
+    activeSettingsBladeMeta,
+    activeSettingsFilterSlug,
+    activeL4Items,
+    location.search,
+    location.pathname,
+    fullPath,
+    activeL3,
+    activeL2,
+  ]);
+
   const filteredL3Rail = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     if (!q) return activeL3Items;
@@ -742,9 +799,13 @@ export default function SynolicWorkspaceShell() {
         {/* Left: Brand Identity + Quick Search (shell.logo_brand_navigation, shell.searchbox) */}
         <div className="flex items-center gap-3 min-w-0">
           <Link
-            to="/collaboration"
-            title="Go to Home"
-            aria-label="Go to Home"
+            to={
+              viewAs?.role === 'recruiter' || (!user && location.pathname.startsWith('/apply'))
+                ? `/apply/${viewAs?.workspace || 'wtw-ai-architect'}`
+                : '/collaboration'
+            }
+            title={viewAs?.role === 'recruiter' ? 'Candidate Workspace' : 'Go to Home'}
+            aria-label={viewAs?.role === 'recruiter' ? 'Candidate Workspace' : 'Go to Home'}
             className="flex items-center gap-2 shrink-0 hover:opacity-80 active:opacity-70 transition-opacity group text-left"
           >
             <BrandLogo useConfiguredSize className="rounded shrink-0 object-contain" />
@@ -800,8 +861,22 @@ export default function SynolicWorkspaceShell() {
           })}
         </nav>
 
-        {/* Right: Utilities (Theme, Invite, Notifications, Assistant) + Avatar Policy Menu */}
+        {/* Right: Workspace Switcher (right of L1, left of action icons per shell.workspace_switcher_placement) + Utilities + Avatar */}
         <div className="flex items-center justify-end gap-2 relative">
+          {!isSettingsRoute && (
+            <>
+              <WorkspaceSwitcher
+                variant="topbar"
+                activeWorkspace={activeWorkspaceSlug}
+                appName={branding.name}
+              />
+              <span
+                className="h-4 w-px shrink-0"
+                style={{ background: 'var(--border)' }}
+                aria-hidden="true"
+              />
+            </>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -1007,9 +1082,37 @@ export default function SynolicWorkspaceShell() {
         }`}
       >
         {/* COLUMN 1: DARK LEFT RAIL */}
+        {l3Collapsed ? (
+          <button
+            type="button"
+            onClick={toggleL3}
+            className="synolic-shell-aside nav-dark-surface w-8 shrink-0 border-r flex flex-col items-center justify-center gap-2 cursor-pointer transition-[width] duration-150 select-none"
+            style={{
+              borderColor: 'color-mix(in srgb, currentColor 12%, transparent)',
+            }}
+            title={`Expand ${isSettingsRoute ? activeSettingsBladeMeta?.label || 'Settings' : activeL3?.label || activeL2?.label || activeL1?.label || 'Workspace'}`}
+            aria-label="Expand navigation rail"
+          >
+            <PanelLeftOpen className="w-3.5 h-3.5 shrink-0" />
+            <span
+              className="font-sans font-medium leading-none tracking-normal whitespace-nowrap"
+              style={{
+                fontFamily: 'var(--font-sans)',
+                fontSize: 'var(--font-l4-size, 12px)',
+                fontWeight: 500,
+                writingMode: 'vertical-rl',
+                transform: 'rotate(180deg)',
+              }}
+            >
+              {isSettingsRoute
+                ? activeSettingsBladeMeta?.label || 'Settings'
+                : activeL3?.label || activeL2?.label || activeL1?.label || 'Workspace'}
+            </span>
+          </button>
+        ) : (
         <aside
           className="synolic-shell-aside nav-dark-surface shrink-0 border-r flex flex-col overflow-y-auto transition-[width] duration-150"
-          style={{ width: l3Collapsed ? 52 : 210 }}
+          style={{ width: 210 }}
         >
           <div
             className="h-9 px-2 border-b flex items-center justify-between shrink-0"
@@ -1034,13 +1137,6 @@ export default function SynolicWorkspaceShell() {
               )}
             </button>
           </div>
-          {!isSettingsRoute && (
-            <WorkspaceSwitcher
-              activeWorkspace={activeWorkspaceSlug}
-              collapsed={l3Collapsed}
-              appName={branding.name}
-            />
-          )}
           {isSettingsRoute ? (
             <>
               <div
@@ -1144,7 +1240,7 @@ export default function SynolicWorkspaceShell() {
                 </button>
               </div>
             </>
-          ) : activeL1?.nav_key === 'hub_home' ? (
+          ) : activeL1?.nav_key === 'hub_home' || location.pathname.startsWith('/apply') ? (
             <HomeL3Rail
               l3Collapsed={l3Collapsed}
               onToggleL3={toggleL3}
@@ -1226,30 +1322,33 @@ export default function SynolicWorkspaceShell() {
             </>
           )}
         </aside>
+        )}
 
-        {/* COLUMN 2: L4 VERTICAL FILTER PANE */}
-        {l4Collapsed ? (
+        {/* COLUMN 2: L4 VERTICAL FILTER PANE (hidden on /apply/* recruiter workspaces) */}
+        {!location.pathname.startsWith('/apply') && (l4Collapsed ? (
           <button
             type="button"
             onClick={toggleL4}
-            className="w-7 shrink-0 border-r flex flex-col items-center justify-center gap-2 cursor-pointer"
+            className="w-8 shrink-0 border-r flex flex-col items-center justify-center gap-2 cursor-pointer transition-[width] duration-150 select-none"
             style={{
               background: 'var(--bg-secondary)',
               borderColor: 'var(--border)',
               color: 'var(--text-muted)',
             }}
-            title="Expand Filters pane"
+            title={`Expand ${collapsedL4Label}`}
           >
-            <ChevronRight className="w-3.5 h-3.5" />
+            <ChevronRight className="w-3.5 h-3.5 shrink-0" />
             <span
-              className="font-medium"
+              className="font-sans font-medium leading-none tracking-normal whitespace-nowrap"
               style={{
+                fontFamily: 'var(--font-sans)',
                 fontSize: 'var(--font-l4-size, 12px)',
+                fontWeight: 500,
                 writingMode: 'vertical-rl',
                 transform: 'rotate(180deg)',
               }}
             >
-              {isSettingsRoute ? activeSettingsBladeMeta.label : activeL3?.label || activeL2?.label || 'Filters'}
+              {collapsedL4Label}
             </span>
           </button>
         ) : (
@@ -1290,6 +1389,7 @@ export default function SynolicWorkspaceShell() {
                         <Link
                           key={f.slug}
                           to={`/settings/${activeSettingsBladeMeta.key}/${f.slug}`}
+                          onClick={() => setLastClickedL4Label(f.label)}
                           className="block px-2.5 py-1.5 rounded truncate"
                           style={
                             isSelected
@@ -1346,6 +1446,14 @@ export default function SynolicWorkspaceShell() {
                           <Link
                             key={f.id}
                             to={f.href}
+                            onClick={() => {
+                              const count = f.count ?? f.meta?.count ?? f.data?.count;
+                              setLastClickedL4Label(
+                                typeof count === 'number' && !String(f.label || '').endsWith(String(count))
+                                  ? `${f.label} ${count.toLocaleString()}`
+                                  : String(f.label || '')
+                              );
+                            }}
                             className="block px-2.5 py-1.5 rounded truncate"
                             style={
                               isExact
@@ -1389,7 +1497,7 @@ export default function SynolicWorkspaceShell() {
               aria-hidden="true"
             />
           </>
-        )}
+        ))}
 
         {/* OFFICE-FLUSH CENTER CANVAS */}
         <main

@@ -2,12 +2,18 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   BookOpen,
+  Briefcase,
   Calendar,
   FileText,
+  Github,
+  Linkedin,
+  Mail,
+  MapPin,
   Megaphone,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
+  Phone,
   PieChart,
   Plus,
   Rocket,
@@ -45,21 +51,31 @@ export default function HomeL3Rail({
   activeWorkspace = null,
 }) {
   const location = useLocation();
-  const { user } = useAuth();
+  const { user, viewAs } = useAuth();
   const [showCreateMenu, setShowCreateMenu] = useState(false);
   const [workspaces, setWorkspaces] = useState([]);
+  const [jobApps, setJobApps] = useState([]);
   const [people, setPeople] = useState([]);
+
+  const userRoles = Array.isArray(user?.roles) ? user.roles.map((r) => String(r || '').toLowerCase()) : [];
+  const isAdminReal = userRoles.some((r) => ['app_admin', 'app_owner', 'sys_admin', 'sysadmin'].includes(r));
+  const isRecruiterView =
+    String(viewAs?.role || '').toLowerCase() === 'recruiter' ||
+    (!user && location.pathname.startsWith('/apply')) ||
+    (!viewAs?.role && userRoles.includes('recruiter') && !isAdminReal);
 
   const base = activeWorkspace ? `/collaboration/${activeWorkspace}` : '/collaboration';
 
   useEffect(() => {
     let active = true;
     Promise.all([
-      listSpokeEntities('workspace', { limit: 10 }).catch(() => []),
+      listSpokeEntities('workspace', { limit: 20 }).catch(() => []),
+      listSpokeEntities('job_application', { publicRead: true, limit: 20 }).catch(() => []),
       listSpokeEntities('account', { limit: 8 }).catch(() => []),
-    ]).then(([wsRows, acctRows]) => {
+    ]).then(([wsRows, appRows, acctRows]) => {
       if (!active) return;
       setWorkspaces(Array.isArray(wsRows) ? wsRows : []);
+      setJobApps(Array.isArray(appRows) ? appRows : []);
       setPeople(Array.isArray(acctRows) ? acctRows : []);
     });
     return () => {
@@ -95,6 +111,27 @@ export default function HomeL3Rail({
         label: match.label,
         href: match.href,
         icon: iconForNavKey(match.nav_key, match.label),
+      });
+    }
+
+    // Also include role-filtered L3 items explicitly parented under hub_home (e.g. Recruiter Application & About)
+    const homeChildren = navItems
+      .filter(
+        (n) =>
+          Number(n.level) === 3 &&
+          n.parent_id === 'hub_home' &&
+          n.nav_key !== 'l3_home_inbox' &&
+          !seen.has(n.nav_key)
+      )
+      .sort((a, b) => Number(a.rank ?? 100) - Number(b.rank ?? 100));
+    for (const item of homeChildren) {
+      seen.add(item.nav_key);
+      out.push({
+        id: item.id,
+        label: item.label,
+        href: item.href,
+        section: item.section || null,
+        icon: iconForNavKey(item.nav_key, item.label),
       });
     }
     return out;
@@ -179,33 +216,35 @@ export default function HomeL3Rail({
           background: 'color-mix(in srgb, currentColor 3%, transparent)',
         }}
       >
-        {/* Collapse + Create New Accent CTA */}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onToggleL3}
-            title="Collapse sidebar"
-            className="p-1.5 rounded-md cursor-pointer shrink-0"
-            style={{ color: 'color-mix(in srgb, currentColor 75%, transparent)' }}
-          >
-            <PanelLeftClose className="w-4 h-4" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowCreateMenu((v) => !v)}
-            className="flex-1 h-9 px-3 rounded-lg font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-            style={{
-              background: 'var(--accent)',
-              color: 'var(--accent-fg, #ffffff)',
-            }}
-          >
-            <Plus className="w-4 h-4" />
-            <span>Create New</span>
-          </button>
-        </div>
+        {/* Collapse + Create New Accent CTA (hidden for external recruiter view) */}
+        {!isRecruiterView && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onToggleL3}
+              title="Collapse sidebar"
+              className="p-1.5 rounded-md cursor-pointer shrink-0"
+              style={{ color: 'color-mix(in srgb, currentColor 75%, transparent)' }}
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowCreateMenu((v) => !v)}
+              className="flex-1 h-9 px-3 rounded-lg font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              style={{
+                background: 'var(--accent)',
+                color: 'var(--accent-fg, #ffffff)',
+              }}
+            >
+              <Plus className="w-4 h-4" />
+              <span>Create New</span>
+            </button>
+          </div>
+        )}
 
         {/* Inline Quick-Create Menu (zero modals) */}
-        {showCreateMenu && (
+        {!isRecruiterView && showCreateMenu && (
           <div
             className="rounded-lg border p-1.5 space-y-1 text-xs"
             style={{
@@ -237,42 +276,45 @@ export default function HomeL3Rail({
           </div>
         )}
 
-        {/* Overview Section */}
-        <div className="space-y-1">
-          <div
-            className="px-1.5 pb-1 font-semibold"
-            style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
-          >
-            Overview
+        {/* Overview Section (hidden for external recruiter view) */}
+        {!isRecruiterView && (
+          <div className="space-y-1">
+            <div
+              className="px-1.5 pb-1 font-semibold"
+              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
+            >
+              Overview
+            </div>
+            {overviewItems.map((it) => {
+              const Icon = it.icon;
+              const active = isPathActive(it.href);
+              return (
+                <Link
+                  key={it.id}
+                  to={it.href}
+                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
+                  style={
+                    active
+                      ? { fontSize: 'var(--font-l3-size, 13px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
+                      : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
+                  }
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{it.label}</span>
+                </Link>
+              );
+            })}
           </div>
-          {overviewItems.map((it) => {
-            const Icon = it.icon;
-            const active = isPathActive(it.href);
-            return (
-              <Link
-                key={it.id}
-                to={it.href}
-                className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
-                style={
-                  active
-                    ? { fontSize: 'var(--font-l3-size, 13px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
-                    : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
-                }
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{it.label}</span>
-              </Link>
-            );
-          })}
-        </div>
+        )}
 
-        {/* Operations Section (role-filtered from nav_item primitives) */}
+        {/* Operations / Application Section (role-filtered from nav_item primitives) */}
         <div className="space-y-1 pt-1">
           <div
             className="px-1.5 pb-1 font-semibold"
             style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
           >
-            Operations
+            {operationsShortcuts.find((s) => s.section)?.section ||
+              (viewAs?.role === 'recruiter' || location.pathname.startsWith('/apply') ? 'Application' : 'Operations')}
           </div>
           {operationsShortcuts.map((it) => {
             const Icon = it.icon;
@@ -309,63 +351,147 @@ export default function HomeL3Rail({
             className="px-1.5 pb-1 font-semibold"
             style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
           >
-            Favorites
+            {isRecruiterView ? 'Workspace' : 'Favorites'}
           </div>
-          <Link
-            to={backlogItem?.href || `${base}/curriculum/backlog`}
-            className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
-            style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
-          >
-            <FileText className="w-4 h-4 shrink-0" />
-            <span className="truncate">My tasks</span>
-          </Link>
-          {workspaces.slice(0, 4).map((w) => (
+          {!isRecruiterView && (
             <Link
-              key={w.id}
-              to={`/collaboration/${w.slug}`}
+              to={backlogItem?.href || `${base}/curriculum/backlog`}
               className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
-              style={
-                activeWorkspace === w.slug
-                  ? { fontSize: 'var(--font-l3-size, 13px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
-                  : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
-              }
+              style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
             >
-              <Users className="w-4 h-4 shrink-0" />
-              <span className="truncate">{w.name || w.slug}</span>
+              <FileText className="w-4 h-4 shrink-0" />
+              <span className="truncate">My tasks</span>
             </Link>
-          ))}
+          )}
+          {!isRecruiterView &&
+            workspaces
+              .filter((w) => w.workspace_kind !== 'job_application')
+              .slice(0, 4)
+              .map((w) => (
+                <Link
+                  key={w.id}
+                  to={w.route || `/collaboration/${w.slug}`}
+                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
+                  style={
+                    activeWorkspace === w.slug
+                      ? { fontSize: 'var(--font-l3-size, 13px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
+                      : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
+                  }
+                >
+                  <Users className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{w.name || w.slug}</span>
+                </Link>
+              ))}
+          {(workspaces.filter((w) => w.workspace_kind === 'job_application').length > 0
+            ? workspaces.filter((w) => w.workspace_kind === 'job_application')
+            : jobApps
+          )
+            .filter((app) => !isRecruiterView || !viewAs?.workspace || app.slug === viewAs.workspace)
+            .map((app) => {
+              const href = app.route || `/apply/${app.slug}`;
+              const active = location.pathname === href;
+              return (
+                <Link
+                  key={app.id || app.slug}
+                  to={href}
+                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
+                  style={
+                    active
+                      ? { fontSize: 'var(--font-l3-size, 13px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
+                      : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
+                  }
+                >
+                  <Briefcase className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{app.name || `${app.company} — ${app.roleTitle}`}</span>
+                </Link>
+              );
+            })}
         </div>
 
-        <div className="space-y-1 pt-1">
-          <div
-            className="px-1.5 pb-1 font-semibold"
-            style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
-          >
-            People
+        {isRecruiterView ? (
+          <div className="space-y-1.5 pt-1">
+            <div
+              className="px-1.5 pb-1 font-semibold"
+              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
+            >
+              Contact Details
+            </div>
+            <a
+              href="mailto:jish.nath@cloudbaud.com"
+              className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
+              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
+            >
+              <Mail className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">jish.nath@cloudbaud.com</span>
+            </a>
+            <a
+              href="tel:+14257492101"
+              className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
+              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
+            >
+              <Phone className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">+1 (425) 749-2101</span>
+            </a>
+            <a
+              href="https://www.linkedin.com/in/jishnunath"
+              target="_blank"
+              rel="noreferrer"
+              className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
+              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
+            >
+              <Linkedin className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">linkedin.com/in/jishnunath</span>
+            </a>
+            <a
+              href="https://github.com/jishnunath"
+              target="_blank"
+              rel="noreferrer"
+              className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
+              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
+            >
+              <Github className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">github.com/jishnunath</span>
+            </a>
+            <div
+              className="flex items-center gap-2 px-2 py-1 rounded-md font-medium"
+              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 65%, transparent)' }}
+            >
+              <MapPin className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Bellevue, WA (US Citizen)</span>
+            </div>
           </div>
-          {displayPeople.map((p) => {
-            const label = p.name || p.email || p.slug;
-            return (
-              <Link
-                key={p.id}
-                to="/collaboration/directory"
-                className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
-                style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
-              >
-                <span
-                  className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-semibold shrink-0"
-                  style={{
-                    background: 'color-mix(in srgb, currentColor 16%, transparent)',
-                    color: 'color-mix(in srgb, currentColor 90%, transparent)',
-                  }}
+        ) : (
+          <div className="space-y-1 pt-1">
+            <div
+              className="px-1.5 pb-1 font-semibold"
+              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
+            >
+              People
+            </div>
+            {displayPeople.map((p) => {
+              const label = p.name || p.email || p.slug;
+              return (
+                <Link
+                  key={p.id}
+                  to="/collaboration/directory"
+                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
+                  style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
                 >
-                  {initialsOf(label)}
-                </span>
-                <span className="truncate">{label}</span>
-              </Link>
-            );
-          })}
-        </div>
+                  <span
+                    className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-semibold shrink-0"
+                    style={{
+                      background: 'color-mix(in srgb, currentColor 16%, transparent)',
+                      color: 'color-mix(in srgb, currentColor 90%, transparent)',
+                    }}
+                  >
+                    {initialsOf(label)}
+                  </span>
+                  <span className="truncate">{label}</span>
+                </Link>
+              );
+            })}
+          </div>
+        )}
       </div>
     </div>
   );

@@ -25,6 +25,7 @@ const PUBLIC_READ_ENTITY_TYPES = new Set([
   'geo_region',
   'jurisdiction',
   'naics_code',
+  'job_application',
 ]);
 const PUBLIC_WRITE_ENTITY_TYPES = new Set(['calendar_event']);
 const PUBLIC_EVENT_TYPES = new Set([

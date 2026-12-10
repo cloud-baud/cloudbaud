@@ -147,6 +147,81 @@ function resolveCipUrl(cip) {
   return `https://nces.ed.gov/ipeds/cipcode/cipdetail.aspx?y=56&cip=${encodeURIComponent(clean)}`;
 }
 
+const INLINE_REF_REGEX =
+  /(CompTIA\s+Network\+\s*N10-\d{3}|CompTIA\s+Security\+\s*SY0-\d{3}|CompTIA\s+Network\+|CompTIA\s+Security\+|N10-\d{3}|SY0-\d{3}|Microsoft\s+(?:AZ|AI|DP|SC)-\d{3}|(?:AZ|AI|DP|SC)-\d{3}|SOC\s+\d{2}-\d{4}|CIP\s+\d{2}\.\d{4})/gi;
+
+function resolveInlineRefUrl(matchText) {
+  const socMatch = matchText.match(/^SOC\s+(\d{2}-\d{4})$/i);
+  if (socMatch) return resolveSocUrl(socMatch[1]);
+  const cipMatch = matchText.match(/^CIP\s+(\d{2}\.\d{4})$/i);
+  if (cipMatch) return resolveCipUrl(cipMatch[1]);
+  return resolveCertUrl(matchText);
+}
+
+function renderLinkedText(text) {
+  const raw = String(text ?? '');
+  if (!raw) return null;
+  const parts = [];
+  let lastIndex = 0;
+  let match;
+  INLINE_REF_REGEX.lastIndex = 0;
+  while ((match = INLINE_REF_REGEX.exec(raw)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(raw.slice(lastIndex, match.index));
+    }
+    const label = match[0];
+    const url = resolveInlineRefUrl(label);
+    if (url) {
+      parts.push(
+        <a
+          key={`${match.index}-${label}`}
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => e.stopPropagation()}
+          className="underline"
+          style={{ color: '#0284c7' }}
+        >
+          {label}
+        </a>
+      );
+    } else {
+      parts.push(label);
+    }
+    lastIndex = INLINE_REF_REGEX.lastIndex;
+  }
+  if (lastIndex < raw.length) {
+    parts.push(raw.slice(lastIndex));
+  }
+  return parts;
+}
+
+function linkifyReferenceTextHtml(text) {
+  const raw = String(text ?? '');
+  if (!raw) return '';
+  let out = '';
+  let lastIndex = 0;
+  let match;
+  INLINE_REF_REGEX.lastIndex = 0;
+  while ((match = INLINE_REF_REGEX.exec(raw)) !== null) {
+    if (match.index > lastIndex) {
+      out += escapeHtml(raw.slice(lastIndex, match.index));
+    }
+    const label = match[0];
+    const url = resolveInlineRefUrl(label);
+    if (url) {
+      out += `<a href="${url}" style="color:#0284c7;text-decoration:underline;">${escapeHtml(label)}</a>`;
+    } else {
+      out += escapeHtml(label);
+    }
+    lastIndex = INLINE_REF_REGEX.lastIndex;
+  }
+  if (lastIndex < raw.length) {
+    out += escapeHtml(raw.slice(lastIndex));
+  }
+  return out;
+}
+
 const REFERENCE_LINKS = {
   sccCe: 'https://ce.seattlecentral.edu/',
   waEsdOid: 'https://esd.wa.gov/jobs-and-training/labor-market-information/reports-and-data/occupations-in-demand',
@@ -633,7 +708,7 @@ function markdownToPrintHtml(md) {
     }
   };
   const inlineFmt = (s) =>
-    escapeHtml(s)
+    linkifyReferenceTextHtml(s)
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
       .replace(/`([^`]+)`/g, '<code style="background:#f1f5f9;padding:1px 4px;border-radius:3px;font-family:Consolas,monospace;font-size:11px;">$1</code>');
 
@@ -698,10 +773,10 @@ function buildPrintDocumentHtml({ title, docStatus, docOwner, docDueDate, trackF
       </table>
       ${trackForm.comptia_credential ? `<blockquote style="margin:6pt 0 10pt;padding:6pt 10pt;border-left:3pt solid #0284c7;background:#f8fafc;color:#334155;"><strong><a href="${REFERENCE_LINKS.comptiaCapp}" style="color:#0284c7;text-decoration:underline;">CompTIA Academic Partner (CAPP)</a> Note:</strong> As a public college, Seattle Central College Continuing Education can apply CompTIA Academic Partner pricing (~40–50% voucher discount) to cover official CompTIA eBooks/study materials inside the published $${Number(trackForm.total_all_in || 8995).toLocaleString()} all-in cost with zero out-of-pocket fees for WIOA students.</blockquote>` : ''}
       <h2 style="font-size:12pt;font-weight:700;margin:10pt 0 4pt;border-bottom:0.5pt solid #cbd5e1;padding-bottom:2pt;">Career Bridge Program Description</h2>
-      <p style="margin:4pt 0 8pt;">${escapeHtml(trackForm.career_bridge_description)}</p>
-      ${trackForm.portal_note ? `<blockquote style="margin:8pt 0;padding:6pt 10pt;border-left:3pt solid #0284c7;background:#f8fafc;color:#334155;"><strong>Filing Note:</strong> ${escapeHtml(trackForm.portal_note)}</blockquote>` : ''}
+      <p style="margin:4pt 0 8pt;">${linkifyReferenceTextHtml(trackForm.career_bridge_description)}</p>
+      ${trackForm.portal_note ? `<blockquote style="margin:8pt 0;padding:6pt 10pt;border-left:3pt solid #0284c7;background:#f8fafc;color:#334155;"><strong>Filing Note:</strong> ${linkifyReferenceTextHtml(trackForm.portal_note)}</blockquote>` : ''}
       <h2 style="font-size:12pt;font-weight:700;margin:10pt 0 4pt;border-bottom:0.5pt solid #cbd5e1;padding-bottom:2pt;">Core Curriculum Modules</h2>
-      <ul style="margin:4pt 0 8pt 18pt;padding:0;">${modulesList.map((m) => `<li style="margin:2pt 0;">${escapeHtml(m)}</li>`).join('')}</ul>
+      <ul style="margin:4pt 0 8pt 18pt;padding:0;">${modulesList.map((m) => `<li style="margin:2pt 0;">${linkifyReferenceTextHtml(m)}</li>`).join('')}</ul>
 
       <h2 style="font-size:12pt;font-weight:700;margin:12pt 0 4pt;border-bottom:0.5pt solid #cbd5e1;padding-bottom:2pt;">Program Design Criteria</h2>
       <table style="width:100%;border-collapse:collapse;margin:6pt 0 10pt;font-size:9pt;">
@@ -852,8 +927,38 @@ function PaperInput({ value, onChange, type = 'text', className = '', style = {}
   );
 }
 
-function PaperTextarea({ value, onChange, rows = 3, className = '', style = {}, ariaLabel }) {
+function PaperTextarea({ value, onChange, rows = 3, className = '', style = {}, ariaLabel, linkify = false }) {
   const displayValue = value ?? '';
+  const [editing, setEditing] = useState(false);
+
+  if (linkify && !editing) {
+    return (
+      <div
+        role="textbox"
+        tabIndex={0}
+        aria-label={ariaLabel}
+        onClick={() => setEditing(true)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setEditing(true);
+          }
+        }}
+        title="Click text to edit (click blue links to open)"
+        className={`w-full whitespace-pre-wrap break-words rounded-sm px-1 py-0.5 border border-transparent hover:border-slate-300/60 cursor-text transition-colors ${className}`}
+        style={{
+          color: 'inherit',
+          font: 'inherit',
+          lineHeight: 'inherit',
+          minHeight: `${rows * 1.4}em`,
+          ...style,
+        }}
+      >
+        {displayValue ? renderLinkedText(displayValue) : <span className="opacity-50">Click to edit…</span>}
+      </div>
+    );
+  }
+
   return (
     <div className="grid w-full">
       <div
@@ -864,6 +969,7 @@ function PaperTextarea({ value, onChange, rows = 3, className = '', style = {}, 
         {String(displayValue) + '\n'}
       </div>
       <textarea
+        autoFocus={linkify && editing}
         rows={rows}
         value={displayValue}
         onChange={(e) => onChange(e.target.value)}
@@ -882,6 +988,7 @@ function PaperTextarea({ value, onChange, rows = 3, className = '', style = {}, 
         onBlur={(e) => {
           e.currentTarget.style.borderColor = 'transparent';
           e.currentTarget.style.backgroundColor = 'transparent';
+          if (linkify) setEditing(false);
         }}
       />
     </div>
@@ -892,7 +999,7 @@ function renderMarkdownInline(text) {
   const parts = String(text || '').split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
   return parts.map((p, idx) => {
     if (p.startsWith('**') && p.endsWith('**')) {
-      return <strong key={idx}>{p.slice(2, -2)}</strong>;
+      return <strong key={idx}>{renderLinkedText(p.slice(2, -2))}</strong>;
     }
     if (p.startsWith('`') && p.endsWith('`')) {
       return (
@@ -905,7 +1012,7 @@ function renderMarkdownInline(text) {
         </code>
       );
     }
-    return <React.Fragment key={idx}>{p}</React.Fragment>;
+    return <React.Fragment key={idx}>{renderLinkedText(p)}</React.Fragment>;
   });
 }
 
@@ -2063,6 +2170,7 @@ export default function ProgramDocsWorkbench({ section = 'etpl', trackFilter = n
                     </h2>
                     <PaperTextarea
                       rows={4}
+                      linkify
                       value={trackForm.career_bridge_description}
                       onChange={(v) => updateTrackField('career_bridge_description', v)}
                       style={{ color: '#1f2937' }}
@@ -2089,6 +2197,7 @@ export default function ProgramDocsWorkbench({ section = 'etpl', trackFilter = n
                     </h2>
                     <PaperTextarea
                       rows={6}
+                      linkify
                       value={trackForm.modules_text}
                       onChange={(v) => updateTrackField('modules_text', v)}
                       style={{ color: '#1f2937' }}
@@ -2315,25 +2424,6 @@ export default function ProgramDocsWorkbench({ section = 'etpl', trackFilter = n
     </div>
   );
 
-  const quickNavItems = useMemo(() => {
-    const base = `/collaboration/${workspaceSlug}/curriculum/program-overview`;
-    if (section === 'etpl') {
-      return [
-        { key: 'all', label: 'All 4 Bootcamps', to: `${base}/etpl-filing/all`, active: !trackFilter },
-        { key: 'platforms-engineering', label: 'Platforms', to: `${base}/etpl-filing/platforms-engineering`, active: trackFilter === 'platforms-engineering' },
-        { key: 'ai-data', label: 'AI + Data', to: `${base}/etpl-filing/ai-data`, active: trackFilter === 'ai-data' },
-        { key: 'full-stack', label: 'Full-Stack', to: `${base}/etpl-filing/full-stack`, active: trackFilter === 'full-stack' },
-        { key: 'cybersecurity', label: 'Cybersecurity', to: `${base}/etpl-filing/cybersecurity`, active: trackFilter === 'cybersecurity' },
-      ];
-    }
-    return [
-      { key: 'etpl', label: 'ETPL Filing', to: `${base}/etpl-filing/all`, active: section === 'etpl' },
-      { key: 'equity', label: 'Equity', to: `${base}/equity`, active: section.startsWith('equity') },
-      { key: 'employment', label: 'Employment', to: `${base}/employment`, active: section.startsWith('employment') },
-      { key: 'enrollment', label: 'Enrollment', to: `${base}/enrollment`, active: section.startsWith('enrollment') },
-    ];
-  }, [workspaceSlug, section, trackFilter]);
-
   const fileGroups = useMemo(() => {
     const entityKind = trackForm
       ? 'saas.entities (bootcamp_track + workspace_document)'
@@ -2419,59 +2509,6 @@ export default function ProgramDocsWorkbench({ section = 'etpl', trackFilter = n
           </button>
         }
       />
-      {/* Quick Navigation Bar outside the form (spans across both panes) */}
-      <div
-        className="h-8 px-2.5 border-b flex items-center justify-between gap-2 shrink-0 overflow-x-auto text-xs"
-        style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
-      >
-        <div className="flex items-center gap-1 shrink-0">
-          {quickNavItems.map((item) => (
-            <button
-              key={item.key}
-              type="button"
-              onClick={() => navigate(item.to)}
-              className="h-6 px-2 rounded border text-xs cursor-pointer whitespace-nowrap transition-colors"
-              style={
-                item.active
-                  ? { background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)', fontWeight: 600 }
-                  : { background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }
-              }
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {section === 'etpl' && (
-            <>
-              <button
-                type="button"
-                onClick={() => navigate(`/collaboration/${workspaceSlug}/curriculum/program-overview/equity`)}
-                className="h-6 px-2 rounded border text-xs cursor-pointer whitespace-nowrap"
-                style={{ background: 'transparent', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
-              >
-                Equity
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate(`/collaboration/${workspaceSlug}/curriculum/program-overview/employment`)}
-                className="h-6 px-2 rounded border text-xs cursor-pointer whitespace-nowrap"
-                style={{ background: 'transparent', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
-              >
-                Employment
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate(`/collaboration/${workspaceSlug}/curriculum/program-overview/enrollment`)}
-                className="h-6 px-2 rounded border text-xs cursor-pointer whitespace-nowrap"
-                style={{ background: 'transparent', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
-              >
-                Enrollment
-              </button>
-            </>
-          )}
-        </div>
-      </div>
       <SplitPane
         orientation={splitOrientation}
         swapped={swapped}

@@ -206,10 +206,10 @@ const SalesPipelineView = () => {
         setDeals(
           rows.map((d) => ({
             ...d,
-            value: Number(d.value || 0),
+            value: Number(d.value ?? d.value_usd ?? 0),
             age: Number(d.age || 0),
             priority: d.priority || 'medium',
-            owner: d.owner || 'Unassigned',
+            owner: d.owner || d.owner_email || 'Unassigned',
             stage: d.stage || 'prospect',
             company: d.company || '',
           }))

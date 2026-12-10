@@ -8,6 +8,7 @@
 export const ROLES = {
     TENANT_ADMIN: 'tenant-admin',   // App-level admin control
     CLIENT_ADMIN: 'client-admin',   // Platform/cross-tenant control
+    RECRUITER: 'recruiter',         // Canonical Synolic Hub role (udm.entities)
     USER: 'user',                   // Standard user
     GUEST: 'guest',                 // Read-only or restricted
 
@@ -45,6 +46,9 @@ export const getUserRole = (user) => {
     }
     if (roles.includes('app_admin') || roles.includes('app_owner') || roles.includes('tenant-admin') || roles.includes('tenant_admin')) {
         return ROLES.TENANT_ADMIN;
+    }
+    if (roles.includes('recruiter')) {
+        return ROLES.RECRUITER;
     }
     if (roles.includes(ROLES.GUEST)) {
         return ROLES.GUEST;

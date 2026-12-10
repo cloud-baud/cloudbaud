@@ -7,6 +7,7 @@ import ReactMarkdown from 'react-markdown';
 import AiControlPlane from './AiControlPlane';
 import { createContact } from '@/workspace/crm/contactsService';
 import { OLLAMA_BASE_URL, LOCAL_AGENT_URL } from '@/shared/lib/appConfig';
+import { useAuth } from '@/shared/contexts/AuthContext';
 
 const OLLAMA_BASE = OLLAMA_BASE_URL;
 const BRIDGE_ENDPOINT = LOCAL_AGENT_URL;
@@ -61,6 +62,17 @@ function buildInboxContextBlock(contextData) {
 }
 
 const OllamaChatPanel = ({ isOpen = true, onClose, onToggleCollapse,variant = 'embedded', trigger, contextData, onProcessComplete, onStatusChange }) => {
+    const { user, viewAs } = useAuth();
+    // Strictly scope chat threads by signed-in user + View-As role + workspace so a new collaborator never sees prior threads.
+    const chatStorageKey = useMemo(() => {
+        const actor = String(user?.id || user?.email || 'anon').trim().toLowerCase();
+        const roleScope = String(viewAs?.role || 'self').trim().toLowerCase();
+        const workspaceScope = String(
+            viewAs?.workspace || contextData?.workspaceSlug || contextData?.workspace || 'default'
+        ).trim().toLowerCase();
+        return `ai_chat_messages::${actor}::${roleScope}::${workspaceScope}`;
+    }, [user?.id, user?.email, viewAs?.role, viewAs?.workspace, contextData?.workspaceSlug, contextData?.workspace]);
+
     // Read config from Settings (upgrade legacy llama3.1:8b default to Qwen)
     const [config, setConfig] = useState(() => {
         const storedModel = localStorage.getItem('ai_model');
@@ -73,13 +85,20 @@ const OllamaChatPanel = ({ isOpen = true, onClose, onToggleCollapse,variant = 'e
     });
 
     const defaultGreeting = `Hello! I am using **${config.model}** via **${config.provider}**.\n\nType \`/help\` to see all available slash commands.`;
-    const [messages, setMessages] = useState(() => {
+    const loadScopedMessages = (key) => {
         try {
-            const saved = localStorage.getItem('ai_chat_messages');
-            if (saved) return JSON.parse(saved);
+            // Purge legacy unscoped global key so previous admin/user threads never leak to collaborators.
+            localStorage.removeItem('ai_chat_messages');
+            const saved = localStorage.getItem(key);
+            if (saved) {
+                const parsed = JSON.parse(saved);
+                if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+            }
         } catch {}
         return [{ role: 'assistant', content: defaultGreeting }];
-    });
+    };
+
+    const [messages, setMessages] = useState(() => loadScopedMessages(chatStorageKey));
     const [input, setInput] = useState('');
     const [isLoading, setIsLoading] = useState(false);
     const [status, setStatus] = useState('Ready'); // For granular status updates
@@ -93,11 +112,24 @@ const OllamaChatPanel = ({ isOpen = true, onClose, onToggleCollapse,variant = 'e
     const [activePdfText, setActivePdfText] = useState('');
     const [activePdfName, setActivePdfName] = useState('');
     const runtimeSystemPrompt = useMemo(() => buildSystemPrompt(contextData), [contextData]);
+    const activeStorageKeyRef = useRef(chatStorageKey);
 
-    // Persist messages to localStorage
+    // Reload isolated thread whenever actor, View-As role, or workspace changes.
     useEffect(() => {
-        try { localStorage.setItem('ai_chat_messages', JSON.stringify(messages)); } catch {}
-    }, [messages]);
+        if (activeStorageKeyRef.current === chatStorageKey) return;
+        activeStorageKeyRef.current = chatStorageKey;
+        setMessages(loadScopedMessages(chatStorageKey));
+        setSuggestedAction(null);
+        setError(null);
+        setAttachedFile(null);
+        setActivePdfText('');
+        setActivePdfName('');
+    }, [chatStorageKey]);
+
+    // Persist messages strictly to the active user+workspace scoped key
+    useEffect(() => {
+        try { localStorage.setItem(chatStorageKey, JSON.stringify(messages)); } catch {}
+    }, [messages, chatStorageKey]);
 
     // --- FETCH MODELS ---
     useEffect(() => {
@@ -946,7 +978,7 @@ Return ONLY the JSON object, no markdown, no explanation.`;
                                 setSuggestedAction(null);
                                 setError(null);
                                 setAttachedFile(null);
-                                localStorage.setItem('ai_chat_messages', JSON.stringify(greeting));
+                                localStorage.setItem(chatStorageKey, JSON.stringify(greeting));
                             }}
                             title="New Conversation"
                         >

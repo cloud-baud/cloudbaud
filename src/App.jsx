@@ -37,6 +37,7 @@ import CloudBaudDirectoryPage from './collaboration/directory/index.jsx';
 
 import CapabilityDetailPage from './portal/pages/capabilities/CapabilityDetailPage';
 import AiEngineeringPage from './portal/pages/engineering/AiEngineeringPage';
+import RecruiterWorkspacePage from './portal/pages/RecruiterWorkspacePage';
 
 // Legacy /finance/* links (old subdomain URLs, invite "continue" button) →
 // the in-portal finance workspace, preserving sub-path and query (?year=...).
@@ -130,6 +131,10 @@ function App() {
                 </Route>
                 {/* Public: CPA invite links must work before the invitee has portal access */}
                 <Route path="/finance/invite/:token" element={<InvitePage />} />
+                {/* Public unlisted recruiter workspace inside WorkspaceLayout (keeps menu rails visible, no login required) */}
+                <Route element={<WorkspaceLayout />}>
+                  <Route path="/apply/:roleSlug" element={<RecruiterWorkspacePage />} />
+                </Route>
                 <Route element={<ProtectedRoute />}>
                   <Route path="/collaboration" element={<WorkspaceLayout />}>
                     <Route index element={<PortalDashboard />} />

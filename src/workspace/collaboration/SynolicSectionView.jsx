@@ -78,13 +78,23 @@ function resolveSectionEntityConfig(pathname, activeNode) {
     key.startsWith('l4_sales_pipe_') ||
     key === 'app_sales'
   ) {
-    const filter = path.endsWith('/closed-won')
-      ? 'closed-won'
-      : path.endsWith('/open')
-        ? 'open'
-        : path.endsWith('/forecast')
-          ? 'forecast'
-          : 'all';
+    const filter = path.endsWith('/prospect') || key === 'l4_sales_pipe_prospect'
+      ? 'prospect'
+      : path.endsWith('/qualify') || key === 'l4_sales_pipe_qualify'
+        ? 'qualify'
+        : path.endsWith('/develop') || key === 'l4_sales_pipe_develop'
+          ? 'develop'
+          : path.endsWith('/solution') || key === 'l4_sales_pipe_solution'
+            ? 'solution'
+            : path.endsWith('/proof') || key === 'l4_sales_pipe_proof'
+              ? 'proof'
+              : path.endsWith('/close') || path.endsWith('/closed-won') || key === 'l4_sales_pipe_close'
+                ? 'close'
+                : path.endsWith('/open')
+                  ? 'open'
+                  : path.endsWith('/forecast')
+                    ? 'forecast'
+                    : 'all';
     return {
       sectionKey: 'sales_deals',
       title: 'Pipeline & Deals',
@@ -108,6 +118,26 @@ function resolveSectionEntityConfig(pathname, activeNode) {
       entityTypes: ['contract', 'milestone', 'billing_schedule', 'organization'],
       primaryTypes: ['contract'],
       filter: 'all',
+    };
+  }
+
+  if (
+    path.includes('/operations/hr/partner-network') ||
+    key.startsWith('l3_ops_hr_partner_network') ||
+    key.startsWith('l4_ops_hr_pn_')
+  ) {
+    const filter = path.endsWith('/organizations') || key === 'l4_ops_hr_pn_orgs'
+      ? 'organizations'
+      : path.endsWith('/contacts') || key === 'l4_ops_hr_pn_contacts'
+        ? 'contacts'
+        : 'all';
+    return {
+      sectionKey: 'partner_network',
+      title: 'Partner Network',
+      icon: Users,
+      entityTypes: ['partnership', 'organization', 'contact'],
+      primaryTypes: ['partnership', 'organization', 'contact'],
+      filter,
     };
   }
 
@@ -273,14 +303,35 @@ export default function SynolicSectionView() {
     if (!entityConfig) return [];
     const combined = entityConfig.primaryTypes.flatMap((t) => entitiesByType[t] || []);
     if (entityConfig.sectionKey === 'sales_deals') {
-      if (entityConfig.filter === 'closed-won') {
-        return combined.filter(
-          (r) => String(r.status || '').toUpperCase() === 'CLOSED_WON' || r.data?.stage === 'closed-won'
-        );
+      const stageOf = (r) => String(r.data?.stage || r.status || '').toLowerCase().trim();
+      if (entityConfig.filter === 'close' || entityConfig.filter === 'closed-won') {
+        return combined.filter((r) => {
+          const st = stageOf(r);
+          return st === 'close' || st === 'closed-won' || st === 'closed_won' || st === 'closed';
+        });
+      }
+      if (['prospect', 'qualify', 'develop', 'solution', 'proof'].includes(entityConfig.filter)) {
+        return combined.filter((r) => stageOf(r) === entityConfig.filter);
       }
       if (entityConfig.filter === 'open') {
-        return combined.filter((r) => !['CLOSED_WON', 'CLOSED_LOST'].includes(String(r.status || '').toUpperCase()));
+        return combined.filter((r) => !['CLOSED_WON', 'CLOSED_LOST', 'CLOSE'].includes(String(r.status || '').toUpperCase()));
       }
+    }
+    if (entityConfig.sectionKey === 'partner_network') {
+      const externalOnly = combined.filter(
+        (r) =>
+          !(
+            r.entity_type === 'organization' &&
+            (r.data?.kind === 'self_legal_entity' || r.data?.is_primary_entity === true)
+          )
+      );
+      if (entityConfig.filter === 'organizations') {
+        return externalOnly.filter((r) => r.entity_type === 'organization' || r.entity_type === 'partnership');
+      }
+      if (entityConfig.filter === 'contacts') {
+        return externalOnly.filter((r) => r.entity_type === 'contact');
+      }
+      return externalOnly;
     }
     if (entityConfig.sectionKey === 'crm_accounts') {
       const externalOnly = combined.filter(
@@ -1285,7 +1336,7 @@ export default function SynolicSectionView() {
 
                   <div className="pt-1 flex flex-wrap gap-2">
                     <Link
-                      to="/collaboration/sales-marketing/sales/pipeline/closed-won"
+                      to="/collaboration/sales-marketing/sales/pipeline/close"
                       className="px-2.5 py-1 rounded text-xs font-medium"
                       style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
                     >

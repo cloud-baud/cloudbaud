@@ -76,9 +76,12 @@ const OPTION_A_NODES = [
   // Sales (app_sales) L3 + L4
   node('l3_sales_pipeline',      'Pipeline & Deals',  'pipeline',   3, 10, 'app_sales',         '/sales-marketing/sales/pipeline'),
   node('l4_sales_pipe_all',      'All Deals',         'all',        4, 10, 'l3_sales_pipeline', '/sales-marketing/sales/pipeline'),
-  node('l4_sales_pipe_open',     'Open Pipeline',     'open',       4, 20, 'l3_sales_pipeline', '/sales-marketing/sales/pipeline/open'),
-  node('l4_sales_pipe_won',      'Closed Won',        'closed-won', 4, 30, 'l3_sales_pipeline', '/sales-marketing/sales/pipeline/closed-won'),
-  node('l4_sales_pipe_forecast', 'Forecast',          'forecast',   4, 40, 'l3_sales_pipeline', '/sales-marketing/sales/pipeline/forecast'),
+  node('l4_sales_pipe_prospect', 'Prospect',          'prospect',   4, 20, 'l3_sales_pipeline', '/sales-marketing/sales/pipeline/prospect'),
+  node('l4_sales_pipe_qualify',  'Qualify',           'qualify',    4, 30, 'l3_sales_pipeline', '/sales-marketing/sales/pipeline/qualify'),
+  node('l4_sales_pipe_develop',  'Develop',           'develop',    4, 40, 'l3_sales_pipeline', '/sales-marketing/sales/pipeline/develop'),
+  node('l4_sales_pipe_solution', 'Solution',          'solution',   4, 50, 'l3_sales_pipeline', '/sales-marketing/sales/pipeline/solution'),
+  node('l4_sales_pipe_proof',    'Proof',             'proof',      4, 60, 'l3_sales_pipeline', '/sales-marketing/sales/pipeline/proof'),
+  node('l4_sales_pipe_close',    'Close',             'close',      4, 70, 'l3_sales_pipeline', '/sales-marketing/sales/pipeline/close'),
 
   node('l3_sales_proposals',     'Proposals & Demos', 'proposals',  3, 20, 'app_sales',          '/sales-marketing/sales/proposals'),
   node('l4_sales_prop_all',      'All Proposals',     'all',        4, 10, 'l3_sales_proposals', '/sales-marketing/sales/proposals'),
@@ -157,7 +160,7 @@ if (!VERIFY_ONLY) {
     }
   }
 
-  // 3. Soft-deactivate stale nav_contains edges for reparented L3 nodes
+  // 3. Soft-deactivate stale nav_contains edges for reparented L3 nodes and retired Pipeline L4 nodes
   const appCrm = bySlug.get('app_crm');
   for (const moved of ['l3_sales_pipeline', 'l3_sales_campaigns']) {
     const child = bySlug.get(moved);
@@ -166,6 +169,23 @@ if (!VERIFY_ONLY) {
         `relationships?app_slug=eq.${APP_SLUG}&from_entity_id=eq.${encodeURIComponent(appCrm.id)}&to_entity_id=eq.${encodeURIComponent(child.id)}&relationship_type=eq.nav_contains`,
         { method: 'PATCH', prefer: 'return=minimal', body: { is_active: false } }
       );
+    }
+  }
+  const l3Pipe = bySlug.get('l3_sales_pipeline');
+  for (const retiredSlug of ['l4_sales_pipe_open', 'l4_sales_pipe_won', 'l4_sales_pipe_forecast']) {
+    const retired = bySlug.get(retiredSlug);
+    if (retired) {
+      await rest(`entities?id=eq.${encodeURIComponent(retired.id)}`, {
+        method: 'PATCH',
+        prefer: 'return=minimal',
+        body: { is_active: false, status: 'ARCHIVED' },
+      });
+      if (l3Pipe) {
+        await rest(
+          `relationships?app_slug=eq.${APP_SLUG}&from_entity_id=eq.${encodeURIComponent(l3Pipe.id)}&to_entity_id=eq.${encodeURIComponent(retired.id)}&relationship_type=eq.nav_contains`,
+          { method: 'PATCH', prefer: 'return=minimal', body: { is_active: false } }
+        );
+      }
     }
   }
 

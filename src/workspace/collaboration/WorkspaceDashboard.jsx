@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import {
     FileText,
     CheckSquare,
@@ -281,6 +281,17 @@ const PortalDashboard = () => {
                                 sublabel="Shell & primitives" 
                                 onClick={() => navigate('/settings')}
                             />
+                            {workspaces
+                                .filter((w) => w.workspace_kind === 'job_application')
+                                .map((app) => (
+                                    <QuickAction
+                                        key={app.id || app.slug}
+                                        icon={Share2}
+                                        label={app.name || `${app.company} — ${app.roleTitle}`}
+                                        sublabel="Recruiter workspace & resume"
+                                        onClick={() => navigate(app.route || `/apply/${app.slug}`)}
+                                    />
+                                ))}
                         </div>
                     </div>
                 </div>
@@ -350,7 +361,16 @@ const PortalDashboard = () => {
 };
 
 const WorkspaceDashboardEntry = () => {
-    const { viewAs } = useAuth();
+    const { user, viewAs } = useAuth();
+    const effectiveRole = String(viewAs?.role || '').toLowerCase();
+    const userRoles = Array.isArray(user?.roles) ? user.roles.map((r) => String(r || '').toLowerCase()) : [];
+    const isAdminReal = userRoles.some((r) => ['app_admin', 'app_owner', 'sys_admin', 'sysadmin'].includes(r));
+
+    if (effectiveRole === 'recruiter' || (!effectiveRole && userRoles.includes('recruiter') && !isAdminReal)) {
+        const targetSlug = viewAs?.workspace || 'wtw-ai-architect';
+        return <Navigate to={`/apply/${targetSlug}`} replace />;
+    }
+
     const activeWs = String(viewAs?.workspace || '').toLowerCase();
     if (activeWs.startsWith('sc-')) {
         return <ScEducationHub mode="executive" />;

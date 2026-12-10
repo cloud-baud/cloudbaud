@@ -22,9 +22,12 @@ begin
     -- Sales (app_sales) L3 + L4
     ('cloudbaud', 'nav_item', 'l3_sales_pipeline',      'Pipeline & Deals',  'ACTIVE', true, '{"kind":"left_nav_item","nav_key":"l3_sales_pipeline","slug":"pipeline","label":"Pipeline & Deals","level":3,"rank":10,"roles":["app_admin","sys_admin","client_admin"],"parent_id":"app_sales","landing_page":"/sales-marketing/sales/pipeline"}'::jsonb),
     ('cloudbaud', 'nav_item', 'l4_sales_pipe_all',      'All Deals',         'ACTIVE', true, '{"kind":"filter_nav_item","nav_key":"l4_sales_pipe_all","slug":"all","label":"All Deals","level":4,"rank":10,"roles":["app_admin","sys_admin","client_admin"],"parent_id":"l3_sales_pipeline","landing_page":"/sales-marketing/sales/pipeline"}'::jsonb),
-    ('cloudbaud', 'nav_item', 'l4_sales_pipe_open',     'Open Pipeline',     'ACTIVE', true, '{"kind":"filter_nav_item","nav_key":"l4_sales_pipe_open","slug":"open","label":"Open Pipeline","level":4,"rank":20,"roles":["app_admin","sys_admin","client_admin"],"parent_id":"l3_sales_pipeline","landing_page":"/sales-marketing/sales/pipeline/open"}'::jsonb),
-    ('cloudbaud', 'nav_item', 'l4_sales_pipe_won',      'Closed Won',        'ACTIVE', true, '{"kind":"filter_nav_item","nav_key":"l4_sales_pipe_won","slug":"closed-won","label":"Closed Won","level":4,"rank":30,"roles":["app_admin","sys_admin","client_admin"],"parent_id":"l3_sales_pipeline","landing_page":"/sales-marketing/sales/pipeline/closed-won"}'::jsonb),
-    ('cloudbaud', 'nav_item', 'l4_sales_pipe_forecast', 'Forecast',          'ACTIVE', true, '{"kind":"filter_nav_item","nav_key":"l4_sales_pipe_forecast","slug":"forecast","label":"Forecast","level":4,"rank":40,"roles":["app_admin","sys_admin","client_admin"],"parent_id":"l3_sales_pipeline","landing_page":"/sales-marketing/sales/pipeline/forecast"}'::jsonb),
+    ('cloudbaud', 'nav_item', 'l4_sales_pipe_prospect', 'Prospect',          'ACTIVE', true, '{"kind":"filter_nav_item","nav_key":"l4_sales_pipe_prospect","slug":"prospect","label":"Prospect","level":4,"rank":20,"roles":["app_admin","sys_admin","client_admin"],"parent_id":"l3_sales_pipeline","landing_page":"/sales-marketing/sales/pipeline/prospect"}'::jsonb),
+    ('cloudbaud', 'nav_item', 'l4_sales_pipe_qualify',  'Qualify',           'ACTIVE', true, '{"kind":"filter_nav_item","nav_key":"l4_sales_pipe_qualify","slug":"qualify","label":"Qualify","level":4,"rank":30,"roles":["app_admin","sys_admin","client_admin"],"parent_id":"l3_sales_pipeline","landing_page":"/sales-marketing/sales/pipeline/qualify"}'::jsonb),
+    ('cloudbaud', 'nav_item', 'l4_sales_pipe_develop',  'Develop',           'ACTIVE', true, '{"kind":"filter_nav_item","nav_key":"l4_sales_pipe_develop","slug":"develop","label":"Develop","level":4,"rank":40,"roles":["app_admin","sys_admin","client_admin"],"parent_id":"l3_sales_pipeline","landing_page":"/sales-marketing/sales/pipeline/develop"}'::jsonb),
+    ('cloudbaud', 'nav_item', 'l4_sales_pipe_solution', 'Solution',          'ACTIVE', true, '{"kind":"filter_nav_item","nav_key":"l4_sales_pipe_solution","slug":"solution","label":"Solution","level":4,"rank":50,"roles":["app_admin","sys_admin","client_admin"],"parent_id":"l3_sales_pipeline","landing_page":"/sales-marketing/sales/pipeline/solution"}'::jsonb),
+    ('cloudbaud', 'nav_item', 'l4_sales_pipe_proof',    'Proof',             'ACTIVE', true, '{"kind":"filter_nav_item","nav_key":"l4_sales_pipe_proof","slug":"proof","label":"Proof","level":4,"rank":60,"roles":["app_admin","sys_admin","client_admin"],"parent_id":"l3_sales_pipeline","landing_page":"/sales-marketing/sales/pipeline/proof"}'::jsonb),
+    ('cloudbaud', 'nav_item', 'l4_sales_pipe_close',    'Close',             'ACTIVE', true, '{"kind":"filter_nav_item","nav_key":"l4_sales_pipe_close","slug":"close","label":"Close","level":4,"rank":70,"roles":["app_admin","sys_admin","client_admin"],"parent_id":"l3_sales_pipeline","landing_page":"/sales-marketing/sales/pipeline/close"}'::jsonb),
 
     ('cloudbaud', 'nav_item', 'l3_sales_proposals',     'Proposals & Demos', 'ACTIVE', true, '{"kind":"left_nav_item","nav_key":"l3_sales_proposals","slug":"proposals","label":"Proposals & Demos","level":3,"rank":20,"roles":["app_admin","sys_admin","client_admin"],"parent_id":"app_sales","landing_page":"/sales-marketing/sales/proposals"}'::jsonb),
     ('cloudbaud', 'nav_item', 'l4_sales_prop_all',      'All Proposals',     'ACTIVE', true, '{"kind":"filter_nav_item","nav_key":"l4_sales_prop_all","slug":"all","label":"All Proposals","level":4,"rank":10,"roles":["app_admin","sys_admin","client_admin"],"parent_id":"l3_sales_proposals","landing_page":"/sales-marketing/sales/proposals"}'::jsonb),
@@ -86,7 +89,7 @@ begin
     and p.slug = c.data->>'parent_id'
     and c.slug in (
       'app_sales', 'app_marketing', 'app_crm',
-      'l3_sales_pipeline', 'l4_sales_pipe_all', 'l4_sales_pipe_open', 'l4_sales_pipe_won', 'l4_sales_pipe_forecast',
+      'l3_sales_pipeline', 'l4_sales_pipe_all', 'l4_sales_pipe_prospect', 'l4_sales_pipe_qualify', 'l4_sales_pipe_develop', 'l4_sales_pipe_solution', 'l4_sales_pipe_proof', 'l4_sales_pipe_close',
       'l3_sales_proposals', 'l4_sales_prop_all', 'l4_sales_prop_drafts', 'l4_sales_prop_demos',
       'l3_sales_forecast', 'l4_sales_fc_quarter', 'l4_sales_fc_annual',
       'l3_sales_campaigns', 'l4_sales_camp_active', 'l4_sales_camp_drafts', 'l4_sales_camp_analytics',
@@ -132,7 +135,7 @@ begin
     and c.entity_type = 'nav_item'
     and c.slug in (
       'app_sales', 'app_marketing', 'app_crm',
-      'l3_sales_pipeline', 'l4_sales_pipe_all', 'l4_sales_pipe_open', 'l4_sales_pipe_won', 'l4_sales_pipe_forecast',
+      'l3_sales_pipeline', 'l4_sales_pipe_all', 'l4_sales_pipe_prospect', 'l4_sales_pipe_qualify', 'l4_sales_pipe_develop', 'l4_sales_pipe_solution', 'l4_sales_pipe_proof', 'l4_sales_pipe_close',
       'l3_sales_proposals', 'l4_sales_prop_all', 'l4_sales_prop_drafts', 'l4_sales_prop_demos',
       'l3_sales_forecast', 'l4_sales_fc_quarter', 'l4_sales_fc_annual',
       'l3_sales_campaigns', 'l4_sales_camp_active', 'l4_sales_camp_drafts', 'l4_sales_camp_analytics',

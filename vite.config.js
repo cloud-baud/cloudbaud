@@ -384,7 +384,10 @@ export default defineConfig(({ command, mode }) => {
       ],
       extensions: ['.js', '.jsx', '.ts', '.tsx', '.json'],
     },
-    optimizeDeps: { exclude: [] },
+    optimizeDeps: {
+      include: ['react', 'react-dom', 'react-dom/client', 'react/jsx-dev-runtime', 'react-helmet-async', 'lucide-react'],
+      exclude: ['synolic.core', '@synolic/core'],
+    },
     server: { 
       port: 17117, 
       strictPort: true, 

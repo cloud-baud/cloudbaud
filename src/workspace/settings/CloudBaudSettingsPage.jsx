@@ -550,7 +550,7 @@ export default function CloudBaudSettingsPage() {
                             workspace: viewAsWorkspaceInput || null,
                             workspaceName: ws?.name || null,
                           });
-                          navigate(viewAsWorkspaceInput ? `/collaboration/${viewAsWorkspaceInput}` : '/collaboration');
+                          navigate(ws?.route || (viewAsWorkspaceInput ? `/collaboration/${viewAsWorkspaceInput}` : '/collaboration'));
                         }}
                         className="h-8 px-3 rounded border text-xs font-medium cursor-pointer disabled:opacity-50"
                         style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
