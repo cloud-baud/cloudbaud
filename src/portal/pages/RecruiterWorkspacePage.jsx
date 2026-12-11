@@ -39,7 +39,18 @@ import {
 import { listSpokeEntities, updateSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
 import { BookingService } from '@/workspace/services/calendarService';
 import { useAuth } from '@/shared/contexts/AuthContext';
+import { supabaseHub } from '@/shared/lib/supabase';
 import RecruiterInviteModal from '@/portal/components/RecruiterInviteModal';
+import CoverLetterDocument from '@/portal/components/CoverLetterDocument';
+import {
+  buildCoverLetterEmailHtml,
+  buildCoverLetterParagraphs,
+  buildCoverLetterPlainText,
+  buildCoverLetterSubject,
+  buildPersonalizedWorkspaceUrl,
+  getTodayIsoDate,
+  resolveCoverLetterParams,
+} from '@/portal/lib/coverLetterTemplate';
 
 const TOPIC_OPTIONS = [
   'Schedule Screening Call',
@@ -176,20 +187,49 @@ export default function RecruiterWorkspacePage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { user, viewAs } = useAuth();
   const [role, setRole] = useState(null);
+  const [candidateProfile, setCandidateProfile] = useState(null);
   const [loadingRole, setLoadingRole] = useState(true);
   const [loadError, setLoadError] = useState('');
 
   // Internal-only admin check (strictly false for recruiters, View As recruiter, or anonymous visitors)
   const realRoles = Array.isArray(user?.roles) ? user.roles.map((r) => String(r || '').toLowerCase()) : [];
   const isInternalAdmin =
-    !viewAs?.role && realRoles.some((r) => ['app_admin', 'app_owner', 'sys_admin', 'sysadmin'].includes(r));
+    !viewAs?.role && realRoles.some((r) => ['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin'].includes(r));
   const [linkedDeal, setLinkedDeal] = useState(null);
   const [advancingDeal, setAdvancingDeal] = useState(false);
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
+  const [coverLetterOverrides, setCoverLetterOverrides] = useState({});
+  const [coverLetterBody, setCoverLetterBody] = useState(null);
+  const [coverLetterEmail, setCoverLetterEmail] = useState('');
+  const [coverLetterSubject, setCoverLetterSubject] = useState(null);
+  const [coverLetterSending, setCoverLetterSending] = useState(false);
+  const [coverLetterSent, setCoverLetterSent] = useState(null);
+  const [coverLetterError, setCoverLetterError] = useState('');
+  const [copiedCoverLink, setCopiedCoverLink] = useState(false);
+  const [copiedCoverHtml, setCopiedCoverHtml] = useState(false);
+  const [coverLetterZoom, setCoverLetterZoom] = useState(100);
+  const [profileDraft, setProfileDraft] = useState({});
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [profileSavedMsg, setProfileSavedMsg] = useState('');
+  const [profileSaveError, setProfileSaveError] = useState('');
 
-  // Left-panel active tab synced with ?tab=alignment|qa|schedule|linkedin|github
+  // L4 Cover Letter section synced with ?section=picture|contacts|body
+  const sectionFromUrl = searchParams.get('section');
+  const coverLetterSection =
+    sectionFromUrl === 'contacts' || sectionFromUrl === 'body' || sectionFromUrl === 'picture'
+      ? sectionFromUrl
+      : 'picture';
+  const setCoverLetterSection = (nextSection) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', 'cover-letter');
+    next.set('section', nextSection);
+    setSearchParams(next, { replace: true });
+  };
+
+  // Left-panel active tab synced with ?tab=alignment|cover-letter|qa|schedule|linkedin|github
   const tabFromUrl = searchParams.get('tab');
   const activeTab =
+    tabFromUrl === 'cover-letter' ||
     tabFromUrl === 'qa' ||
     tabFromUrl === 'schedule' ||
     tabFromUrl === 'alignment' ||
@@ -198,7 +238,9 @@ export default function RecruiterWorkspacePage() {
       ? tabFromUrl
       : 'alignment';
   const setActiveTab = (nextTab) => {
-    setSearchParams({ tab: nextTab }, { replace: true });
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', nextTab);
+    setSearchParams(next, { replace: true });
   };
 
   // Live GitHub profile & public repos state for the GitHub left-split tab
@@ -321,17 +363,30 @@ export default function RecruiterWorkspacePage() {
   const [schedStatus, setSchedStatus] = useState('idle');
   const [schedError, setSchedError] = useState('');
 
-  // Load role configuration strictly from CBDC Spoke Supabase (saas.entities, entity_type = 'job_application')
+  // Load role configuration and candidate_profile strictly from CBDC Spoke Supabase (zero hardcoding)
   useEffect(() => {
     let active = true;
     setLoadingRole(true);
     setLoadError('');
-    listSpokeEntities('job_application', { publicRead: true, limit: 50 })
-      .then((rows) => {
+    Promise.all([
+      listSpokeEntities('job_application', { publicRead: true, limit: 50 }),
+      listSpokeEntities('candidate_profile', { publicRead: true, limit: 10 }).catch(() => []),
+    ])
+      .then(([rows, profileRows]) => {
         if (!active) return;
         const list = Array.isArray(rows) ? rows : [];
         const matched =
           list.find((r) => String(r.slug || '').toLowerCase() === String(roleSlug || '').toLowerCase()) || null;
+        const profiles = Array.isArray(profileRows) ? profileRows : [];
+        const targetProfileSlug = String(matched?.candidateProfileSlug || '').toLowerCase();
+        const matchedProfile =
+          (targetProfileSlug
+            ? profiles.find((p) => String(p.slug || '').toLowerCase() === targetProfileSlug)
+            : null) ||
+          profiles[0] ||
+          null;
+        setCandidateProfile(matchedProfile);
+
         if (!matched) {
           setRole(null);
           setLoadError(`Workspace "${roleSlug}" was not found in Supabase.`);
@@ -659,6 +714,220 @@ export default function RecruiterWorkspacePage() {
     `${role.company} — ${role.roleTitle} | Follow-up`
   )}`;
 
+  // Parameterized Cover Letter state (shared between Left Form View & Right Doc Preview; profile hydrated from Supabase)
+  const effectiveProfile = { ...(candidateProfile || {}), ...profileDraft };
+  const hasProfileDraft = Object.keys(profileDraft).length > 0;
+
+  const handleSaveProfileToSupabase = async () => {
+    if (!isInternalAdmin || !candidateProfile?.id || savingProfile) return;
+    setSavingProfile(true);
+    setProfileSaveError('');
+    setProfileSavedMsg('');
+    try {
+      const { id, slug, entity_type, created_at, updated_at, ...dataFields } = effectiveProfile;
+      const updated = await updateSpokeEntity(candidateProfile.id, 'candidate_profile', dataFields);
+      setCandidateProfile((prev) => ({ ...(prev || {}), ...(updated || dataFields) }));
+      setProfileDraft({});
+      setProfileSavedMsg('Saved to Supabase');
+      setTimeout(() => setProfileSavedMsg(''), 2500);
+    } catch (err) {
+      setProfileSaveError(err?.message || 'Failed to save candidate profile to Supabase.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const clCanonicalOrigin =
+    effectiveProfile?.canonical_origin || (typeof window !== 'undefined' ? window.location?.origin : '');
+  const cl = resolveCoverLetterParams({
+    role,
+    searchParams,
+    overrides: coverLetterOverrides,
+  });
+  const clRoleReLine = cl.company ? `${cl.roleTitle} · ${cl.company}` : cl.roleTitle;
+  const clDefaultBody = buildCoverLetterParagraphs({
+    roleTitle: cl.roleTitle,
+    company: cl.company,
+    role,
+    includeWorkspaceIntro: false,
+  }).join('\n\n');
+  const clEffectiveBody = coverLetterBody !== null ? coverLetterBody : clDefaultBody;
+  const clEffectiveParagraphs = String(clEffectiveBody || '')
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const clDefaultSubject = buildCoverLetterSubject({
+    profile: effectiveProfile,
+    roleTitle: cl.roleTitle,
+    company: cl.company,
+  });
+  const clEffectiveSubject = coverLetterSubject !== null ? coverLetterSubject : clDefaultSubject;
+  const clPersonalizedUrl = buildPersonalizedWorkspaceUrl({
+    origin: clCanonicalOrigin,
+    roleSlug: role.slug,
+    role,
+    profile: effectiveProfile,
+    recruiterName: cl.recruiterName,
+    roleTitle: cl.roleTitle,
+    company: cl.company,
+    date: cl.rawDate && cl.rawDate !== getTodayIsoDate() ? cl.rawDate : '',
+    tab: 'cover-letter',
+  });
+
+  const handleCopyPersonalizedCoverLink = async () => {
+    try {
+      await navigator.clipboard.writeText(clPersonalizedUrl);
+      setCopiedCoverLink(true);
+      setTimeout(() => setCopiedCoverLink(false), 2000);
+      if (isInternalAdmin && linkedDeal && linkedDeal.stage === 'qualify') {
+        void advanceDealToDevelop();
+      }
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handleCopyCoverLetterHtml = async () => {
+    const html = buildCoverLetterEmailHtml({
+      role,
+      profile: effectiveProfile,
+      roleTitle: cl.roleTitle,
+      company: cl.company,
+      recruiterName: cl.recruiterName,
+      bodyText: clEffectiveBody,
+      workspaceUrl: clPersonalizedUrl,
+      assetOrigin: clCanonicalOrigin,
+      dateLabel: cl.dateLabel,
+    });
+    const text = buildCoverLetterPlainText({
+      profile: effectiveProfile,
+      roleTitle: cl.roleTitle,
+      company: cl.company,
+      recruiterName: cl.recruiterName,
+      bodyText: clEffectiveBody,
+      workspaceUrl: clPersonalizedUrl,
+      dateLabel: cl.dateLabel,
+    });
+    try {
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/html': new Blob([html], { type: 'text/html' }),
+            'text/plain': new Blob([text], { type: 'text/plain' }),
+          }),
+        ]);
+      } else {
+        await navigator.clipboard.writeText(text);
+      }
+      setCopiedCoverHtml(true);
+      setTimeout(() => setCopiedCoverHtml(false), 2000);
+    } catch {
+      try {
+        await navigator.clipboard.writeText(text);
+        setCopiedCoverHtml(true);
+        setTimeout(() => setCopiedCoverHtml(false), 2000);
+      } catch {
+        // ignore clipboard errors
+      }
+    }
+  };
+
+  const handlePrintCoverLetterDoc = () => {
+    const assetOrigin =
+      typeof window !== 'undefined' && window.location?.origin ? window.location.origin : clCanonicalOrigin;
+    const html = buildCoverLetterEmailHtml({
+      role,
+      profile: effectiveProfile,
+      roleTitle: cl.roleTitle,
+      company: cl.company,
+      recruiterName: cl.recruiterName,
+      bodyText: clEffectiveBody,
+      workspaceUrl: clPersonalizedUrl,
+      assetOrigin,
+      dateLabel: cl.dateLabel,
+    });
+    const win = window.open('', '_blank', 'width=860,height=1050');
+    if (!win) return;
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+    setTimeout(() => {
+      try {
+        win.print();
+      } catch {
+        // ignore print errors
+      }
+    }, 350);
+  };
+
+  const handleSendCoverLetterFromForm = async (e) => {
+    e.preventDefault();
+    const to = coverLetterEmail.trim();
+    if (!to || !to.includes('@')) {
+      setCoverLetterError('Please enter a valid recruiter email address.');
+      return;
+    }
+    setCoverLetterSending(true);
+    setCoverLetterError('');
+    setCoverLetterSent(null);
+    try {
+      const {
+        data: { session },
+      } = await supabaseHub.auth.getSession();
+      if (!session?.access_token) {
+        throw new Error('Your Hub session has expired. Please sign in again to send email.');
+      }
+      const html = buildCoverLetterEmailHtml({
+        role,
+        profile: effectiveProfile,
+        roleTitle: cl.roleTitle,
+        company: cl.company,
+        recruiterName: cl.recruiterName,
+        bodyText: clEffectiveBody,
+        workspaceUrl: clPersonalizedUrl,
+        assetOrigin: clCanonicalOrigin,
+        dateLabel: cl.dateLabel,
+      });
+      const text = buildCoverLetterPlainText({
+        profile: effectiveProfile,
+        roleTitle: cl.roleTitle,
+        company: cl.company,
+        recruiterName: cl.recruiterName,
+        bodyText: clEffectiveBody,
+        workspaceUrl: clPersonalizedUrl,
+        dateLabel: cl.dateLabel,
+      });
+      const res = await fetch('/api/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          action: 'send',
+          from: effectiveProfile?.default_from || effectiveProfile?.email || undefined,
+          to: [to],
+          subject: clEffectiveSubject.trim() || clDefaultSubject,
+          text,
+          html,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.ok === false) {
+        throw new Error(json.error || `Failed to send cover letter (HTTP ${res.status})`);
+      }
+      setCoverLetterSent({ to, id: json.id });
+      if (isInternalAdmin && linkedDeal && linkedDeal.stage === 'qualify') {
+        void advanceDealToDevelop();
+      }
+    } catch (err) {
+      setCoverLetterError(err?.message || 'Could not send email right now.');
+    } finally {
+      setCoverLetterSending(false);
+    }
+  };
+
   return (
     <div className="flex-1 min-h-0 flex flex-col w-full text-slate-100 selection:bg-cyan-500/30">
       {/* Single Compact Document Header Bar (L3 navigation stays strictly in the Left Rail) */}
@@ -816,6 +1085,660 @@ export default function RecruiterWorkspacePage() {
                   </div>
                 </div>
               </>
+            )}
+
+            {/* TAB 1B: Cover Letter Form View driven by L4 (?section=picture|contacts|body); Live Doc Preview in Right Pane */}
+            {activeTab === 'cover-letter' && (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold text-white capitalize">
+                      Cover Letter — {coverLetterSection}
+                    </h2>
+                    <p className="text-xs text-slate-400">
+                      {coverLetterSection === 'picture' &&
+                        'Photo, name, title, QR code, and sidebar theme (Supabase candidate_profile).'}
+                      {coverLetterSection === 'contacts' &&
+                        'Address, phone, email, social links, and citizenship (Supabase candidate_profile).'}
+                      {coverLetterSection === 'body' &&
+                        'Role, recruiter name, company (optional), date, and cover letter message.'}
+                    </p>
+                  </div>
+                  <div className="inline-flex items-center rounded-lg border border-white/10 bg-white/[0.03] p-0.5 text-[11px]">
+                    {[
+                      { id: 'picture', label: 'Picture' },
+                      { id: 'contacts', label: 'Contacts' },
+                      { id: 'body', label: 'Body' },
+                    ].map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => setCoverLetterSection(s.id)}
+                        className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
+                          coverLetterSection === s.id
+                            ? 'bg-cyan-400/20 text-cyan-200'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* L4 SECTION 1: PICTURE */}
+                {coverLetterSection === 'picture' && (
+                  <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 sm:p-5 space-y-4">
+                    <div className="flex items-center gap-4">
+                      <div
+                        className="w-20 h-20 rounded-full p-1 shrink-0 shadow-lg"
+                        style={{ backgroundColor: effectiveProfile?.sidebar_accent_color || '#6b2d8b' }}
+                      >
+                        {effectiveProfile?.avatar_url ? (
+                          <img
+                            src={effectiveProfile.avatar_url}
+                            alt={effectiveProfile?.full_name || 'Candidate'}
+                            className="w-full h-full rounded-full object-cover object-top border-2"
+                            style={{ borderColor: effectiveProfile?.sidebar_color || '#381850' }}
+                          />
+                        ) : (
+                          <div className="w-full h-full rounded-full bg-slate-800 flex items-center justify-center text-sm font-bold text-white">
+                            {(effectiveProfile?.full_name || 'C').slice(0, 2).toUpperCase()}
+                          </div>
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-white truncate">
+                          {effectiveProfile?.full_name || 'Candidate Profile'}
+                        </div>
+                        <div className="text-xs text-slate-400 truncate">
+                          {effectiveProfile?.headline_title || 'Platform Architect'}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 mt-1 truncate">
+                          Supabase: candidate_profile / {candidateProfile?.slug || '—'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {isInternalAdmin ? (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">Full Name</label>
+                            <input
+                              type="text"
+                              value={effectiveProfile?.full_name || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, full_name: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">Headline Title</label>
+                            <input
+                              type="text"
+                              value={effectiveProfile?.headline_title || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, headline_title: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-300 mb-1">Profile Picture URL</label>
+                          <input
+                            type="text"
+                            value={effectiveProfile?.avatar_url || ''}
+                            onChange={(e) => setProfileDraft((p) => ({ ...p, avatar_url: e.target.value }))}
+                            placeholder="/jishnu-nath-headshot.jpg or https://..."
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-400"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-300 mb-1">QR Code Image URL</label>
+                          <input
+                            type="text"
+                            value={effectiveProfile?.qr_code_url || ''}
+                            onChange={(e) => setProfileDraft((p) => ({ ...p, qr_code_url: e.target.value }))}
+                            placeholder="/jishnu-nath-qr.png or https://..."
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-400"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">Sidebar Color</label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="color"
+                                value={effectiveProfile?.sidebar_color || '#381850'}
+                                onChange={(e) => setProfileDraft((p) => ({ ...p, sidebar_color: e.target.value }))}
+                                className="h-8 w-10 rounded border border-white/15 bg-transparent cursor-pointer"
+                              />
+                              <input
+                                type="text"
+                                value={effectiveProfile?.sidebar_color || '#381850'}
+                                onChange={(e) => setProfileDraft((p) => ({ ...p, sidebar_color: e.target.value }))}
+                                className="flex-1 rounded-lg bg-slate-900/90 border border-white/15 px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-cyan-400"
+                              />
+                            </div>
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">Photo Ring Color</label>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="color"
+                                value={effectiveProfile?.sidebar_accent_color || '#6b2d8b'}
+                                onChange={(e) =>
+                                  setProfileDraft((p) => ({ ...p, sidebar_accent_color: e.target.value }))
+                                }
+                                className="h-8 w-10 rounded border border-white/15 bg-transparent cursor-pointer"
+                              />
+                              <input
+                                type="text"
+                                value={effectiveProfile?.sidebar_accent_color || '#6b2d8b'}
+                                onChange={(e) =>
+                                  setProfileDraft((p) => ({ ...p, sidebar_accent_color: e.target.value }))
+                                }
+                                className="flex-1 rounded-lg bg-slate-900/90 border border-white/15 px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-cyan-400"
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        {profileSaveError && (
+                          <div className="rounded-lg border border-red-500/35 bg-red-500/10 p-2.5 text-xs text-red-200">
+                            {profileSaveError}
+                          </div>
+                        )}
+                        {profileSavedMsg && (
+                          <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-2.5 text-xs text-emerald-200 flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                            <span>{profileSavedMsg}</span>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={handleSaveProfileToSupabase}
+                            disabled={savingProfile || !hasProfileDraft}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 text-slate-950 font-bold text-xs transition cursor-pointer"
+                          >
+                            {savingProfile ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                            {savingProfile ? 'Saving...' : 'Save to Supabase'}
+                          </button>
+                          {hasProfileDraft && (
+                            <button
+                              type="button"
+                              onClick={() => setProfileDraft({})}
+                              className="px-3 py-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-xs text-slate-300 transition cursor-pointer"
+                            >
+                              Discard Changes
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="text-xs text-slate-300 space-y-2 pt-1">
+                        <p>Profile identity and visual header loaded live from CloudBaud Supabase.</p>
+                        <button
+                          type="button"
+                          onClick={handlePrintCoverLetterDoc}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-xs transition cursor-pointer"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          Print / Save 1-Page PDF
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* L4 SECTION 2: CONTACTS */}
+                {coverLetterSection === 'contacts' && (
+                  <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 sm:p-5 space-y-3.5">
+                    {isInternalAdmin ? (
+                      <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">Address Line 1</label>
+                            <input
+                              type="text"
+                              value={effectiveProfile?.address_line1 || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, address_line1: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">Address Line 2</label>
+                            <input
+                              type="text"
+                              value={effectiveProfile?.address_line2 || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, address_line2: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">Phone Label</label>
+                            <input
+                              type="text"
+                              value={effectiveProfile?.phone_label || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, phone_label: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">Phone Number</label>
+                            <input
+                              type="text"
+                              value={effectiveProfile?.phone_display || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, phone_display: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">Email</label>
+                            <input
+                              type="email"
+                              value={effectiveProfile?.email || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, email: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">Citizenship</label>
+                            <input
+                              type="text"
+                              value={effectiveProfile?.citizenship || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, citizenship: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">LinkedIn Handle</label>
+                            <input
+                              type="text"
+                              value={effectiveProfile?.linkedin_handle || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, linkedin_handle: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">LinkedIn URL</label>
+                            <input
+                              type="url"
+                              value={effectiveProfile?.linkedin_url || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, linkedin_url: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">Website Label</label>
+                            <input
+                              type="text"
+                              value={effectiveProfile?.website_label || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, website_label: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">Website URL</label>
+                            <input
+                              type="url"
+                              value={effectiveProfile?.website_url || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, website_url: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">GitHub Handle</label>
+                            <input
+                              type="text"
+                              value={effectiveProfile?.github_handle || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, github_handle: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-300 mb-1">GitHub URL</label>
+                            <input
+                              type="url"
+                              value={effectiveProfile?.github_url || ''}
+                              onChange={(e) => setProfileDraft((p) => ({ ...p, github_url: e.target.value }))}
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-400"
+                            />
+                          </div>
+                        </div>
+
+                        {profileSaveError && (
+                          <div className="rounded-lg border border-red-500/35 bg-red-500/10 p-2.5 text-xs text-red-200">
+                            {profileSaveError}
+                          </div>
+                        )}
+                        {profileSavedMsg && (
+                          <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-2.5 text-xs text-emerald-200 flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                            <span>{profileSavedMsg}</span>
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={handleSaveProfileToSupabase}
+                            disabled={savingProfile || !hasProfileDraft}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 text-slate-950 font-bold text-xs transition cursor-pointer"
+                          >
+                            {savingProfile ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                            {savingProfile ? 'Saving...' : 'Save to Supabase'}
+                          </button>
+                          {hasProfileDraft && (
+                            <button
+                              type="button"
+                              onClick={() => setProfileDraft({})}
+                              className="px-3 py-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-xs text-slate-300 transition cursor-pointer"
+                            >
+                              Discard Changes
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="space-y-2.5 text-xs">
+                        {effectiveProfile?.email && (
+                          <div className="flex justify-between gap-2 pb-2 border-b border-white/10">
+                            <span className="text-slate-400">Email</span>
+                            <a href={`mailto:${effectiveProfile.email}`} className="text-cyan-300 underline">
+                              {effectiveProfile.email}
+                            </a>
+                          </div>
+                        )}
+                        {effectiveProfile?.phone_display && (
+                          <div className="flex justify-between gap-2 pb-2 border-b border-white/10">
+                            <span className="text-slate-400">Phone</span>
+                            <a href={effectiveProfile.phone_href || `tel:${effectiveProfile.phone_display}`} className="text-white">
+                              {effectiveProfile.phone_display}
+                            </a>
+                          </div>
+                        )}
+                        {(effectiveProfile?.address_line1 || effectiveProfile?.address_line2) && (
+                          <div className="flex justify-between gap-2 pb-2 border-b border-white/10">
+                            <span className="text-slate-400">Location</span>
+                            <span className="text-slate-200 text-right">
+                              {[effectiveProfile.address_line1, effectiveProfile.address_line2].filter(Boolean).join(', ')}
+                            </span>
+                          </div>
+                        )}
+                        {effectiveProfile?.citizenship && (
+                          <div className="flex justify-between gap-2">
+                            <span className="text-slate-400">Citizenship</span>
+                            <span className="text-slate-200">{effectiveProfile.citizenship}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* L4 SECTION 3: BODY */}
+                {coverLetterSection === 'body' && (
+                  isInternalAdmin ? (
+                    <form
+                      onSubmit={handleSendCoverLetterFromForm}
+                      className="rounded-xl border border-white/10 bg-[#0b1120] p-4 sm:p-5 space-y-4"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-300 mb-1">Recruiter Name</label>
+                          <input
+                            type="text"
+                            value={cl.recruiterName}
+                            onChange={(e) =>
+                              setCoverLetterOverrides((prev) => ({ ...prev, recruiterName: e.target.value }))
+                            }
+                            placeholder="Hiring Manager"
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-300 mb-1">
+                            Recruiter Email <span className="text-slate-500 font-normal">(for send)</span>
+                          </label>
+                          <input
+                            type="email"
+                            value={coverLetterEmail}
+                            onChange={(e) => setCoverLetterEmail(e.target.value)}
+                            placeholder="recruiter@company.com"
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-300 mb-1">Role</label>
+                          <input
+                            type="text"
+                            value={cl.roleTitle}
+                            onChange={(e) =>
+                              setCoverLetterOverrides((prev) => ({ ...prev, roleTitle: e.target.value }))
+                            }
+                            placeholder="Target Role Title"
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-300 mb-1">
+                            Company Hiring For <span className="text-slate-500 font-normal">(optional)</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={cl.company}
+                            onChange={(e) =>
+                              setCoverLetterOverrides((prev) => ({ ...prev, company: e.target.value }))
+                            }
+                            placeholder="Leave blank if unknown / confidential"
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-300 mb-1">Date</label>
+                          <input
+                            type="date"
+                            value={cl.rawDate || getTodayIsoDate()}
+                            onChange={(e) =>
+                              setCoverLetterOverrides((prev) => ({ ...prev, date: e.target.value }))
+                            }
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-300 mb-1">Email Subject</label>
+                          <input
+                            type="text"
+                            value={clEffectiveSubject}
+                            onChange={(e) => setCoverLetterSubject(e.target.value)}
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                          />
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label className="text-xs font-semibold text-slate-300">Cover Letter Body</label>
+                          <div className="flex items-center gap-3">
+                            {coverLetterBody !== null && (
+                              <button
+                                type="button"
+                                onClick={() => setCoverLetterBody(null)}
+                                className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
+                              >
+                                Re-sync with parameters
+                              </button>
+                            )}
+                            {(Object.keys(coverLetterOverrides).length > 0 ||
+                              coverLetterBody !== null ||
+                              coverLetterSubject !== null) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCoverLetterOverrides({});
+                                  setCoverLetterBody(null);
+                                  setCoverLetterSubject(null);
+                                }}
+                                className="text-[11px] text-slate-400 hover:text-white cursor-pointer"
+                              >
+                                Reset defaults
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <textarea
+                          rows={9}
+                          value={clEffectiveBody}
+                          onChange={(e) => setCoverLetterBody(e.target.value)}
+                          className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2.5 text-xs text-white leading-relaxed focus:outline-none focus:border-cyan-400 resize-y"
+                        />
+                      </div>
+
+                      {coverLetterError && (
+                        <div className="rounded-lg border border-red-500/35 bg-red-500/10 p-2.5 text-xs text-red-200">
+                          {coverLetterError}
+                        </div>
+                      )}
+
+                      {coverLetterSent && (
+                        <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-3 text-xs text-emerald-200 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                          <span>
+                            Cover letter invite sent to{' '}
+                            <strong className="font-mono text-white">{coverLetterSent.to}</strong>.
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <button
+                          type="submit"
+                          disabled={coverLetterSending}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-60 text-slate-950 font-bold text-xs transition cursor-pointer"
+                        >
+                          {coverLetterSending ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
+                          )}
+                          {coverLetterSending ? 'Sending...' : 'Send Email Invite'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handleCopyPersonalizedCoverLink}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-cyan-400/35 bg-cyan-400/10 hover:bg-cyan-400/20 text-xs font-semibold text-cyan-200 transition cursor-pointer"
+                        >
+                          {copiedCoverLink ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          {copiedCoverLink ? 'Copied Link' : 'Copy Personalized Link'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handleCopyCoverLetterHtml}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-200 transition cursor-pointer"
+                        >
+                          {copiedCoverHtml ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                          {copiedCoverHtml ? 'Copied HTML' : 'Copy HTML'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={handlePrintCoverLetterDoc}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-200 transition cursor-pointer"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          Print / PDF
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="rounded-xl border border-white/10 bg-[#0b1120] p-5 space-y-4">
+                      <div className="space-y-2.5 text-xs">
+                        <div className="flex justify-between gap-2 pb-2 border-b border-white/10">
+                          <span className="text-slate-400">Addressed To</span>
+                          <span className="font-semibold text-white">{cl.salutationName}</span>
+                        </div>
+                        <div className="flex justify-between gap-2 pb-2 border-b border-white/10">
+                          <span className="text-slate-400">Role</span>
+                          <span className="font-semibold text-cyan-300 text-right">{cl.roleTitle}</span>
+                        </div>
+                        {cl.company && (
+                          <div className="flex justify-between gap-2 pb-2 border-b border-white/10">
+                            <span className="text-slate-400">Company</span>
+                            <span className="font-semibold text-white">{cl.company}</span>
+                          </div>
+                        )}
+                        <div className="flex justify-between gap-2">
+                          <span className="text-slate-400">Date</span>
+                          <span className="text-slate-200">{cl.dateLabel}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2 pt-2">
+                        <button
+                          type="button"
+                          onClick={handlePrintCoverLetterDoc}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-xs transition cursor-pointer"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          Print / Save 1-Page PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('schedule')}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-cyan-400/40 bg-cyan-400/10 hover:bg-cyan-400/20 text-cyan-200 font-semibold text-xs transition cursor-pointer"
+                        >
+                          <Calendar className="w-3.5 h-3.5" />
+                          Schedule Interview
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('alignment')}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-white/10 bg-white/5 hover:bg-white/10 text-slate-200 font-medium text-xs transition cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                          View 2-Page Resume
+                        </button>
+                      </div>
+                    </div>
+                  )
+                )}
+              </div>
             )}
 
             {/* TAB 2: Recruiter Q&A & Notes */}
@@ -1335,11 +2258,17 @@ export default function RecruiterWorkspacePage() {
                   </div>
                   <div className="px-4 sm:px-5 pb-5">
                     <div className="flex items-end justify-between gap-3 -mt-8 mb-3 relative z-10">
-                      <img
-                        src="/jishnu-nath-headshot.jpg"
-                        alt="Jishnu Nath"
-                        className="w-16 h-16 rounded-full border-4 border-[#0b1120] object-cover object-top shadow-lg bg-slate-900"
-                      />
+                      {candidateProfile?.avatar_url ? (
+                        <img
+                          src={candidateProfile.avatar_url}
+                          alt={candidateProfile?.full_name || 'Candidate'}
+                          className="w-16 h-16 rounded-full border-4 border-[#0b1120] object-cover object-top shadow-lg bg-slate-900"
+                        />
+                      ) : (
+                        <div className="w-16 h-16 rounded-full border-4 border-[#0b1120] bg-gradient-to-br from-[#0a66c2] to-cyan-400 flex items-center justify-center text-white font-extrabold text-lg shadow-lg">
+                          {(candidateProfile?.full_name || 'C').slice(0, 2).toUpperCase()}
+                        </div>
+                      )}
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0a66c2]/20 border border-[#0a66c2]/40 text-[11px] font-medium text-sky-300">
                         <Linkedin className="w-3 h-3" />
                         linkedin.com/in/jishnunath
@@ -1718,128 +2647,238 @@ export default function RecruiterWorkspacePage() {
           <GripVertical className="w-3 h-3 text-slate-400 group-hover:text-cyan-300 pointer-events-none" />
         </div>
 
-        {/* RIGHT EDITOR PANEL: Always Word / PDF Document Viewer + Ribbon */}
+        {/* RIGHT EDITOR PANEL: Cover Letter Doc Preview (when activeTab === 'cover-letter') OR Resume PDF Viewer */}
         <section
           className="flex-1 min-w-0 min-h-[560px] lg:min-h-0 flex flex-col overflow-hidden isolate"
           style={{ background: 'var(--bg-primary)' }}
         >
-          {/* Document Ribbon Bar (Zoom, Page Jump, Print, Copy URL) */}
-          <div
-            className="px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11px]"
-            style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
-          >
-            {/* Left Ribbon Group: Page Jump & Zoom */}
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <div className="inline-flex items-center rounded-md border border-white/10 bg-white/[0.03] overflow-hidden">
-                {[1, 2].map((pg) => (
+          {activeTab === 'cover-letter' ? (
+            <>
+              {/* Cover Letter Document Ribbon Bar */}
+              <div
+                className="px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11px]"
+                style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+              >
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-purple-400/30 bg-[#381850]/70 text-purple-200 font-semibold">
+                    <FileText className="w-3.5 h-3.5" />
+                    Cover Letter &bull; Page 1
+                  </span>
+
+                  <span className="h-4 w-px bg-white/10 mx-0.5 hidden sm:inline-block" />
+
+                  <div className="inline-flex items-center rounded-md border border-white/10 bg-white/[0.03] overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => setCoverLetterZoom((z) => Math.max(70, z - 10))}
+                      title="Zoom out"
+                      className="px-2 py-1 text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="px-2 py-1 font-mono text-slate-200 border-x border-white/10 min-w-[46px] text-center">
+                      {coverLetterZoom}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCoverLetterZoom((z) => Math.min(130, z + 10))}
+                      title="Zoom in"
+                      className="px-2 py-1 text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {coverLetterZoom !== 100 && (
+                    <button
+                      type="button"
+                      onClick={() => setCoverLetterZoom(100)}
+                      className="px-2 py-1 rounded-md border border-white/10 bg-white/[0.03] text-slate-300 hover:text-white transition cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
                   <button
-                    key={pg}
                     type="button"
-                    onClick={() => setPdfPage(pg)}
-                    className={`px-2 py-1 font-medium transition cursor-pointer ${
-                      pdfPage === pg
-                        ? 'bg-cyan-400/20 text-cyan-300'
-                        : 'text-slate-400 hover:text-white hover:bg-white/5'
+                    onClick={handlePrintCoverLetterDoc}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/10 text-slate-300 transition cursor-pointer"
+                    title="Print or Save Cover Letter as 1-Page PDF"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Print / PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyCoverLetterHtml}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/10 text-slate-300 transition cursor-pointer"
+                    title="Copy formatted HTML cover letter"
+                  >
+                    {copiedCoverHtml ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span className="hidden sm:inline">{copiedCoverHtml ? 'Copied' : 'Copy HTML'}</span>
+                  </button>
+                  {candidateProfile?.base_cover_letter_pdf_url && (
+                    <a
+                      href={candidateProfile.base_cover_letter_pdf_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/10 text-slate-300 transition"
+                      title="Open extracted base 1-page PDF"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Base PDF</span>
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              {/* Live Page-1 Cover Letter Document Canvas (strictly hydrated from Supabase candidate_profile) */}
+              <div className="flex-1 min-h-0 overflow-auto bg-[#1e2433] p-5 sm:p-7">
+                <div
+                  className="mx-auto transition-transform origin-top"
+                  style={{
+                    maxWidth: '740px',
+                    transform: `scale(${coverLetterZoom / 100})`,
+                    transformOrigin: 'top center',
+                  }}
+                >
+                  <CoverLetterDocument
+                    profile={effectiveProfile}
+                    role={role}
+                    dateLabel={cl.dateLabel}
+                    roleReLine={clRoleReLine}
+                    salutationName={cl.salutationName}
+                    paragraphs={clEffectiveParagraphs}
+                    workspaceUrl={clPersonalizedUrl}
+                    onSelectLinkedIn={() => setActiveTab('linkedin')}
+                    onSelectGitHub={() => setActiveTab('github')}
+                  />
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* Document Ribbon Bar (Zoom, Page Jump, Print, Copy URL) */}
+              <div
+                className="px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11px]"
+                style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+              >
+                {/* Left Ribbon Group: Page Jump & Zoom */}
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <div className="inline-flex items-center rounded-md border border-white/10 bg-white/[0.03] overflow-hidden">
+                    {[1, 2].map((pg) => (
+                      <button
+                        key={pg}
+                        type="button"
+                        onClick={() => setPdfPage(pg)}
+                        className={`px-2 py-1 font-medium transition cursor-pointer ${
+                          pdfPage === pg
+                            ? 'bg-cyan-400/20 text-cyan-300'
+                            : 'text-slate-400 hover:text-white hover:bg-white/5'
+                        }`}
+                      >
+                        Page {pg}
+                      </button>
+                    ))}
+                  </div>
+
+                  <span className="h-4 w-px bg-white/10 mx-0.5 hidden sm:inline-block" />
+
+                  <div className="inline-flex items-center rounded-md border border-white/10 bg-white/[0.03] overflow-hidden">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFitMode('custom');
+                        setPdfZoom((z) => Math.max(60, z - 15));
+                      }}
+                      title="Zoom out"
+                      className="px-2 py-1 text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="px-2 py-1 font-mono text-slate-200 border-x border-white/10 min-w-[46px] text-center">
+                      {fitMode === 'FitH' ? 'Fit' : `${pdfZoom}%`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFitMode('custom');
+                        setPdfZoom((z) => Math.min(200, z + 15));
+                      }}
+                      title="Zoom in"
+                      className="px-2 py-1 text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFitMode('FitH');
+                      setPdfZoom(100);
+                    }}
+                    className={`px-2 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                      fitMode === 'FitH'
+                        ? 'border-cyan-400/40 bg-cyan-400/15 text-cyan-300'
+                        : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white'
                     }`}
                   >
-                    Page {pg}
+                    Fit Width
                   </button>
-                ))}
+                </div>
+
+                {/* Right Ribbon Group: Print, Copy Link, Download */}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        pdfFrameRef.current?.contentWindow?.focus();
+                        pdfFrameRef.current?.contentWindow?.print();
+                      } catch {
+                        window.open(role.resumeUrl, '_blank', 'noopener,noreferrer');
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/10 text-slate-300 transition cursor-pointer"
+                    title="Print resume"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Print</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        const fullUrl = new URL(role.resumeUrl, window.location.origin).href;
+                        await navigator.clipboard.writeText(fullUrl);
+                        setCopiedPdfUrl(true);
+                        setTimeout(() => setCopiedPdfUrl(false), 1800);
+                      } catch {}
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/10 text-slate-300 transition cursor-pointer"
+                    title="Copy direct PDF URL"
+                  >
+                    {copiedPdfUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span className="hidden sm:inline">{copiedPdfUrl ? 'Copied' : 'PDF Link'}</span>
+                  </button>
+                </div>
               </div>
 
-              <span className="h-4 w-px bg-white/10 mx-0.5 hidden sm:inline-block" />
-
-              <div className="inline-flex items-center rounded-md border border-white/10 bg-white/[0.03] overflow-hidden">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFitMode('custom');
-                    setPdfZoom((z) => Math.max(60, z - 15));
-                  }}
-                  title="Zoom out"
-                  className="px-2 py-1 text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
-                >
-                  <ZoomOut className="w-3.5 h-3.5" />
-                </button>
-                <span className="px-2 py-1 font-mono text-slate-200 border-x border-white/10 min-w-[46px] text-center">
-                  {fitMode === 'FitH' ? 'Fit' : `${pdfZoom}%`}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFitMode('custom');
-                    setPdfZoom((z) => Math.min(200, z + 15));
-                  }}
-                  title="Zoom in"
-                  className="px-2 py-1 text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
+              {/* Embedded PDF Canvas */}
+              <div className="relative flex-1 min-h-0 bg-slate-950">
+                <iframe
+                  ref={pdfFrameRef}
+                  key={`${role.resumeUrl}-${pdfPage}-${fitMode}-${pdfZoom}`}
+                  title={`${role.company} Customized Resume`}
+                  src={`${role.resumeUrl}#page=${pdfPage}&${fitMode === 'FitH' ? 'view=FitH' : `zoom=${pdfZoom}`}`}
+                  className={`w-full h-full border-0 ${dragging ? 'pointer-events-none' : ''}`}
+                />
               </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setFitMode('FitH');
-                  setPdfZoom(100);
-                }}
-                className={`px-2 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer ${
-                  fitMode === 'FitH'
-                    ? 'border-cyan-400/40 bg-cyan-400/15 text-cyan-300'
-                    : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white'
-                }`}
-              >
-                Fit Width
-              </button>
-            </div>
-
-            {/* Right Ribbon Group: Print, Copy Link, Download */}
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  try {
-                    pdfFrameRef.current?.contentWindow?.focus();
-                    pdfFrameRef.current?.contentWindow?.print();
-                  } catch {
-                    window.open(role.resumeUrl, '_blank', 'noopener,noreferrer');
-                  }
-                }}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/10 text-slate-300 transition cursor-pointer"
-                title="Print resume"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Print</span>
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    const fullUrl = new URL(role.resumeUrl, window.location.origin).href;
-                    await navigator.clipboard.writeText(fullUrl);
-                    setCopiedPdfUrl(true);
-                    setTimeout(() => setCopiedPdfUrl(false), 1800);
-                  } catch {}
-                }}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/10 text-slate-300 transition cursor-pointer"
-                title="Copy direct PDF URL"
-              >
-                {copiedPdfUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span className="hidden sm:inline">{copiedPdfUrl ? 'Copied' : 'PDF Link'}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Embedded PDF Canvas */}
-          <div className="relative flex-1 min-h-0 bg-slate-950">
-            <iframe
-              ref={pdfFrameRef}
-              key={`${role.resumeUrl}-${pdfPage}-${fitMode}-${pdfZoom}`}
-              title={`${role.company} Customized Resume`}
-              src={`${role.resumeUrl}#page=${pdfPage}&${fitMode === 'FitH' ? 'view=FitH' : `zoom=${pdfZoom}`}`}
-              className={`w-full h-full border-0 ${dragging ? 'pointer-events-none' : ''}`}
-            />
-          </div>
+            </>
+          )}
         </section>
       </div>
 
@@ -1849,6 +2888,12 @@ export default function RecruiterWorkspacePage() {
           isOpen={inviteModalOpen}
           onClose={() => setInviteModalOpen(false)}
           role={role}
+          profile={effectiveProfile}
+          initialParams={resolveCoverLetterParams({
+            role,
+            searchParams,
+            overrides: coverLetterOverrides,
+          })}
           onInviteSent={() => {
             if (linkedDeal && linkedDeal.stage === 'qualify') {
               void advanceDealToDevelop();

@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { UnifiedInbox } from './UnifiedInbox';
 import { supabaseHub } from '@/shared/lib/supabase';
+import { L4_COUNTS_EVENT } from '@/shared/lib/synolicPrimitives';
 
 // RUNTIME CUSTOM FOLDERS: Set by cloudbaud.com at runtime, NOT by Synolic.Core.
 const PIPELINE_FOLDERS = [
@@ -48,6 +50,8 @@ const htmlToText = (html = '') =>
   html.replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
 export default function CloudBaudInboxPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeFolderId = searchParams.get('folder') || 'all';
   const [inbound, setInbound] = useState([]);
   const [outbound, setOutbound] = useState([]);
   const [triage, setTriage] = useState({}); // email_id -> pipeline_stage
@@ -184,28 +188,43 @@ export default function CloudBaudInboxPage() {
   };
 
   const counts = useMemo(() => {
-    const c = {};
-    for (const m of messages) c[m.folderId] = (c[m.folderId] || 0) + 1;
+    const c = { all: messages.length, inbox: 0 };
+    const inboxLeafs = new Set(['prospects', 'qualify', 'develop', 'solution', 'proof', 'applied', 'inbox_general']);
+    for (const f of PIPELINE_FOLDERS) {
+      if (f.id !== 'all' && f.id !== 'inbox') c[f.id] = 0;
+    }
+    for (const m of messages) {
+      const fid = (m.folderId || '').toLowerCase();
+      c[fid] = (c[fid] || 0) + 1;
+      if (inboxLeafs.has(fid)) c.inbox += 1;
+    }
     return c;
   }, [messages]);
 
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent(L4_COUNTS_EVENT, {
+        detail: { parentKey: 'l3_home_inbox', counts },
+      })
+    );
+  }, [counts]);
+
+  const activeFolderLabel =
+    PIPELINE_FOLDERS.find((f) => f.id === activeFolderId)?.label || 'All Mail';
+
   return (
-    <div>
-      <div className="flex items-center gap-2 px-4 py-2.5 bg-muted/30 border-b text-sm flex-wrap">
-        <button onClick={refresh} disabled={loading} className="px-3 py-1.5 rounded bg-primary text-primary-foreground disabled:opacity-50 text-sm font-medium">
+    <div className="flex flex-col h-full min-h-0">
+      <div className="flex items-center gap-2.5 px-4 py-2 bg-muted/30 border-b text-sm flex-wrap shrink-0">
+        <button onClick={refresh} disabled={loading} className="px-3 py-1 rounded bg-primary text-primary-foreground disabled:opacity-50 text-xs font-medium cursor-pointer">
           {loading ? '⟳ Syncing...' : '↻ Sync'}
         </button>
-        <span className="text-muted-foreground">
+        <span className="font-semibold text-sm">{activeFolderLabel}</span>
+        <span className="text-xs text-muted-foreground">
           {lastSync
-            ? `Live • Last sync: ${new Date(lastSync).toLocaleString()} • Inbox ${inbound.length} • Sent ${outbound.length}`
+            ? `Live • Last sync: ${new Date(lastSync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} • Inbox ${inbound.length} • Sent ${outbound.length}`
             : loading ? 'Loading from Resend...' : 'Not synced'}
         </span>
         {error && <span role="alert" className="text-destructive text-xs">{error}</span>}
-        <div className="flex gap-1 ml-2">
-          {PIPELINE_FOLDERS.filter((f) => ['prospects', 'qualify', 'develop', 'solution', 'proof'].includes(f.id)).map((f) => (
-            <span key={f.id} className="px-2 py-0.5 rounded-full bg-muted text-xs">{f.icon} {counts[f.id] || 0}</span>
-          ))}
-        </div>
       </div>
       <UnifiedInbox
         tenant="cloudbaud"
@@ -213,6 +232,9 @@ export default function CloudBaudInboxPage() {
         folders={PIPELINE_FOLDERS}
         messages={messages}
         title="cloudbaud.com"
+        activeFolderId={activeFolderId}
+        onFolderChange={(fid) => setSearchParams({ folder: fid })}
+        hideFolderSidebar={true}
         onSelect={loadDetail}
         onReply={handleReply}
         onDelete={(ids) => saveStage(ids, 'Deleted')}

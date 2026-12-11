@@ -15,6 +15,7 @@ export default function WorkspaceSwitcher({
   collapsed = false,
   appName = 'CloudBaud',
   variant = 'sidebar',
+  fallbackRoles = [],
 }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -24,10 +25,16 @@ export default function WorkspaceSwitcher({
   const [jobApps, setJobApps] = useState([]);
   const boxRef = useRef(null);
 
-  const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+  const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
+  const userRealRoles =
+    Array.isArray(user?.roles) && user.roles.length > 0
+      ? user.roles
+      : Array.isArray(fallbackRoles)
+        ? fallbackRoles
+        : [];
   const effectiveRoles = viewAs?.role
     ? [String(viewAs.role).trim().toLowerCase()]
-    : (Array.isArray(user?.roles) ? user.roles.map((r) => String(r || '').trim().toLowerCase()) : []);
+    : userRealRoles.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean);
   const isEffectiveAdmin = effectiveRoles.some((r) => ADMIN_ROLES.has(r));
   const isRecruiterView =
     effectiveRoles.includes('recruiter') || (!user && location.pathname.startsWith('/apply'));
@@ -45,7 +52,7 @@ export default function WorkspaceSwitcher({
     return () => {
       alive = false;
     };
-  }, [activeWorkspace, open]);
+  }, [activeWorkspace, open, viewAs?.role, viewAs?.workspace, user?.id]);
 
   useEffect(() => {
     const onDocClick = (e) => {
@@ -89,8 +96,8 @@ export default function WorkspaceSwitcher({
   const selectWorkspace = (slug) => {
     setOpen(false);
     if (!slug) {
-      if (viewAs?.role) stopViewAs();
       navigate('/collaboration');
+      if (viewAs?.role) stopViewAs();
       setTimeout(() => notifyNavUpdated(), 0);
       return;
     }

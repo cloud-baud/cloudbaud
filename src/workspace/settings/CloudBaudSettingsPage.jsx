@@ -213,7 +213,7 @@ export default function CloudBaudSettingsPage() {
 
   useEffect(() => {
     void loadWorkspaces();
-  }, [loadWorkspaces]);
+  }, [loadWorkspaces, viewAs?.role, viewAs?.workspace]);
 
   useEffect(() => {
     setViewAsRoleInput(viewAs?.role || '');
@@ -294,7 +294,7 @@ export default function CloudBaudSettingsPage() {
   const selectableRoles = useMemo(() => {
     const allRoles = data?.rolesCatalog || [];
     if (isAdmin) return allRoles;
-    const blocked = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+    const blocked = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
     return allRoles.filter((r) => !blocked.has(String(r.slug || '').toLowerCase()));
   }, [data?.rolesCatalog, isAdmin]);
 

@@ -137,7 +137,7 @@ export async function handleSettingsRequest({ method, headers, env = process.env
   }
 
   const isSysAdmin = caller.roles.includes('sys_admin') || caller.roles.includes('sysadmin');
-  const isAppAdmin = caller.roles.includes('app_admin') || caller.roles.includes('app_owner');
+  const isAppAdmin = caller.roles.includes('app_admin') || caller.roles.includes('app_owner') || caller.roles.includes('client_admin');
   const isAdmin = isSysAdmin || isAppAdmin;
   const breakGlassBlockedFromSpoke = isSysAdmin && !isAppAdmin;
 

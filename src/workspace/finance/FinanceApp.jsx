@@ -9,7 +9,7 @@ import Bookkeeping from './Bookkeeping';
 import InvitePage from './pages/InvitePage';
 import SynolicSectionView from '../collaboration/SynolicSectionView';
 
-const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
 
 // Relative routes: mounted at /collaboration/finance/* in the portal
 // (and at /finance/* on the standalone finance host).

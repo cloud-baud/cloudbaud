@@ -13,7 +13,7 @@
 import crypto from 'crypto';
 
 const ENTITY_TYPE = 'channel_connector';
-const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
 
 // ---------------------------------------------------------------------------
 // Provider catalog

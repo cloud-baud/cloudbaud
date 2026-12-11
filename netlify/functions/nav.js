@@ -131,13 +131,17 @@ function expandRoleAliases(callerRoles) {
   );
   if (roleSet.has('app_owner')) roleSet.add('app_admin');
   if (roleSet.has('app_admin')) roleSet.add('app_owner');
+  if (roleSet.has('client_admin')) {
+    roleSet.add('app_owner');
+    roleSet.add('app_admin');
+  }
   if (roleSet.has('sysadmin')) roleSet.add('sys_admin');
   if (roleSet.has('sys_admin')) roleSet.add('sysadmin');
   return roleSet;
 }
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
-const ADMIN_ROLE_SET = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+const ADMIN_ROLE_SET = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
 
 async function resolveOwnedWorkspaces(cfg, caller) {
   if (!caller?.email && !caller?.userId) return [];
@@ -223,6 +227,26 @@ async function fetchRoleL1Template(cfg, roleSlug) {
     const list = rule.l1_nav_keys || rule.l1_slugs || rule.allowed_l1 || rule.l1 || null;
     if (!Array.isArray(list) || list.length === 0) return null;
     return new Set(list.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean));
+  } catch {
+    return null;
+  }
+}
+
+async function fetchWorkspaceTargetRole(cfg, workspaceSlug) {
+  if (!workspaceSlug) return null;
+  try {
+    const res = await fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(APP_SLUG)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(workspaceSlug)}&is_active=eq.true&select=data&limit=1`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    );
+    if (!res.ok) return null;
+    const rows = await res.json();
+    const data = rows?.[0]?.data;
+    if (!data || typeof data !== 'object') return null;
+    const explicit = String(data.target_role || data.required_role || '').trim().toLowerCase();
+    if (explicit && SLUG_RE.test(explicit)) return explicit;
+    if (String(data.workspace_kind || '').trim().toLowerCase() === 'job_application') return 'recruiter';
+    return null;
   } catch {
     return null;
   }
@@ -405,7 +429,15 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
     const activeWorkspace = includeAll
       ? null
       : viewAs?.workspace || (rawHeaderWs && SLUG_RE.test(rawHeaderWs) ? rawHeaderWs : null);
-    const effectiveRoles = viewAs ? [viewAs.role] : caller.roles;
+    const workspaceTargetRole =
+      !includeAll && activeWorkspace ? await fetchWorkspaceTargetRole(cfg, activeWorkspace) : null;
+    // Even when logged in as app_owner / app_admin, viewing a workspace with a target role
+    // (e.g. a recruiter workspace) must show ONLY the nav tree for that target role.
+    const effectiveRoles = viewAs?.role
+      ? [viewAs.role]
+      : workspaceTargetRole
+        ? [workspaceTargetRole]
+        : caller.roles;
     const primaryRole = effectiveRoles[0] || null;
     const effectiveRoleSet = expandRoleAliases(effectiveRoles);
     const effectiveIsAdmin = effectiveRoleSet.has('app_admin') || effectiveRoleSet.has('sys_admin');
@@ -447,6 +479,7 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
         user: { email: caller.email, roles: effectiveRoles, realRoles: caller.roles },
         viewAs,
         activeWorkspace,
+        workspaceTargetRole,
         includeAll,
         count: items.length,
         items,

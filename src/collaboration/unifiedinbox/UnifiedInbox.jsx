@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 
 // Local replacement for the former Synolic.Core UnifiedInbox (removed in the Core restructure).
 // Props: folders, messages, title, onReply(msg, text), onDelete(ids), onMoveToStage(id, stage), onRefresh()
@@ -29,18 +29,31 @@ export function UnifiedInbox({
   folders = [],
   messages = [],
   title,
+  activeFolderId: controlledFolderId,
+  onFolderChange,
+  hideFolderSidebar = false,
   onReply,
   onDelete,
   onMoveToStage,
   onRefresh,
   onSelect,
 }) {
-  const [activeFolderId, setActiveFolderId] = useState(folders[0]?.id || 'all');
+  const [internalFolderId, setInternalFolderId] = useState(folders[0]?.id || 'all');
+  const activeFolderId = controlledFolderId ?? internalFolderId;
+  const setActiveFolderId = (fid) => {
+    setInternalFolderId(fid);
+    if (onFolderChange) onFolderChange(fid);
+  };
   const [selectedId, setSelectedId] = useState(null);
   const [checked, setChecked] = useState([]);
   const [search, setSearch] = useState('');
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    setSelectedId(null);
+    setChecked([]);
+  }, [activeFolderId]);
 
   const activeFolder = folders.find((f) => f.id === activeFolderId);
   const stageFolders = folders.filter((f) => f.stage);
@@ -94,27 +107,35 @@ export function UnifiedInbox({
   };
 
   return (
-    <div className="flex h-[calc(100vh-8rem)] border rounded-md overflow-hidden bg-background text-sm">
-      {/* Folders */}
-      <aside className="w-52 shrink-0 border-r bg-muted/20 overflow-y-auto">
-        {title && <div className="px-3 py-2 font-semibold border-b truncate">{title}</div>}
-        <nav className="py-1">
-          {folders.map((f) => (
-            <button
-              key={f.id}
-              onClick={() => { setActiveFolderId(f.id); setSelectedId(null); setChecked([]); }}
-              className={`w-full flex items-center gap-2 py-1.5 pr-3 text-left hover:bg-muted ${
-                f.parentId ? 'pl-7' : 'pl-3'
-              } ${activeFolderId === f.id ? 'bg-muted font-medium' : ''}`}
-            >
-              {f.color && <span className={`w-2 h-2 rounded-full ${f.color}`} />}
-              <span>{f.icon}</span>
-              <span className="flex-1 truncate">{f.label}</span>
-              <span className="text-xs text-muted-foreground">{counts[f.id] || 0}</span>
-            </button>
-          ))}
-        </nav>
-      </aside>
+    <div
+      className={
+        hideFolderSidebar
+          ? 'flex flex-1 min-h-0 overflow-hidden bg-background text-sm'
+          : 'flex h-[calc(100vh-8rem)] border rounded-md overflow-hidden bg-background text-sm'
+      }
+    >
+      {/* Folders (omitted when the shell's L4 pane owns folder navigation) */}
+      {!hideFolderSidebar && (
+        <aside className="w-52 shrink-0 border-r bg-muted/20 overflow-y-auto">
+          {title && <div className="px-3 py-2 font-semibold border-b truncate">{title}</div>}
+          <nav className="py-1">
+            {folders.map((f) => (
+              <button
+                key={f.id}
+                onClick={() => { setActiveFolderId(f.id); setSelectedId(null); setChecked([]); }}
+                className={`w-full flex items-center gap-2 py-1.5 pr-3 text-left hover:bg-muted ${
+                  f.parentId ? 'pl-7' : 'pl-3'
+                } ${activeFolderId === f.id ? 'bg-muted font-medium' : ''}`}
+              >
+                {f.color && <span className={`w-2 h-2 rounded-full ${f.color}`} />}
+                <span>{f.icon}</span>
+                <span className="flex-1 truncate">{f.label}</span>
+                <span className="text-xs text-muted-foreground">{counts[f.id] || 0}</span>
+              </button>
+            ))}
+          </nav>
+        </aside>
+      )}
 
       {/* Message list */}
       <section className="w-96 shrink-0 border-r flex flex-col">

@@ -186,6 +186,7 @@ function App() {
                       
                       {/* HUMAN UI - finished */}
                       <Route path="inbox" element={<CloudBaudInboxPage />} />
+                      <Route path=":workspaceSlug/inbox" element={<CloudBaudInboxPage />} />
                       <Route path="unifiedinbox" element={<Navigate to="/collaboration/inbox" replace />} />
                       <Route path="calendar" element={<WorkspaceCalendar />} />
                       <Route path=":workspaceSlug/calendar" element={<WorkspaceCalendar />} />

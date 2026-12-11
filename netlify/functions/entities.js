@@ -26,6 +26,7 @@ const PUBLIC_READ_ENTITY_TYPES = new Set([
   'jurisdiction',
   'naics_code',
   'job_application',
+  'candidate_profile',
 ]);
 const PUBLIC_WRITE_ENTITY_TYPES = new Set(['calendar_event']);
 const PUBLIC_EVENT_TYPES = new Set([
@@ -48,7 +49,7 @@ const OWNER_SCOPED_ENTITY_TYPES = new Set([
   'job_prospect',
 ]);
 const ADMIN_ONLY_ENTITY_TYPES = new Set(['row', 'table', 'column', 'workflow_checkpoint']);
-const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 
 const isAdmin = (caller) => Boolean(caller?.roles?.some((r) => ADMIN_ROLES.has(r)));

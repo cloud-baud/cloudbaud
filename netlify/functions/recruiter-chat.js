@@ -16,15 +16,20 @@ import {
   AI_SETTINGS_ENTITY_TYPE,
   RECRUITER_DOC_ENTITY_TYPE,
   RECRUITER_QA_ENTITY_TYPE,
+  RECRUITER_RATE_OFFER_EVENT_TYPE,
+  RECRUITER_RATE_POLICY_ENTITY_TYPE,
   createDefaultAiSettingsConfig,
+  evaluateRateNegotiation,
   filterKnowledgeForRole,
   formatRecruiterRagContextBlock,
   matchDeterministicRecruiterQa,
   mergeAiSettingsConfig,
+  normalizeRatePolicyEntity,
   normalizeRecruiterDocEntity,
   normalizeRecruiterQaEntity,
   resolveCapabilityRuntime,
   resolveDefaultBotName,
+  resolveRatePolicyForRole,
   retrieveRecruiterRagChunks,
   runOllamaChat,
   runRecruiterChatbotLoop,
@@ -129,7 +134,7 @@ async function fetchPublicJobApplication(cfg, appSlug, roleSlug) {
 
 async function fetchPublicRecruiterKnowledge(cfg, appSlug, roleSlug) {
   if (!cfg.spokeUrl || !cfg.spokeKey) {
-    return { qaItems: [], docItems: [] };
+    return { qaItems: [], docItems: [], ratePolicy: null };
   }
   const fetchType = async (entityType) => {
     try {
@@ -145,18 +150,20 @@ async function fetchPublicRecruiterKnowledge(cfg, appSlug, roleSlug) {
     }
   };
 
-  const [rawQa, rawDocs] = await Promise.all([
+  const [rawQa, rawDocs, rawRates] = await Promise.all([
     fetchType(RECRUITER_QA_ENTITY_TYPE),
     fetchType(RECRUITER_DOC_ENTITY_TYPE),
+    fetchType(RECRUITER_RATE_POLICY_ENTITY_TYPE),
   ]);
 
   return {
     qaItems: filterKnowledgeForRole(rawQa.map(normalizeRecruiterQaEntity), roleSlug),
     docItems: filterKnowledgeForRole(rawDocs.map(normalizeRecruiterDocEntity), roleSlug),
+    ratePolicy: resolveRatePolicyForRole(rawRates.map(normalizeRatePolicyEntity), roleSlug),
   };
 }
 
-async function appendAuditEvent(cfg, appSlug, entitySlug, actor, payload) {
+async function appendAuditEvent(cfg, appSlug, entitySlug, actor, payload, eventType = 'ai.recruiter.query') {
   if (!cfg.spokeUrl || !cfg.spokeKey) return;
   await fetch(`${cfg.spokeUrl}/rest/v1/events`, {
     method: 'POST',
@@ -165,7 +172,7 @@ async function appendAuditEvent(cfg, appSlug, entitySlug, actor, payload) {
       app_slug: appSlug,
       entity_type: 'recruiter_chatbot',
       entity_slug: entitySlug || 'recruiter-chat-widget',
-      event_type: 'ai.recruiter.query',
+      event_type: eventType,
       actor: actor || 'recruiter-visitor',
       payload: {
         ...payload,
@@ -319,6 +326,41 @@ export async function handleRecruiterChatRequest({ method = 'GET', url = '', hea
 
     const roleData = roleRow.data && typeof roleRow.data === 'object' ? roleRow.data : {};
     const recruiterBotName = String(roleData.bot_name || '').trim() || 'Recruiter Assistant';
+
+    // 1a-0. Deterministic server-side C2C rate negotiation (hard_floor never touches LLM)
+    if (knowledge.ratePolicy) {
+      const rateEval = evaluateRateNegotiation(latestUserMsg, knowledge.ratePolicy, {
+        candidateName: 'Jishnu',
+        roleTitle: roleData.roleTitle || roleData.title || roleRow.name,
+        company: roleData.company,
+      });
+      if (rateEval.matched && rateEval.reply) {
+        await appendAuditEvent(
+          cfg,
+          appSlug,
+          roleSlug,
+          'recruiter-visitor',
+          {
+            mode: 'public_role_room',
+            execution_mode: 'deterministic',
+            ...rateEval.auditPayload,
+          },
+          RECRUITER_RATE_OFFER_EVENT_TYPE
+        );
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            botName: recruiterBotName,
+            model: 'deterministic',
+            provider: 'synolic_primitives',
+            executionMode: 'deterministic',
+            reply: rateEval.reply,
+            toolsUsed: [`rate_negotiator:${rateEval.decision}`],
+          },
+        };
+      }
+    }
 
     // Include role-authored `roleData.faq` entries alongside Spoke `recruiter_qa`
     const inlineRoleFaq = (Array.isArray(roleData.faq) ? roleData.faq : [])

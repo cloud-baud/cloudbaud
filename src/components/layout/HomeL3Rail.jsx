@@ -28,6 +28,7 @@ import { supabase } from '@/shared/lib/supabase';
 function iconForNavKey(navKey, label) {
   const k = String(navKey || '').toLowerCase();
   const l = String(label || '').toLowerCase();
+  if (k.includes('cover_letter') || l.includes('cover letter')) return FileText;
   if (k.includes('inbox') || l.includes('inbox')) return MessageSquare;
   if (k.includes('finance') || k.includes('billing') || l.includes('finance')) return PieChart;
   if (k.includes('marketing') || l.includes('marketing')) return Megaphone;
@@ -50,6 +51,8 @@ export default function HomeL3Rail({
   onToggleL3,
   navItems = [],
   activeWorkspace = null,
+  effectiveRoles = [],
+  workspaceTargetRole = null,
 }) {
   const location = useLocation();
   const { user, viewAs } = useAuth();
@@ -60,11 +63,20 @@ export default function HomeL3Rail({
   const [workspaceMembers, setWorkspaceMembers] = useState([]);
 
   const userRoles = Array.isArray(user?.roles) ? user.roles.map((r) => String(r || '').toLowerCase()) : [];
-  const isAdminReal = userRoles.some((r) => ['app_admin', 'app_owner', 'sys_admin', 'sysadmin'].includes(r));
+  const effectiveRoleList = Array.isArray(effectiveRoles)
+    ? effectiveRoles.map((r) => String(r || '').toLowerCase()).filter(Boolean)
+    : [];
+  const isAdminReal = userRoles.some((r) => ['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin'].includes(r));
+  const resolvedTargetRole = String(
+    viewAs?.role || workspaceTargetRole || (location.pathname.startsWith('/apply') ? 'recruiter' : '')
+  )
+    .trim()
+    .toLowerCase();
   const isRecruiterView =
-    String(viewAs?.role || '').toLowerCase() === 'recruiter' ||
-    (!user && location.pathname.startsWith('/apply')) ||
+    resolvedTargetRole === 'recruiter' ||
+    effectiveRoleList.includes('recruiter') ||
     (!viewAs?.role && userRoles.includes('recruiter') && !isAdminReal);
+  const targetWsSlug = viewAs?.workspace || activeWorkspace || null;
 
   const base = activeWorkspace ? `/collaboration/${activeWorkspace}` : '/collaboration';
 
@@ -106,35 +118,38 @@ export default function HomeL3Rail({
     return () => {
       active = false;
     };
-  }, [activeWorkspace, user, isRecruiterView]);
+  }, [activeWorkspace, user, isRecruiterView, viewAs?.role, viewAs?.workspace]);
 
-  // Role-filtered Operations shortcuts hydrated strictly from navItems (zero hardcoded access)
+  // Role-filtered Operations / Application shortcuts hydrated strictly from navItems (zero hardcoded access)
   const operationsShortcuts = useMemo(() => {
     const out = [];
     const seen = new Set();
 
-    const wantedKeys = [
-      'hub_finance',
-      'app_marketing',
-      'app_sales',
-      'hub_engineering',
-      'ops_legal',
-      'ops_hr',
-      'app_infra',
-    ];
-    for (const key of wantedKeys) {
-      const match = navItems.find((n) => n.nav_key === key);
-      if (!match || seen.has(match.nav_key)) continue;
-      seen.add(match.nav_key);
-      out.push({
-        id: match.id,
-        label: match.label,
-        href: match.href,
-        icon: iconForNavKey(match.nav_key, match.label),
-      });
+    // When viewing a target-role recruiter workspace (even as app_owner), show ONLY L3 Application items from the menu tree.
+    if (!isRecruiterView) {
+      const wantedKeys = [
+        'hub_finance',
+        'app_marketing',
+        'app_sales',
+        'hub_engineering',
+        'ops_legal',
+        'ops_hr',
+        'app_infra',
+      ];
+      for (const key of wantedKeys) {
+        const match = navItems.find((n) => n.nav_key === key);
+        if (!match || seen.has(match.nav_key)) continue;
+        seen.add(match.nav_key);
+        out.push({
+          id: match.id,
+          label: match.label,
+          href: match.href,
+          icon: iconForNavKey(match.nav_key, match.label),
+        });
+      }
     }
 
-    // Also include role-filtered L3 items explicitly parented under hub_home (excluding retired Inbox, Application & Resume, and About & Contact)
+    // Include role-filtered L3 items explicitly parented under hub_home (excluding retired Inbox, Application & Resume, and About & Contact)
     const homeChildren = navItems
       .filter(
         (n) =>
@@ -148,20 +163,25 @@ export default function HomeL3Rail({
       .sort((a, b) => Number(a.rank ?? 100) - Number(b.rank ?? 100));
     for (const item of homeChildren) {
       seen.add(item.nav_key);
+      const href =
+        targetWsSlug && typeof item.href === 'string' && item.href.startsWith('/apply/')
+          ? item.href.replace(/^\/apply\/[^/?#]+/i, `/apply/${targetWsSlug}`)
+          : item.href;
       out.push({
         id: item.id,
         label: item.label,
-        href: item.href,
+        href,
         section: item.section || null,
         icon: iconForNavKey(item.nav_key, item.label),
       });
     }
     return out;
-  }, [navItems]);
+  }, [navItems, isRecruiterView, targetWsSlug]);
 
   const overviewItems = useMemo(() => {
     return [
       { id: 'ov_feed', label: 'My Feed', href: base, icon: FileText },
+      { id: 'ov_inbox', label: 'Unified Inbox', href: `${base}/inbox`, icon: Mail },
       { id: 'ov_cal', label: 'Calendar', href: `${base}/calendar`, icon: Calendar },
       { id: 'ov_net', label: 'My Network', href: '/collaboration/directory', icon: Users },
     ];
@@ -209,22 +229,25 @@ export default function HomeL3Rail({
         >
           <PanelLeftOpen className="w-4 h-4" />
         </button>
-        <Link
-          to="/settings/profile/account-info"
-          title="Create New"
-          className="p-1.5 rounded-lg"
-          style={{ background: 'var(--accent)', color: 'var(--accent-fg, #ffffff)' }}
-        >
-          <Plus className="w-4 h-4" />
-        </Link>
-        {overviewItems.map((it) => {
-          const Icon = it.icon;
-          return (
-            <Link key={it.id} to={it.href} title={it.label} className="p-1.5 rounded">
-              <Icon className="w-4 h-4" />
-            </Link>
-          );
-        })}
+        {!isRecruiterView && (
+          <Link
+            to="/settings/profile/account-info"
+            title="Create New"
+            className="p-1.5 rounded-lg"
+            style={{ background: 'var(--accent)', color: 'var(--accent-fg, #ffffff)' }}
+          >
+            <Plus className="w-4 h-4" />
+          </Link>
+        )}
+        {!isRecruiterView &&
+          overviewItems.map((it) => {
+            const Icon = it.icon;
+            return (
+              <Link key={it.id} to={it.href} title={it.label} className="p-1.5 rounded">
+                <Icon className="w-4 h-4" />
+              </Link>
+            );
+          })}
         {operationsShortcuts.map((it) => {
           const Icon = it.icon;
           return (
@@ -417,7 +440,7 @@ export default function HomeL3Rail({
             ? workspaces.filter((w) => w.workspace_kind === 'job_application')
             : jobApps
           )
-            .filter((app) => !isRecruiterView || !viewAs?.workspace || app.slug === viewAs.workspace)
+            .filter((app) => !isRecruiterView || !targetWsSlug || app.slug === targetWsSlug)
             .map((app) => {
               const href = app.route || `/apply/${app.slug}`;
               const active = location.pathname === href;
@@ -466,8 +489,8 @@ export default function HomeL3Rail({
             {(() => {
               const targetApplyPath = location.pathname.startsWith('/apply/')
                 ? location.pathname
-                : viewAs?.workspace
-                  ? `/apply/${viewAs.workspace}`
+                : targetWsSlug
+                  ? `/apply/${targetWsSlug}`
                   : jobApps[0]?.slug
                     ? `/apply/${jobApps[0].slug}`
                     : null;

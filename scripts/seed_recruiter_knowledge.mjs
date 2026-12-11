@@ -105,6 +105,29 @@ function buildRows() {
     });
   }
 
+  for (const rp of Array.isArray(raw.rate_policies) ? raw.rate_policies : []) {
+    if (!rp?.slug) continue;
+    rows.push({
+      app_slug: APP_SLUG,
+      entity_type: 'recruiter_rate_policy',
+      slug: String(rp.slug).trim().toLowerCase(),
+      name: String(rp.name || rp.slug).trim(),
+      status: 'active',
+      is_active: true,
+      data: {
+        currency: String(rp.currency || 'USD').toUpperCase(),
+        target_rate: Number(rp.target_rate || 140),
+        target_range_high: Number(rp.target_range_high || 155),
+        preferred_min: Number(rp.preferred_min || 125),
+        hard_floor: Number(rp.hard_floor || 115),
+        w2_discount_pct: Number(rp.w2_discount_pct ?? 12),
+        tradeoffs: Array.isArray(rp.tradeoffs) ? rp.tradeoffs : [],
+        role_slugs: Array.isArray(rp.role_slugs) ? rp.role_slugs.map((s) => String(s).toLowerCase()) : [],
+        category: 'Rate Policy (Server-Only)',
+      },
+    });
+  }
+
   if (resumePath) {
     const text = fs.readFileSync(resumePath, 'utf8').trim();
     const baseName = path.basename(resumePath);

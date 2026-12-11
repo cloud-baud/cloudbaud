@@ -3,6 +3,7 @@ import { APP_SLUG, APP_DOMAIN } from './appConfig';
 import { getViewAsHeaders } from './viewAs';
 
 export const NAV_UPDATED_EVENT = 'synolic:nav_updated';
+export const L4_COUNTS_EVENT = 'synolic:l4_counts';
 export const TOPBAR_BRAND_SCREEN_SLUG = 'component-topbar-brand';
 export const DEFAULT_TOPBAR_SEARCH_SPEC = {
   widthPx: 436,
@@ -145,6 +146,79 @@ const PINNED_NAV_ROWS = [
       landing_page: '/inbox',
     },
   },
+  // L4 contextual folder & pipeline filters for Unified Inbox
+  {
+    id: 'pinned:l4_inbox_all',
+    slug: 'l4_inbox_all',
+    name: 'All Mail',
+    data: { nav_key: 'l4_inbox_all', label: 'All Mail', level: 4, rank: 10, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=all', icon: '📧', folder: 'all', group: 'Mailboxes' },
+  },
+  {
+    id: 'pinned:l4_inbox_inbox',
+    slug: 'l4_inbox_inbox',
+    name: 'Inbox',
+    data: { nav_key: 'l4_inbox_inbox', label: 'Inbox', level: 4, rank: 20, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=inbox', icon: '📥', folder: 'inbox', group: 'Mailboxes' },
+  },
+  {
+    id: 'pinned:l4_inbox_general',
+    slug: 'l4_inbox_general',
+    name: 'General',
+    data: { nav_key: 'l4_inbox_general', label: 'General', level: 4, rank: 30, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=inbox_general', icon: '✉️', folder: 'inbox_general', group: 'Mailboxes' },
+  },
+  {
+    id: 'pinned:l4_inbox_sent',
+    slug: 'l4_inbox_sent',
+    name: 'Sent',
+    data: { nav_key: 'l4_inbox_sent', label: 'Sent', level: 4, rank: 40, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=sent', icon: '📤', folder: 'sent', group: 'Mailboxes' },
+  },
+  {
+    id: 'pinned:l4_inbox_prospects',
+    slug: 'l4_inbox_prospects',
+    name: 'Prospects',
+    data: { nav_key: 'l4_inbox_prospects', label: 'Prospects', level: 4, rank: 50, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=prospects', icon: '🎯', color: 'bg-blue-500', folder: 'prospects', group: 'Pipeline' },
+  },
+  {
+    id: 'pinned:l4_inbox_qualify',
+    slug: 'l4_inbox_qualify',
+    name: 'Qualify',
+    data: { nav_key: 'l4_inbox_qualify', label: 'Qualify', level: 4, rank: 60, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=qualify', icon: '💰', color: 'bg-yellow-500', folder: 'qualify', group: 'Pipeline' },
+  },
+  {
+    id: 'pinned:l4_inbox_develop',
+    slug: 'l4_inbox_develop',
+    name: 'Develop',
+    data: { nav_key: 'l4_inbox_develop', label: 'Develop', level: 4, rank: 70, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=develop', icon: '📄', color: 'bg-orange-500', folder: 'develop', group: 'Pipeline' },
+  },
+  {
+    id: 'pinned:l4_inbox_solution',
+    slug: 'l4_inbox_solution',
+    name: 'Solution',
+    data: { nav_key: 'l4_inbox_solution', label: 'Solution', level: 4, rank: 80, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=solution', icon: '📅', color: 'bg-purple-500', folder: 'solution', group: 'Pipeline' },
+  },
+  {
+    id: 'pinned:l4_inbox_proof',
+    slug: 'l4_inbox_proof',
+    name: 'Proof',
+    data: { nav_key: 'l4_inbox_proof', label: 'Proof', level: 4, rank: 90, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=proof', icon: '🧪', color: 'bg-green-500', folder: 'proof', group: 'Pipeline' },
+  },
+  {
+    id: 'pinned:l4_inbox_applied',
+    slug: 'l4_inbox_applied',
+    name: 'Applied',
+    data: { nav_key: 'l4_inbox_applied', label: 'Applied', level: 4, rank: 100, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=applied', icon: '✅', color: 'bg-slate-500', folder: 'applied', group: 'Pipeline' },
+  },
+  {
+    id: 'pinned:l4_inbox_rejected',
+    slug: 'l4_inbox_rejected',
+    name: 'Rejected',
+    data: { nav_key: 'l4_inbox_rejected', label: 'Rejected', level: 4, rank: 110, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=rejected', icon: '❌', folder: 'rejected', group: 'Archive' },
+  },
+  {
+    id: 'pinned:l4_inbox_deleted',
+    slug: 'l4_inbox_deleted',
+    name: 'Deleted',
+    data: { nav_key: 'l4_inbox_deleted', label: 'Deleted', level: 4, rank: 120, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=deleted', icon: '🗑️', folder: 'deleted', group: 'Archive' },
+  },
 ];
 
 function ensurePinnedNavRows(rows) {
@@ -221,6 +295,8 @@ const RESERVED_COLLAB_SEGMENTS = new Set([
 
 export function detectWorkspaceFromPath(pathname) {
   const p = String(pathname || (typeof window !== 'undefined' ? window.location.pathname : '') || '');
+  const applyMatch = p.match(/^\/apply\/([a-z0-9][a-z0-9_-]{1,63})(?:\/|$)/i);
+  if (applyMatch) return applyMatch[1].toLowerCase();
   const m = p.match(/^\/collaboration\/([a-z0-9][a-z0-9_-]{1,63})(?:\/|$)/i);
   if (!m) return null;
   const seg = m[1].toLowerCase();
@@ -230,13 +306,13 @@ export function detectWorkspaceFromPath(pathname) {
 /**
  * Reads role-filtered canonical nav_item primitives from Spoke saas.entities via /api/nav.
  */
-export async function readNavContext({ includeAll = false } = {}) {
+export async function readNavContext({ includeAll = false, workspaceSlug = null } = {}) {
   const token = await getBearerToken();
   if (!token) {
     return { items: [], user: null, source: 'unauthenticated' };
   }
 
-  const urlWs = includeAll ? null : detectWorkspaceFromPath();
+  const urlWs = includeAll ? null : (workspaceSlug || detectWorkspaceFromPath());
   const qs = includeAll ? '?includeAll=1' : '';
   const res = await fetch(`/api/nav${qs}`, {
     headers: {
@@ -259,6 +335,7 @@ export async function readNavContext({ includeAll = false } = {}) {
     user: json.user || null,
     viewAs: json.viewAs || null,
     activeWorkspace,
+    workspaceTargetRole: json.workspaceTargetRole || null,
     topbarScreen: json.topbarScreen || null,
     source: json.source || 'saas.entities',
   };

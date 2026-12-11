@@ -364,7 +364,7 @@ const WorkspaceDashboardEntry = () => {
     const { user, viewAs } = useAuth();
     const effectiveRole = String(viewAs?.role || '').toLowerCase();
     const userRoles = Array.isArray(user?.roles) ? user.roles.map((r) => String(r || '').toLowerCase()) : [];
-    const isAdminReal = userRoles.some((r) => ['app_admin', 'app_owner', 'sys_admin', 'sysadmin'].includes(r));
+    const isAdminReal = userRoles.some((r) => ['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin'].includes(r));
 
     if (effectiveRole === 'recruiter' || (!effectiveRole && userRoles.includes('recruiter') && !isAdminReal)) {
         const targetSlug = viewAs?.workspace || 'wtw-ai-architect';

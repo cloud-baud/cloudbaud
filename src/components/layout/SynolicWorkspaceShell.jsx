@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Eye,
   GitBranch,
+  Home,
   Key,
   LayoutDashboard,
   LogOut,
@@ -39,6 +40,7 @@ import CloudBaudLogo from '@/components/common/CloudBaudLogo';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import {
   DEFAULT_TOPBAR_SEARCH_SPEC,
+  L4_COUNTS_EVENT,
   NAV_UPDATED_EVENT,
   TOPBAR_BRAND_SCREEN_SLUG,
   detectWorkspaceFromPath,
@@ -70,7 +72,7 @@ const SETTINGS_BLADE_ICONS = {
 };
 
 const ADMIN_ONLY_BLADES = new Set(['channels', 'primitives', 'env', 'llm', 'cli']);
-const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
 
 const SETTINGS_CATEGORIES_FALLBACK = [
   {
@@ -350,6 +352,8 @@ export default function SynolicWorkspaceShell() {
 
   const [navItems, setNavItems] = useState([]);
   const [navUserRoles, setNavUserRoles] = useState([]);
+  const [navRealRoles, setNavRealRoles] = useState([]);
+  const [workspaceTargetRole, setWorkspaceTargetRole] = useState(null);
   const [navLoading, setNavLoading] = useState(true);
   const [lastSyncedLabel, setLastSyncedLabel] = useState(() => formatTimeWithZone());
   const [avatarMenuItems, setAvatarMenuItems] = useState([]);
@@ -433,19 +437,33 @@ export default function SynolicWorkspaceShell() {
 
   const avatarMenuRef = useRef(null);
 
+  const applyWorkspaceSlug = useMemo(() => {
+    const m = normalizePath(location.pathname).match(/^\/apply\/([^/]+)/i);
+    return m ? m[1] : null;
+  }, [location.pathname]);
+  const activeWorkspaceSlug = useMemo(
+    () => applyWorkspaceSlug || viewAs?.workspace || detectWorkspaceFromPath(location.pathname) || null,
+    [applyWorkspaceSlug, viewAs?.workspace, location.pathname]
+  );
+
   const navLoadedOnceRef = useRef(false);
+  const navRequestSeqRef = useRef(0);
 
   const loadPrimitives = useCallback(async () => {
+    const reqSeq = ++navRequestSeqRef.current;
     if (!navLoadedOnceRef.current) setNavLoading(true);
     try {
       const [navCtx, avatarPol, brand] = await Promise.all([
-        readNavContext(),
+        readNavContext({ workspaceSlug: activeWorkspaceSlug }),
         readAvatarMenuPolicy(),
         readAppBranding(),
       ]);
+      if (reqSeq !== navRequestSeqRef.current) return;
       setNavItems(navCtx.items || []);
       navLoadedOnceRef.current = true;
       setNavUserRoles(Array.isArray(navCtx.user?.roles) ? navCtx.user.roles : []);
+      setNavRealRoles(Array.isArray(navCtx.user?.realRoles) ? navCtx.user.realRoles : []);
+      setWorkspaceTargetRole(navCtx.workspaceTargetRole || null);
       if (navCtx.topbarScreen) {
         setSearchBoxSpec(extractTopbarSearchSpec(navCtx.topbarScreen));
         try {
@@ -459,9 +477,11 @@ export default function SynolicWorkspaceShell() {
       setBranding(brand);
       setLastSyncedLabel(formatTimeWithZone());
     } finally {
-      setNavLoading(false);
+      if (reqSeq === navRequestSeqRef.current) {
+        setNavLoading(false);
+      }
     }
-  }, [session?.access_token, user?.id]);
+  }, [session?.access_token, user?.id, activeWorkspaceSlug]);
 
   useEffect(() => {
     const onNavUpdated = () => void loadPrimitives();
@@ -560,18 +580,10 @@ export default function SynolicWorkspaceShell() {
   );
 
   const isApplyRoute = location.pathname.startsWith('/apply/');
-  const isRecruiterWorkspace = isApplyRoute || viewAs?.role === 'recruiter';
+  const isRecruiterWorkspace = isApplyRoute || viewAs?.role === 'recruiter' || workspaceTargetRole === 'recruiter';
   const defaultBotForRoute = isRecruiterWorkspace ? 'Recruiter Assistant' : 'Vidur AI';
   const [activeBotName, setActiveBotName] = useState(defaultBotForRoute);
   const [activeWorkspaceName, setActiveWorkspaceName] = useState('');
-  const applyWorkspaceSlug = useMemo(() => {
-    const m = normalizePath(location.pathname).match(/^\/apply\/([^/]+)/i);
-    return m ? m[1] : null;
-  }, [location.pathname]);
-  const activeWorkspaceSlug = useMemo(
-    () => applyWorkspaceSlug || viewAs?.workspace || detectWorkspaceFromPath(location.pathname) || null,
-    [applyWorkspaceSlug, viewAs?.workspace, location.pathname]
-  );
 
   useEffect(() => {
     void loadPrimitives();
@@ -758,6 +770,32 @@ export default function SynolicWorkspaceShell() {
   }, [activeL3, l4All]);
 
   const [lastClickedL4Label, setLastClickedL4Label] = useState('');
+  const [l4Counts, setL4Counts] = useState({});
+
+  useEffect(() => {
+    const onL4Counts = (e) => {
+      const counts = e?.detail?.counts;
+      if (counts && typeof counts === 'object') {
+        setL4Counts((prev) => ({ ...prev, ...counts }));
+      }
+    };
+    window.addEventListener(L4_COUNTS_EVENT, onL4Counts);
+    return () => window.removeEventListener(L4_COUNTS_EVENT, onL4Counts);
+  }, []);
+
+  const getL4ItemCount = useCallback(
+    (item) => {
+      if (!item) return undefined;
+      const fromLive =
+        l4Counts[item.nav_key] ??
+        (item.data?.folder ? l4Counts[item.data.folder] : undefined) ??
+        l4Counts[item.slug];
+      if (typeof fromLive === 'number') return fromLive;
+      const raw = item.count ?? item.meta?.count ?? item.data?.count;
+      return typeof raw === 'number' ? raw : undefined;
+    },
+    [l4Counts]
+  );
 
   useEffect(() => {
     setLastClickedL4Label('');
@@ -768,7 +806,7 @@ export default function SynolicWorkspaceShell() {
       if (!item) return '';
       const base = String(item.label || item.name || '').trim();
       if (!base) return '';
-      const count = item.count ?? item.meta?.count ?? item.data?.count;
+      const count = getL4ItemCount(item);
       return typeof count === 'number' && !base.endsWith(String(count))
         ? `${base} ${count.toLocaleString()}`
         : base;
@@ -908,8 +946,8 @@ export default function SynolicWorkspaceShell() {
           <button
             type="button"
             onClick={() => {
-              stopViewAs();
               navigate('/collaboration');
+              stopViewAs();
             }}
             className="px-2 py-0.5 rounded border text-xs font-medium cursor-pointer shrink-0 flex items-center gap-1"
             style={{
@@ -1008,6 +1046,7 @@ export default function SynolicWorkspaceShell() {
                 variant="topbar"
                 activeWorkspace={activeWorkspaceSlug}
                 appName={branding.name}
+                fallbackRoles={navRealRoles.length > 0 ? navRealRoles : navUserRoles}
               />
               <span
                 className="h-4 w-px shrink-0"
@@ -1185,7 +1224,54 @@ export default function SynolicWorkspaceShell() {
           }}
         >
           <nav className="synolic-shell-nav flex items-center gap-1 overflow-x-auto no-scrollbar">
-            {activeL2Items.map((l2) => {
+            {isApplyRoute && applyWorkspaceSlug && (() => {
+              const isOnWorkspaceHome = activeL1?.nav_key === 'hub_home';
+              const hasOtherL2 = activeL2Items.some(
+                (item) => item.nav_key !== 'app_home_portal' && item.label !== 'Home Workspace'
+              );
+              return (
+                <>
+                  <Link
+                    to={`/apply/${applyWorkspaceSlug}`}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-semibold transition-all whitespace-nowrap"
+                    style={
+                      isOnWorkspaceHome
+                        ? {
+                            fontSize: 'var(--font-l2-size, 14px)',
+                            color: 'var(--accent)',
+                            background: 'var(--accent-soft)',
+                            border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
+                          }
+                        : {
+                            fontSize: 'var(--font-l2-size, 14px)',
+                            color: 'var(--text-muted)',
+                          }
+                    }
+                    title={activeWorkspaceName ? `Back to ${activeWorkspaceName} Home` : 'Back to Workspace Home'}
+                  >
+                    <Home className="w-3.5 h-3.5 shrink-0" />
+                    <span>Home</span>
+                  </Link>
+                  {hasOtherL2 && (
+                    <span
+                      className="h-4 w-px mx-1 shrink-0"
+                      style={{ background: 'var(--border)' }}
+                      aria-hidden="true"
+                    />
+                  )}
+                </>
+              );
+            })()}
+            {activeL2Items
+              .filter(
+                (l2) =>
+                  !(
+                    isApplyRoute &&
+                    applyWorkspaceSlug &&
+                    (l2.nav_key === 'app_home_portal' || l2.label === 'Home Workspace')
+                  )
+              )
+              .map((l2) => {
               const isActive = activeL2?.id === l2.id;
               const isHomePortalTab = l2.nav_key === 'app_home_portal' || l2.label === 'Home Workspace';
               const tabLabel = isHomePortalTab && activeWorkspaceName ? activeWorkspaceName : l2.label;
@@ -1377,6 +1463,8 @@ export default function SynolicWorkspaceShell() {
               onToggleL3={toggleL3}
               navItems={navItems}
               activeWorkspace={activeWorkspaceSlug}
+              effectiveRoles={navUserRoles}
+              workspaceTargetRole={workspaceTargetRole}
             />
           ) : (
             <>
@@ -1624,39 +1712,77 @@ export default function SynolicWorkspaceShell() {
                         return normalizePath(location.pathname) === normalizePath(href);
                       };
                       const hasExactMatch = activeL4Items.some((item) => matchesItemHref(scopeApplyHref(item.href)));
+                      let lastGroup = null;
                       return activeL4Items.map((f, idx) => {
                         const scopedHref = scopeApplyHref(f.href);
                         const isMatched = matchesItemHref(scopedHref);
                         const isExact = isMatched || (!hasExactMatch && idx === 0);
+                        const count = getL4ItemCount(f);
+                        const group = f.data?.group || null;
+                        const showGroupHeader = Boolean(group && group !== lastGroup);
+                        if (group) lastGroup = group;
                         return (
-                          <Link
-                            key={f.id}
-                            to={scopedHref}
-                            onClick={() => {
-                              const count = f.count ?? f.meta?.count ?? f.data?.count;
-                              setLastClickedL4Label(
-                                typeof count === 'number' && !String(f.label || '').endsWith(String(count))
-                                  ? `${f.label} ${count.toLocaleString()}`
-                                  : String(f.label || '')
-                              );
-                            }}
-                            className="block px-2.5 py-1.5 rounded truncate"
-                            style={
-                              isExact
-                                ? {
-                                    fontSize: 'var(--font-l4-size, 12px)',
-                                    background: 'var(--accent-soft)',
-                                    color: 'var(--accent)',
-                                    fontWeight: 600,
+                          <React.Fragment key={f.id}>
+                            {showGroupHeader && (
+                              <div
+                                className={`px-2.5 pb-0.5 font-semibold uppercase tracking-wider ${idx === 0 ? 'pt-0.5' : 'pt-2.5'}`}
+                                style={{
+                                  fontSize: 'var(--font-meta-size, 10px)',
+                                  color: 'var(--text-muted)',
+                                }}
+                              >
+                                {group}
+                              </div>
+                            )}
+                            <Link
+                              to={scopedHref}
+                              onClick={() => {
+                                setLastClickedL4Label(
+                                  typeof count === 'number' && !String(f.label || '').endsWith(String(count))
+                                    ? `${f.label} ${count.toLocaleString()}`
+                                    : String(f.label || '')
+                                );
+                              }}
+                              className="flex items-center gap-2 px-2.5 py-1.5 rounded transition-colors"
+                              style={
+                                isExact
+                                  ? {
+                                      fontSize: 'var(--font-l4-size, 12px)',
+                                      background: 'var(--accent-soft)',
+                                      color: 'var(--accent)',
+                                      fontWeight: 600,
+                                    }
+                                  : {
+                                      fontSize: 'var(--font-l4-size, 12px)',
+                                      color: 'var(--text-secondary)',
+                                    }
+                              }
+                            >
+                              {f.data?.color && (
+                                <span className={`w-2 h-2 rounded-full shrink-0 ${f.data.color}`} />
+                              )}
+                              {f.icon && <span className="shrink-0 leading-none">{f.icon}</span>}
+                              <span className="truncate flex-1 min-w-0">{f.label}</span>
+                              {typeof count === 'number' && (
+                                <span
+                                  className="shrink-0 text-[11px] font-mono px-1.5 py-0.5 rounded-full leading-none"
+                                  style={
+                                    isExact
+                                      ? {
+                                          background: 'color-mix(in srgb, var(--accent) 18%, transparent)',
+                                          color: 'var(--accent)',
+                                        }
+                                      : {
+                                          background: 'color-mix(in srgb, currentColor 8%, transparent)',
+                                          color: 'var(--text-muted)',
+                                        }
                                   }
-                                : {
-                                    fontSize: 'var(--font-l4-size, 12px)',
-                                    color: 'var(--text-secondary)',
-                                  }
-                            }
-                          >
-                            {f.label}
-                          </Link>
+                                >
+                                  {count.toLocaleString()}
+                                </span>
+                              )}
+                            </Link>
+                          </React.Fragment>
                         );
                       });
                     })()}
