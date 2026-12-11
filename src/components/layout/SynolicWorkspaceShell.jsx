@@ -33,7 +33,17 @@ import {
   X,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
-import { BrandLogo, RecruiterChatWidget, ShellFooterStatusBar, useAppearance } from 'synolic.core/blueprints';
+import {
+  AI_SETTINGS_ENTITY_SLUG,
+  AI_SETTINGS_ENTITY_TYPE,
+  AI_SETTINGS_UPDATED_EVENT,
+  BrandLogo,
+  RecruiterChatWidget,
+  ShellFooterStatusBar,
+  SynolicChatPanel,
+  resolveDefaultBotName,
+  useAppearance,
+} from 'synolic.core/blueprints';
 import { ensureTimeZoneSuffix } from 'synolic.core/footer';
 import { GlobalSearchBox } from 'synolic.core/search';
 import CloudBaudLogo from '@/components/common/CloudBaudLogo';
@@ -241,7 +251,9 @@ function matchesRoute(pathname, href) {
 
 const VidurRightPane = ({
   workspaceId,
-  botName = 'Vidur AI',
+  botName = 'cloudbaudBOT',
+  onBotNameChange,
+  onMutationsApplied,
   onClose,
   width,
   isRecruiterWorkspace = false,
@@ -331,7 +343,15 @@ const VidurRightPane = ({
               quickPrompts={recruiterQuickPrompts}
             />
           ) : (
-            <OllamaChatPanel isOpen={true} variant="embedded" contextData={{ workspaceId }} />
+            <SynolicChatPanel
+              appSlug="cloudbaud"
+              title={botName}
+              contextLabel={roleContextLabel || workspaceId}
+              apiEndpoint="/api/ai/chat"
+              getAuthToken={getAuthToken}
+              onBotNameChange={onBotNameChange}
+              onMutationsApplied={onMutationsApplied}
+            />
           )
         ) : (
           <WorkspaceChat workspaceId={workspaceId} className="h-full" />
@@ -359,6 +379,42 @@ export default function SynolicWorkspaceShell() {
   const [avatarMenuItems, setAvatarMenuItems] = useState([]);
   const [branding, setBranding] = useState({ name: 'CloudBaud', domain: 'cloudbaud.com' });
   const [avatarOpen, setAvatarOpen] = useState(false);
+  const [liveProfile, setLiveProfile] = useState(() => ({
+    avatar_url:
+      user?.user_metadata?.avatar_url ||
+      (typeof window !== 'undefined' ? localStorage.getItem('cbdc_user_avatar_url') : null) ||
+      null,
+    full_name:
+      user?.user_metadata?.display_name ||
+      user?.user_metadata?.full_name ||
+      user?.full_name ||
+      (typeof window !== 'undefined' ? localStorage.getItem('cbdc_user_display_name') : null) ||
+      null,
+  }));
+
+  useEffect(() => {
+    setLiveProfile((prev) => ({
+      avatar_url: user?.user_metadata?.avatar_url ?? prev.avatar_url,
+      full_name:
+        user?.user_metadata?.display_name ||
+        user?.user_metadata?.full_name ||
+        user?.full_name ||
+        prev.full_name,
+    }));
+  }, [user?.user_metadata?.avatar_url, user?.user_metadata?.display_name, user?.user_metadata?.full_name, user?.full_name]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onProfileUpdated = (e) => {
+      const detail = e?.detail || {};
+      setLiveProfile((prev) => ({
+        avatar_url: 'avatar_url' in detail ? detail.avatar_url : prev.avatar_url,
+        full_name: 'full_name' in detail && detail.full_name ? detail.full_name : prev.full_name,
+      }));
+    };
+    window.addEventListener('synolic:profile_updated', onProfileUpdated);
+    return () => window.removeEventListener('synolic:profile_updated', onProfileUpdated);
+  }, []);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchBoxSpec, setSearchBoxSpec] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -581,7 +637,9 @@ export default function SynolicWorkspaceShell() {
 
   const isApplyRoute = location.pathname.startsWith('/apply/');
   const isRecruiterWorkspace = isApplyRoute || viewAs?.role === 'recruiter' || workspaceTargetRole === 'recruiter';
-  const defaultBotForRoute = isRecruiterWorkspace ? 'Recruiter Assistant' : 'Vidur AI';
+  const defaultBotForRoute = isRecruiterWorkspace
+    ? 'Recruiter Assistant'
+    : resolveDefaultBotName('cloudbaud', { domain: 'cloudbaud.com' });
   const [activeBotName, setActiveBotName] = useState(defaultBotForRoute);
   const [activeWorkspaceName, setActiveWorkspaceName] = useState('');
 
@@ -596,12 +654,28 @@ export default function SynolicWorkspaceShell() {
   }, [isApplyRoute, applyWorkspaceSlug]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onAiSettingsUpdated = (event) => {
+      const nextName = String(
+        event?.detail?.botName || event?.detail?.config?.capabilities?.chat?.botName || ''
+      ).trim();
+      if (nextName) {
+        setActiveBotName(nextName);
+      }
+    };
+    const onPrimitivesUpdated = () => {
+      void loadPrimitives();
+    };
+    window.addEventListener(AI_SETTINGS_UPDATED_EVENT, onAiSettingsUpdated);
+    window.addEventListener('synolic:primitives-updated', onPrimitivesUpdated);
+    return () => {
+      window.removeEventListener(AI_SETTINGS_UPDATED_EVENT, onAiSettingsUpdated);
+      window.removeEventListener('synolic:primitives-updated', onPrimitivesUpdated);
+    };
+  }, [loadPrimitives]);
+
+  useEffect(() => {
     const targetWs = activeWorkspaceSlug;
-    if (!targetWs) {
-      setActiveBotName(defaultBotForRoute);
-      setActiveWorkspaceName('');
-      return;
-    }
     let alive = true;
     const resolveDisplayName = (row) => {
       if (!row) return viewAs?.workspaceName || '';
@@ -609,19 +683,28 @@ export default function SynolicWorkspaceShell() {
       const company = String(row.company || '').trim();
       const roleTitle = String(row.roleTitle || row.role_title || '').trim();
       if (company && roleTitle) return `${company} — ${roleTitle}`;
-      return roleTitle || company || viewAs?.workspaceName || targetWs;
+      return roleTitle || company || viewAs?.workspaceName || targetWs || '';
     };
-    const fetchPromise = isApplyRoute
-      ? listSpokeEntities('job_application', { publicRead: true, slug: targetWs, limit: 1 })
-      : user
-        ? listSpokeEntities('workspace', { slug: targetWs, limit: 1 })
+    const wsFetch = !targetWs
+      ? Promise.resolve([])
+      : isApplyRoute
+        ? listSpokeEntities('job_application', { publicRead: true, slug: targetWs, limit: 1 })
+        : user
+          ? listSpokeEntities('workspace', { slug: targetWs, limit: 1 })
+          : Promise.resolve([]);
+    const aiProfileFetch =
+      !isRecruiterWorkspace && user
+        ? listSpokeEntities(AI_SETTINGS_ENTITY_TYPE, { slug: AI_SETTINGS_ENTITY_SLUG, limit: 1 }).catch(() => [])
         : Promise.resolve([]);
-    fetchPromise
-      .then((rows) => {
+
+    Promise.all([wsFetch, aiProfileFetch])
+      .then(([rows, aiRows]) => {
         if (!alive) return;
         const row = rows?.[0] || null;
-        const customBot = String(row?.bot_name || '').trim();
-        setActiveBotName(customBot || defaultBotForRoute);
+        const aiRow = aiRows?.[0] || null;
+        const wsCustomBot = String(row?.bot_name || '').trim();
+        const profileBot = String(aiRow?.capabilities?.chat?.botName || aiRow?.bot_name || '').trim();
+        setActiveBotName(wsCustomBot || profileBot || defaultBotForRoute);
         setActiveWorkspaceName(resolveDisplayName(row));
       })
       .catch(() => {
@@ -633,7 +716,7 @@ export default function SynolicWorkspaceShell() {
     return () => {
       alive = false;
     };
-  }, [activeWorkspaceSlug, defaultBotForRoute, isApplyRoute, user, viewAs?.workspaceName]);
+  }, [activeWorkspaceSlug, defaultBotForRoute, isApplyRoute, isRecruiterWorkspace, user, viewAs?.workspaceName]);
 
   const isSettingsRoute = matchesRoute(location.pathname, '/settings');
   const settingsSegments = normalizePath(location.pathname).split('/').filter(Boolean);
@@ -1130,14 +1213,14 @@ export default function SynolicWorkspaceShell() {
               }
               aria-label="Open avatar menu"
             >
-              {user?.user_metadata?.avatar_url ? (
+              {liveProfile.avatar_url ? (
                 <img
-                  src={user.user_metadata.avatar_url}
+                  src={liveProfile.avatar_url}
                   alt="User avatar"
                   className="h-full w-full object-cover"
                 />
               ) : (
-                getInitials(user)
+                getInitials(liveProfile.full_name ? { ...user, user_metadata: { ...user?.user_metadata, full_name: liveProfile.full_name } } : user)
               )}
             </button>
 
@@ -1158,7 +1241,7 @@ export default function SynolicWorkspaceShell() {
                   }}
                 >
                   <p className="font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                    {user?.user_metadata?.full_name || user?.full_name || branding.name}
+                    {liveProfile.full_name || user?.user_metadata?.full_name || user?.full_name || branding.name}
                   </p>
                   <div className="flex items-center justify-between gap-2 mt-0.5">
                     <p
@@ -1854,6 +1937,17 @@ export default function SynolicWorkspaceShell() {
             <VidurRightPane
               workspaceId={activeWorkspaceSlug || workspaceId}
               botName={activeBotName}
+              onBotNameChange={(nextName) => {
+                if (nextName && !isRecruiterWorkspace) setActiveBotName(nextName);
+              }}
+              onMutationsApplied={(mutations) => {
+                if (Array.isArray(mutations) && mutations.length > 0) {
+                  void loadPrimitives();
+                  if (mutations.some((m) => m.entity_type === 'theme_config')) {
+                    void appearance.refresh?.();
+                  }
+                }
+              }}
               width={rightWidth}
               isRecruiterWorkspace={isRecruiterWorkspace}
               isApplyRoute={isApplyRoute}

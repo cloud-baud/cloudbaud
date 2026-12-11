@@ -204,6 +204,35 @@ function cloudbaudNavApiPlugin(env) {
         }
       });
 
+      server.middlewares.use('/api/ai/chat', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          let body = null;
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            if (raw.trim()) body = JSON.parse(raw);
+          }
+          const mod = await server.ssrLoadModule('/netlify/functions/ai-chat.js');
+          const result = await mod.handleAiChatRequest({
+            method: req.method,
+            url: `/api/ai/chat${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            body,
+            env,
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'AI Chat API middleware error' }));
+        }
+      });
+
       server.middlewares.use('/api/ai/recruiter-chat', async (req, res, next) => {
         if (!req.url) return next();
         try {

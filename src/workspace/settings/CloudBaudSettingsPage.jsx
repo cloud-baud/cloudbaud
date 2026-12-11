@@ -21,7 +21,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { ThemeBrandingWorkspace } from 'synolic.core/blueprints';
+import { ProfileAvatarControl, ThemeBrandingWorkspace } from 'synolic.core/blueprints';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { supabaseHub } from '@/shared/lib/supabase';
 import { listSpokeEntities, saveSpokeEntity, updateSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
@@ -442,6 +442,20 @@ export default function CloudBaudSettingsPage() {
         {/* 1. Profile & Roles */}
         {activeBlade === 'profile' && (
           <div className="space-y-3">
+            {activeFilterObj.slug === 'account-info' && (
+              <div
+                className="p-4 rounded-xl border space-y-3"
+                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+              >
+                <ProfileAvatarControl
+                  supabaseHub={supabaseHub}
+                  name={data?.user?.fullName || user?.user_metadata?.full_name || user?.full_name}
+                  email={data?.user?.email || user?.email}
+                  cacheKeyPrefix="cbdc_user"
+                />
+              </div>
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
                 <div style={{ color: 'var(--text-muted)' }}>Account</div>

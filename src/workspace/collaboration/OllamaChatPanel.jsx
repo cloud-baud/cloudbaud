@@ -8,16 +8,22 @@ import AiControlPlane from './AiControlPlane';
 import { createContact } from '@/workspace/crm/contactsService';
 import { OLLAMA_BASE_URL, LOCAL_AGENT_URL } from '@/shared/lib/appConfig';
 import { useAuth } from '@/shared/contexts/AuthContext';
+import {
+    AI_SETTINGS_ENTITY_SLUG,
+    AI_SETTINGS_ENTITY_TYPE,
+    AI_SETTINGS_UPDATED_EVENT,
+} from 'synolic.core/blueprints';
+import { listSpokeEntities, saveSpokeEntity, updateSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
 
 const OLLAMA_BASE = OLLAMA_BASE_URL;
 const BRIDGE_ENDPOINT = LOCAL_AGENT_URL;
 
-function buildSystemPrompt(contextData) {
+function buildSystemPrompt(contextData, botName = 'cloudbaudBOT') {
     const hasInboxContext = Boolean(contextData?.inbox?.available && Array.isArray(contextData?.inbox?.messages));
 
     return {
         role: 'system',
-        content: `You are a helpful AI assistant embedded in CloudBaud, a professional workspace application.
+        content: `You are ${botName}, a helpful AI assistant embedded in CloudBaud, a professional workspace application.
 
 WHAT YOU CAN DO:
 - Answer questions about code, business, finance, and general topics.
@@ -61,7 +67,23 @@ function buildInboxContextBlock(contextData) {
     return `INBOX CONTEXT (local snapshot):\n- total=${inbox.total || inbox.messages.length}\n- fetchedAt=${inbox.fetchedAt || 'unknown'}\n${lines.join('\n')}`;
 }
 
-const OllamaChatPanel = ({ isOpen = true, onClose, onToggleCollapse,variant = 'embedded', trigger, contextData, onProcessComplete, onStatusChange }) => {
+function extractBotRenameTarget(text) {
+    const raw = String(text || '').trim();
+    if (!raw) return null;
+    const patterns = [
+        /^\/rename\s+["']?([a-zA-Z0-9][a-zA-Z0-9 ._-]{0,39})["']?$/i,
+        /\b(?:rename\s+(?:yourself|the\s+bot|the\s+assistant)|change\s+(?:your\s+name|the\s+bot\s+name|the\s+label(?:\s+at\s+the\s+top)?)|call\s+yourself)\s+(?:to|as)\s+["']?([a-zA-Z0-9][a-zA-Z0-9 ._-]{0,39})["']?(?:[.!?]|$)/i,
+    ];
+    for (const re of patterns) {
+        const m = raw.match(re);
+        if (m && m[1]) {
+            return m[1].trim().replace(/[.!?]+$/, '').trim();
+        }
+    }
+    return null;
+}
+
+const OllamaChatPanel = ({ isOpen = true, onClose, onToggleCollapse, variant = 'embedded', botName = 'cloudbaudBOT', trigger, contextData, onProcessComplete, onStatusChange }) => {
     const { user, viewAs } = useAuth();
     // Strictly scope chat threads by signed-in user + View-As role + workspace so a new collaborator never sees prior threads.
     const chatStorageKey = useMemo(() => {
@@ -111,7 +133,7 @@ const OllamaChatPanel = ({ isOpen = true, onClose, onToggleCollapse,variant = 'e
     const [attachedFile, setAttachedFile] = useState(null); // { name, type, content, size }
     const [activePdfText, setActivePdfText] = useState('');
     const [activePdfName, setActivePdfName] = useState('');
-    const runtimeSystemPrompt = useMemo(() => buildSystemPrompt(contextData), [contextData]);
+    const runtimeSystemPrompt = useMemo(() => buildSystemPrompt(contextData, botName), [contextData, botName]);
     const activeStorageKeyRef = useRef(chatStorageKey);
 
     // Reload isolated thread whenever actor, View-As role, or workspace changes.
@@ -692,6 +714,75 @@ Return ONLY the JSON object, no markdown, no explanation.`;
                     setMessages(prev => [...prev, { role: 'assistant', content: contactCard }]);
                 } catch (parseErr) {
                     setMessages(prev => [...prev, { role: 'assistant', content: `⚠️ **Could not save contact:** ${parseErr.message}\n\nTry the **Scan Card** button in CRM → New instead.` }]);
+                }
+                setIsLoading(false);
+                setStatus('Ready');
+                return;
+            }
+
+            // --- DETERMINISTIC BOT RENAME (persists to Spoke saas.entities + updates top tab label live) ---
+            const requestedBotName = extractBotRenameTarget(originalInput);
+            if (requestedBotName) {
+                try {
+                    setStatus(`Renaming assistant to ${requestedBotName}...`);
+                    const wsSlug = String(contextData?.workspaceId || contextData?.workspaceSlug || '').trim();
+                    let savedTarget = '';
+
+                    if (wsSlug) {
+                        const wsRows = await listSpokeEntities('workspace', { slug: wsSlug, limit: 1 }).catch(() => []);
+                        if (wsRows[0]?.id) {
+                            await updateSpokeEntity(wsRows[0].id, { bot_name: requestedBotName });
+                            savedTarget = `workspace "${wsSlug}"`;
+                        }
+                    }
+
+                    const aiRows = await listSpokeEntities(AI_SETTINGS_ENTITY_TYPE, {
+                        slug: AI_SETTINGS_ENTITY_SLUG,
+                        limit: 1,
+                    }).catch(() => []);
+                    if (aiRows[0]?.id) {
+                        const prevCaps = aiRows[0]?.capabilities && typeof aiRows[0].capabilities === 'object' ? aiRows[0].capabilities : {};
+                        const prevChat = prevCaps.chat && typeof prevCaps.chat === 'object' ? prevCaps.chat : {};
+                        await updateSpokeEntity(aiRows[0].id, {
+                            capabilities: { ...prevCaps, chat: { ...prevChat, botName: requestedBotName } },
+                        });
+                        savedTarget = savedTarget || 'AI settings profile';
+                    } else if (!savedTarget) {
+                        await saveSpokeEntity(
+                            AI_SETTINGS_ENTITY_TYPE,
+                            { capabilities: { chat: { botName: requestedBotName } } },
+                            { slug: AI_SETTINGS_ENTITY_SLUG, name: 'AI Settings' }
+                        );
+                        savedTarget = 'AI settings profile';
+                    }
+
+                    if (typeof window !== 'undefined') {
+                        window.dispatchEvent(
+                            new CustomEvent(AI_SETTINGS_UPDATED_EVENT, {
+                                detail: {
+                                    appSlug: 'cloudbaud',
+                                    botName: requestedBotName,
+                                    config: { capabilities: { chat: { botName: requestedBotName } } },
+                                },
+                            })
+                        );
+                    }
+
+                    setMessages(prev => [
+                        ...prev,
+                        {
+                            role: 'assistant',
+                            content: `✅ Renamed assistant to **${requestedBotName}** (saved in Supabase ${savedTarget}). The tab label at the top has been updated.`,
+                        },
+                    ]);
+                } catch (renameErr) {
+                    setMessages(prev => [
+                        ...prev,
+                        {
+                            role: 'assistant',
+                            content: `⚠️ Could not save the new bot name to Supabase: ${renameErr?.message || 'Permission or network error'}.`,
+                        },
+                    ]);
                 }
                 setIsLoading(false);
                 setStatus('Ready');

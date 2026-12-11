@@ -120,36 +120,11 @@ export default function HomeL3Rail({
     };
   }, [activeWorkspace, user, isRecruiterView, viewAs?.role, viewAs?.workspace]);
 
-  // Role-filtered Operations / Application shortcuts hydrated strictly from navItems (zero hardcoded access)
-  const operationsShortcuts = useMemo(() => {
+  // Role-filtered L3 items explicitly parented under hub_home (no duplicate Operations/L1 shortcuts)
+  const homeL3Shortcuts = useMemo(() => {
     const out = [];
     const seen = new Set();
 
-    // When viewing a target-role recruiter workspace (even as app_owner), show ONLY L3 Application items from the menu tree.
-    if (!isRecruiterView) {
-      const wantedKeys = [
-        'hub_finance',
-        'app_marketing',
-        'app_sales',
-        'hub_engineering',
-        'ops_legal',
-        'ops_hr',
-        'app_infra',
-      ];
-      for (const key of wantedKeys) {
-        const match = navItems.find((n) => n.nav_key === key);
-        if (!match || seen.has(match.nav_key)) continue;
-        seen.add(match.nav_key);
-        out.push({
-          id: match.id,
-          label: match.label,
-          href: match.href,
-          icon: iconForNavKey(match.nav_key, match.label),
-        });
-      }
-    }
-
-    // Include role-filtered L3 items explicitly parented under hub_home (excluding retired Inbox, Application & Resume, and About & Contact)
     const homeChildren = navItems
       .filter(
         (n) =>
@@ -176,7 +151,7 @@ export default function HomeL3Rail({
       });
     }
     return out;
-  }, [navItems, isRecruiterView, targetWsSlug]);
+  }, [navItems, targetWsSlug]);
 
   const overviewItems = useMemo(() => {
     return [
@@ -248,7 +223,7 @@ export default function HomeL3Rail({
               </Link>
             );
           })}
-        {operationsShortcuts.map((it) => {
+        {homeL3Shortcuts.map((it) => {
           const Icon = it.icon;
           return (
             <Link key={it.id} to={it.href} title={it.label} className="p-1.5 rounded">
@@ -361,35 +336,37 @@ export default function HomeL3Rail({
           </div>
         )}
 
-        {/* Operations / Application Section (role-filtered from nav_item primitives) */}
-        <div className="space-y-1 pt-1">
-          <div
-            className="px-1.5 pb-1 font-semibold"
-            style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
-          >
-            {operationsShortcuts.find((s) => s.section)?.section ||
-              (viewAs?.role === 'recruiter' || location.pathname.startsWith('/apply') ? 'Application' : 'Operations')}
+        {/* Home / Application L3 Section (strictly hub_home L3 children, no Operations shortcuts) */}
+        {homeL3Shortcuts.length > 0 && (
+          <div className="space-y-1 pt-1">
+            <div
+              className="px-1.5 pb-1 font-semibold"
+              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
+            >
+              {homeL3Shortcuts.find((s) => s.section)?.section ||
+                (isRecruiterView ? 'Application' : 'Workspace')}
+            </div>
+            {homeL3Shortcuts.map((it) => {
+              const Icon = it.icon;
+              const active = isPathActive(it.href);
+              return (
+                <Link
+                  key={it.id}
+                  to={it.href}
+                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
+                  style={
+                    active
+                      ? { fontSize: 'var(--font-l3-size, 13px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
+                      : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
+                  }
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{it.label}</span>
+                </Link>
+              );
+            })}
           </div>
-          {operationsShortcuts.map((it) => {
-            const Icon = it.icon;
-            const active = isPathActive(it.href);
-            return (
-              <Link
-                key={it.id}
-                to={it.href}
-                className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
-                style={
-                  active
-                    ? { fontSize: 'var(--font-l3-size, 13px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
-                    : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
-                }
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="truncate">{it.label}</span>
-              </Link>
-            );
-          })}
-        </div>
+        )}
       </div>
 
       {/* Lower Card: Favorites + People */}
