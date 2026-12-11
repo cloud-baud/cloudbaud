@@ -39,6 +39,7 @@ import {
 import { listSpokeEntities, updateSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
 import { BookingService } from '@/workspace/services/calendarService';
 import { useAuth } from '@/shared/contexts/AuthContext';
+import RecruiterInviteModal from '@/portal/components/RecruiterInviteModal';
 
 const TOPIC_OPTIONS = [
   'Schedule Screening Call',
@@ -184,6 +185,7 @@ export default function RecruiterWorkspacePage() {
     !viewAs?.role && realRoles.some((r) => ['app_admin', 'app_owner', 'sys_admin', 'sysadmin'].includes(r));
   const [linkedDeal, setLinkedDeal] = useState(null);
   const [advancingDeal, setAdvancingDeal] = useState(false);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
 
   // Left-panel active tab synced with ?tab=alignment|qa|schedule|linkedin|github
   const tabFromUrl = searchParams.get('tab');
@@ -712,6 +714,17 @@ export default function RecruiterWorkspacePage() {
             <Maximize2 className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">Full Screen</span>
           </a>
+          {isInternalAdmin && (
+            <button
+              type="button"
+              onClick={() => setInviteModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-purple-400/40 bg-[#381850] hover:bg-[#4a2068] text-xs font-semibold text-purple-100 transition cursor-pointer whitespace-nowrap"
+              title="Send your branded Page-1 Cover Letter email invitation to a recruiter"
+            >
+              <Mail className="w-3.5 h-3.5 text-purple-200" />
+              <span>Invite Recruiter</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopyLink}
@@ -1322,9 +1335,11 @@ export default function RecruiterWorkspacePage() {
                   </div>
                   <div className="px-4 sm:px-5 pb-5">
                     <div className="flex items-end justify-between gap-3 -mt-8 mb-3 relative z-10">
-                      <div className="w-16 h-16 rounded-full border-4 border-[#0b1120] bg-gradient-to-br from-[#0a66c2] to-cyan-400 flex items-center justify-center text-white font-extrabold text-lg shadow-lg">
-                        JN
-                      </div>
+                      <img
+                        src="/jishnu-nath-headshot.jpg"
+                        alt="Jishnu Nath"
+                        className="w-16 h-16 rounded-full border-4 border-[#0b1120] object-cover object-top shadow-lg bg-slate-900"
+                      />
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#0a66c2]/20 border border-[#0a66c2]/40 text-[11px] font-medium text-sky-300">
                         <Linkedin className="w-3 h-3" />
                         linkedin.com/in/jishnunath
@@ -1827,6 +1842,20 @@ export default function RecruiterWorkspacePage() {
           </div>
         </section>
       </div>
+
+      {/* Admin-only Cover Letter Recruiter Invite Modal */}
+      {isInternalAdmin && (
+        <RecruiterInviteModal
+          isOpen={inviteModalOpen}
+          onClose={() => setInviteModalOpen(false)}
+          role={role}
+          onInviteSent={() => {
+            if (linkedDeal && linkedDeal.stage === 'qualify') {
+              void advanceDealToDevelop();
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
