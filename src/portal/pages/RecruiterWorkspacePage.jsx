@@ -462,7 +462,9 @@ export default function RecruiterWorkspacePage() {
     if (!roleSlug) return;
     let active = true;
     setLoadingAvailability(true);
-    fetch(`/api/entities?kind=workspace_availability&workspace=${encodeURIComponent(roleSlug)}`)
+    fetch(`/api/entities?kind=workspace_availability&workspace=${encodeURIComponent(roleSlug)}`, {
+      credentials: 'omit',
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((payload) => {
         if (!active || !payload?.ok) return;
@@ -605,6 +607,7 @@ export default function RecruiterWorkspacePage() {
   const submitToEndpoint = async (payload) => {
     const res = await fetch('/api/recruiter-note', {
       method: 'POST',
+      credentials: 'omit',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });

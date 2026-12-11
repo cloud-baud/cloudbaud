@@ -6,16 +6,24 @@ import {
   Bot,
   Boxes,
   Building2,
+  Calendar,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Database,
+  DollarSign,
   ExternalLink,
   Eye,
+  FileText,
+  FlaskConical,
   GitBranch,
   Home,
+  Inbox,
   Key,
   LayoutDashboard,
   LogOut,
+  Mail,
+  MailOpen,
   MessageSquare,
   MessagesSquare,
   Moon,
@@ -24,13 +32,17 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  Send,
   Settings,
   SlidersHorizontal,
   Sun,
+  Target,
   Terminal,
+  Trash2,
   User,
   UserPlus,
   X,
+  XCircle,
 } from 'lucide-react';
 import { useTheme } from 'next-themes';
 import {
@@ -67,6 +79,21 @@ import WorkspaceSwitcher from './WorkspaceSwitcher';
 
 const L3_COLLAPSED_KEY = 'synolic_cbdc_l3_collapsed';
 const L4_COLLAPSED_KEY = 'synolic_cbdc_l4_collapsed';
+
+const L4_ICONS = {
+  mail: Mail,
+  inbox: Inbox,
+  'mail-open': MailOpen,
+  send: Send,
+  target: Target,
+  'dollar-sign': DollarSign,
+  'file-text': FileText,
+  calendar: Calendar,
+  'flask-conical': FlaskConical,
+  'check-circle-2': CheckCircle2,
+  'x-circle': XCircle,
+  'trash-2': Trash2,
+};
 
 const SETTINGS_BLADE_ICONS = {
   profile: User,
@@ -402,6 +429,27 @@ export default function SynolicWorkspaceShell() {
         prev.full_name,
     }));
   }, [user?.user_metadata?.avatar_url, user?.user_metadata?.display_name, user?.user_metadata?.full_name, user?.full_name]);
+
+  useEffect(() => {
+    if (!user?.id || user?.user_metadata?.avatar_url) return undefined;
+    let active = true;
+    listSpokeEntities('profile', { slug: `profile-${user.id}`, limit: 1 })
+      .then((rows) => {
+        if (!active) return;
+        const spokeAvatar = rows?.[0]?.avatar_url;
+        if (!spokeAvatar) return;
+        setLiveProfile((prev) => ({ ...prev, avatar_url: spokeAvatar }));
+        try {
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('cbdc_user_avatar_url', spokeAvatar);
+          }
+        } catch {}
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user?.id, user?.user_metadata?.avatar_url]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -1050,7 +1098,7 @@ export default function SynolicWorkspaceShell() {
           height: 'var(--tier1-height, 59px)',
           paddingLeft: '16px',
           paddingRight: '16px',
-          gridTemplateColumns: '1fr auto 1fr',
+          gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)',
           background: 'var(--bg-surface)',
           color: 'var(--text-primary)',
           borderColor: 'rgb(var(--tw-border))',
@@ -1081,19 +1129,21 @@ export default function SynolicWorkspaceShell() {
             </span>
           </Link>
 
-          <GlobalSearchBox
-            items={globalSearchItems}
-            value={searchQuery}
-            onQueryChange={setSearchQuery}
-            onNavigate={(href) => navigate(href)}
-            spec={searchBoxSpec}
-            surfaceTone="auto"
-            className="hidden md:flex shrink-0"
-          />
+          <div className="hidden lg:flex flex-1 min-w-[120px] max-w-[220px]">
+            <GlobalSearchBox
+              items={globalSearchItems}
+              value={searchQuery}
+              onQueryChange={setSearchQuery}
+              onNavigate={(href) => navigate(href)}
+              spec={searchBoxSpec}
+              surfaceTone="auto"
+              fullWidth
+            />
+          </div>
         </div>
 
         {/* Center: Canonical L1 Navigation from Spoke saas.entities (Home & Settings excluded per nav.home_root_menu_governance & settings.shell_housing) */}
-        <nav className="synolic-shell-nav flex items-center justify-center gap-1 overflow-x-auto py-1 no-scrollbar">
+        <nav className="synolic-shell-nav flex items-center justify-center gap-1 overflow-x-auto py-1 no-scrollbar min-w-0">
           {topbarL1Items.map((item) => {
             const isActive = activeL1?.id === item.id;
             return (
@@ -1122,7 +1172,7 @@ export default function SynolicWorkspaceShell() {
         </nav>
 
         {/* Right: Workspace Switcher (right of L1, left of action icons per shell.workspace_switcher_placement) + Utilities + Avatar */}
-        <div className="flex items-center justify-end gap-2 relative">
+        <div className="flex items-center justify-end gap-2 relative min-w-0">
           {!isSettingsRoute && (
             <>
               <WorkspaceSwitcher
@@ -1841,10 +1891,12 @@ export default function SynolicWorkspaceShell() {
                                     }
                               }
                             >
-                              {f.data?.color && (
-                                <span className={`w-2 h-2 rounded-full shrink-0 ${f.data.color}`} />
-                              )}
-                              {f.icon && <span className="shrink-0 leading-none">{f.icon}</span>}
+                              {(() => {
+                                const L4Icon = f.icon ? L4_ICONS[String(f.icon).toLowerCase()] : null;
+                                return L4Icon ? (
+                                  <L4Icon className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                                ) : null;
+                              })()}
                               <span className="truncate flex-1 min-w-0">{f.label}</span>
                               {typeof count === 'number' && (
                                 <span

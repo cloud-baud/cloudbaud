@@ -47,6 +47,7 @@ export async function listSpokeEntities(entityType, { slug, id, limit, publicRea
 
   const res = await fetch(`/api/entities?${params.toString()}`, {
     headers: token ? { Authorization: `Bearer ${token}`, ...getViewAsHeaders() } : {},
+    credentials: 'omit',
     cache: 'no-store',
   });
   const json = await res.json().catch(() => ({}));
@@ -69,6 +70,7 @@ export async function saveSpokeEntity(entityType, record, { slug, name, parent_i
 
   const res = await fetch('/api/entities', {
     method: 'POST',
+    credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -95,6 +97,7 @@ export async function updateSpokeEntity(id, entityType, updates) {
 
   const res = await fetch('/api/entities', {
     method: 'PATCH',
+    credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
@@ -119,6 +122,7 @@ export async function archiveSpokeEntity(id, entityType) {
 
   const res = await fetch('/api/entities', {
     method: 'PATCH',
+    credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
@@ -145,6 +149,7 @@ export async function listSpokeEvents(eventType, { limit = 100 } = {}) {
 
   const res = await fetch(`/api/entities?${params.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
+    credentials: 'omit',
     cache: 'no-store',
   });
   const json = await res.json().catch(() => ({}));
@@ -162,6 +167,7 @@ export async function appendSpokeEvent({ event_type, entity_type = 'event', enti
 
   const res = await fetch('/api/entities', {
     method: 'POST',
+    credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),

@@ -94,7 +94,7 @@ export default function HomeL3Rail({
         }
         const res = await fetch(
           `/api/entities?kind=workspace_members&workspace=${encodeURIComponent(activeWorkspace)}`,
-          { headers }
+          { headers, credentials: 'omit' }
         );
         if (!res.ok) return [];
         const json = await res.json();

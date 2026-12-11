@@ -277,8 +277,11 @@ async function verifyHubCaller(headers, cfg, appSlug, appDomain) {
   }
 
   if (roles.length === 0) {
-    if (email === `admin@${appDomain}`) roles = ['app_admin'];
-    else if (email === 'admin@synolic.tech') roles = ['sys_admin'];
+    if (email === `admin@${appDomain}` || (appSlug === 'cloudbaud' && email === 'jish.nath@cloudbaud.com')) {
+      roles = ['app_admin'];
+    } else if (email === 'admin@synolic.tech') {
+      roles = ['sys_admin'];
+    }
   }
 
   return { ok: true, email, userId: user.id || null, roles };

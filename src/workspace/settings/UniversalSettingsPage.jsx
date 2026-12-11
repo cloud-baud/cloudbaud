@@ -56,14 +56,16 @@ const UniversalSettingsPage = () => {
   // Handlers for persistence
   const handlers = {
     onSaveProfile: async (data) => {
-      // 1. Update Auth Metadata (for session)
+      // 1. Update Auth Metadata (for session) — never embed oversized/data: avatar URLs in Hub JWT metadata
+      const rawAvatarUrl = String(data.avatarUrl || '');
+      const isSafeMetadataUrl = !rawAvatarUrl.startsWith('data:') && rawAvatarUrl.length <= 1024;
       const { error: authError } = await supabase.auth.updateUser({
         data: {
           full_name: data.fullName,
           job_title: data.jobTitle,
           bio: data.bio,
           website: data.website,
-          avatar_url: data.avatarUrl
+          ...(isSafeMetadataUrl ? { avatar_url: data.avatarUrl } : {}),
         }
       });
       if (authError) throw authError;

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Paperclip, RefreshCw, Trash2 } from 'lucide-react';
 
 // Local replacement for the former Synolic.Core UnifiedInbox (removed in the Core restructure).
 // Props: folders, messages, title, onReply(msg, text), onDelete(ids), onMoveToStage(id, stage), onRefresh()
@@ -127,8 +128,6 @@ export function UnifiedInbox({
                   f.parentId ? 'pl-7' : 'pl-3'
                 } ${activeFolderId === f.id ? 'bg-muted font-medium' : ''}`}
               >
-                {f.color && <span className={`w-2 h-2 rounded-full ${f.color}`} />}
-                <span>{f.icon}</span>
                 <span className="flex-1 truncate">{f.label}</span>
                 <span className="text-xs text-muted-foreground">{counts[f.id] || 0}</span>
               </button>
@@ -147,16 +146,26 @@ export function UnifiedInbox({
             className="flex-1 px-2 py-1 border rounded bg-background"
           />
           {onRefresh && (
-            <button onClick={onRefresh} className="px-2 py-1 border rounded hover:bg-muted" title="Refresh">↻</button>
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="p-1.5 border rounded hover:bg-muted text-muted-foreground cursor-pointer"
+              title="Refresh"
+              aria-label="Refresh"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
           )}
           {onDelete && (
             <button
+              type="button"
               onClick={() => handleDelete(checked)}
               disabled={!checked.length}
-              className="px-2 py-1 border rounded hover:bg-muted disabled:opacity-40"
+              className="p-1.5 border rounded hover:bg-muted text-muted-foreground disabled:opacity-40 cursor-pointer"
               title="Delete selected"
+              aria-label="Delete selected"
             >
-              🗑️
+              <Trash2 className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
@@ -223,7 +232,7 @@ export function UnifiedInbox({
                   >
                     <option value="">Move to stage...</option>
                     {stageFolders.map((f) => (
-                      <option key={f.id} value={f.stage}>{f.icon} {f.label}</option>
+                      <option key={f.id} value={f.stage}>{f.label}</option>
                     ))}
                   </select>
                 )}
@@ -235,8 +244,9 @@ export function UnifiedInbox({
               </div>
             </header>
             {selected.attachments?.length > 0 && (
-              <div className="px-4 py-2 border-b text-xs text-muted-foreground">
-                📎 {selected.attachments.map((a) => a.filename).filter(Boolean).join(', ')}
+              <div className="px-4 py-2 border-b text-xs text-muted-foreground flex items-center gap-1.5">
+                <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{selected.attachments.map((a) => a.filename).filter(Boolean).join(', ')}</span>
               </div>
             )}
             {selected.html ? (

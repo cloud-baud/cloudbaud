@@ -6,7 +6,7 @@ export const NAV_UPDATED_EVENT = 'synolic:nav_updated';
 export const L4_COUNTS_EVENT = 'synolic:l4_counts';
 export const TOPBAR_BRAND_SCREEN_SLUG = 'component-topbar-brand';
 export const DEFAULT_TOPBAR_SEARCH_SPEC = {
-  widthPx: 436,
+  widthPx: 220,
   heightPx: 32,
   placeholder: 'Search...',
   label: 'Quick Search',
@@ -32,7 +32,7 @@ export function extractTopbarSearchSpec(screen) {
   if (!ctrl) return { ...DEFAULT_TOPBAR_SEARCH_SPEC, visible: false };
   const props = ctrl.props && typeof ctrl.props === 'object' ? ctrl.props : {};
   return {
-    widthPx: clampInt(ctrl.w, 80, 480, DEFAULT_TOPBAR_SEARCH_SPEC.widthPx),
+    widthPx: clampInt(ctrl.w, 80, 260, DEFAULT_TOPBAR_SEARCH_SPEC.widthPx),
     heightPx: clampInt(ctrl.h, 22, 56, DEFAULT_TOPBAR_SEARCH_SPEC.heightPx),
     placeholder:
       typeof props.placeholder === 'string'
@@ -151,73 +151,73 @@ const PINNED_NAV_ROWS = [
     id: 'pinned:l4_inbox_all',
     slug: 'l4_inbox_all',
     name: 'All Mail',
-    data: { nav_key: 'l4_inbox_all', label: 'All Mail', level: 4, rank: 10, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=all', icon: '📧', folder: 'all', group: 'Mailboxes' },
+    data: { nav_key: 'l4_inbox_all', label: 'All Mail', level: 4, rank: 10, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=all', icon: 'mail', folder: 'all', group: 'Mailboxes' },
   },
   {
     id: 'pinned:l4_inbox_inbox',
     slug: 'l4_inbox_inbox',
     name: 'Inbox',
-    data: { nav_key: 'l4_inbox_inbox', label: 'Inbox', level: 4, rank: 20, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=inbox', icon: '📥', folder: 'inbox', group: 'Mailboxes' },
+    data: { nav_key: 'l4_inbox_inbox', label: 'Inbox', level: 4, rank: 20, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=inbox', icon: 'inbox', folder: 'inbox', group: 'Mailboxes' },
   },
   {
     id: 'pinned:l4_inbox_general',
     slug: 'l4_inbox_general',
     name: 'General',
-    data: { nav_key: 'l4_inbox_general', label: 'General', level: 4, rank: 30, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=inbox_general', icon: '✉️', folder: 'inbox_general', group: 'Mailboxes' },
+    data: { nav_key: 'l4_inbox_general', label: 'General', level: 4, rank: 30, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=inbox_general', icon: 'mail-open', folder: 'inbox_general', group: 'Mailboxes' },
   },
   {
     id: 'pinned:l4_inbox_sent',
     slug: 'l4_inbox_sent',
     name: 'Sent',
-    data: { nav_key: 'l4_inbox_sent', label: 'Sent', level: 4, rank: 40, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=sent', icon: '📤', folder: 'sent', group: 'Mailboxes' },
+    data: { nav_key: 'l4_inbox_sent', label: 'Sent', level: 4, rank: 40, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=sent', icon: 'send', folder: 'sent', group: 'Mailboxes' },
   },
   {
     id: 'pinned:l4_inbox_prospects',
     slug: 'l4_inbox_prospects',
     name: 'Prospects',
-    data: { nav_key: 'l4_inbox_prospects', label: 'Prospects', level: 4, rank: 50, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=prospects', icon: '🎯', color: 'bg-blue-500', folder: 'prospects', group: 'Pipeline' },
+    data: { nav_key: 'l4_inbox_prospects', label: 'Prospects', level: 4, rank: 50, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=prospects', icon: 'target', folder: 'prospects', group: 'Pipeline' },
   },
   {
     id: 'pinned:l4_inbox_qualify',
     slug: 'l4_inbox_qualify',
     name: 'Qualify',
-    data: { nav_key: 'l4_inbox_qualify', label: 'Qualify', level: 4, rank: 60, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=qualify', icon: '💰', color: 'bg-yellow-500', folder: 'qualify', group: 'Pipeline' },
+    data: { nav_key: 'l4_inbox_qualify', label: 'Qualify', level: 4, rank: 60, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=qualify', icon: 'dollar-sign', folder: 'qualify', group: 'Pipeline' },
   },
   {
     id: 'pinned:l4_inbox_develop',
     slug: 'l4_inbox_develop',
     name: 'Develop',
-    data: { nav_key: 'l4_inbox_develop', label: 'Develop', level: 4, rank: 70, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=develop', icon: '📄', color: 'bg-orange-500', folder: 'develop', group: 'Pipeline' },
+    data: { nav_key: 'l4_inbox_develop', label: 'Develop', level: 4, rank: 70, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=develop', icon: 'file-text', folder: 'develop', group: 'Pipeline' },
   },
   {
     id: 'pinned:l4_inbox_solution',
     slug: 'l4_inbox_solution',
     name: 'Solution',
-    data: { nav_key: 'l4_inbox_solution', label: 'Solution', level: 4, rank: 80, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=solution', icon: '📅', color: 'bg-purple-500', folder: 'solution', group: 'Pipeline' },
+    data: { nav_key: 'l4_inbox_solution', label: 'Solution', level: 4, rank: 80, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=solution', icon: 'calendar', folder: 'solution', group: 'Pipeline' },
   },
   {
     id: 'pinned:l4_inbox_proof',
     slug: 'l4_inbox_proof',
     name: 'Proof',
-    data: { nav_key: 'l4_inbox_proof', label: 'Proof', level: 4, rank: 90, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=proof', icon: '🧪', color: 'bg-green-500', folder: 'proof', group: 'Pipeline' },
+    data: { nav_key: 'l4_inbox_proof', label: 'Proof', level: 4, rank: 90, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=proof', icon: 'flask-conical', folder: 'proof', group: 'Pipeline' },
   },
   {
     id: 'pinned:l4_inbox_applied',
     slug: 'l4_inbox_applied',
     name: 'Applied',
-    data: { nav_key: 'l4_inbox_applied', label: 'Applied', level: 4, rank: 100, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=applied', icon: '✅', color: 'bg-slate-500', folder: 'applied', group: 'Pipeline' },
+    data: { nav_key: 'l4_inbox_applied', label: 'Applied', level: 4, rank: 100, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=applied', icon: 'check-circle-2', folder: 'applied', group: 'Pipeline' },
   },
   {
     id: 'pinned:l4_inbox_rejected',
     slug: 'l4_inbox_rejected',
     name: 'Rejected',
-    data: { nav_key: 'l4_inbox_rejected', label: 'Rejected', level: 4, rank: 110, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=rejected', icon: '❌', folder: 'rejected', group: 'Archive' },
+    data: { nav_key: 'l4_inbox_rejected', label: 'Rejected', level: 4, rank: 110, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=rejected', icon: 'x-circle', folder: 'rejected', group: 'Archive' },
   },
   {
     id: 'pinned:l4_inbox_deleted',
     slug: 'l4_inbox_deleted',
     name: 'Deleted',
-    data: { nav_key: 'l4_inbox_deleted', label: 'Deleted', level: 4, rank: 120, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=deleted', icon: '🗑️', folder: 'deleted', group: 'Archive' },
+    data: { nav_key: 'l4_inbox_deleted', label: 'Deleted', level: 4, rank: 120, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=deleted', icon: 'trash-2', folder: 'deleted', group: 'Archive' },
   },
 ];
 
@@ -320,6 +320,7 @@ export async function readNavContext({ includeAll = false, workspaceSlug = null 
       ...(includeAll ? {} : getViewAsHeaders()),
       ...(urlWs ? { 'X-Synolic-Workspace': urlWs } : {}),
     },
+    credentials: 'omit',
     cache: 'no-store',
   });
   const json = await res.json().catch(() => ({}));
@@ -452,6 +453,7 @@ export async function upsertNavItem({
 
   const res = await fetch('/api/nav', {
     method: 'POST',
+    credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
@@ -485,6 +487,7 @@ export async function softArchiveNavItem(id) {
 
   const res = await fetch('/api/nav', {
     method: 'PATCH',
+    credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
@@ -513,6 +516,7 @@ export async function readEntities(entityType, { limit = 200 } = {}) {
   });
   const res = await fetch(`/api/entities?${qs.toString()}`, {
     headers: { Authorization: `Bearer ${token}` },
+    credentials: 'omit',
     cache: 'no-store',
   });
   const json = await res.json().catch(() => ({}));
@@ -598,6 +602,7 @@ export async function createEntity({ entity_type, slug, name, status, data }) {
   }
   const res = await fetch('/api/entities', {
     method: 'POST',
+    credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
@@ -627,6 +632,7 @@ export async function updateEntity(id, { entity_type, name, data }) {
   }
   const res = await fetch('/api/entities', {
     method: 'PATCH',
+    credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,

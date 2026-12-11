@@ -1,23 +1,24 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { RefreshCw } from 'lucide-react';
 import { UnifiedInbox } from './UnifiedInbox';
 import { supabaseHub } from '@/shared/lib/supabase';
 import { L4_COUNTS_EVENT } from '@/shared/lib/synolicPrimitives';
 
 // RUNTIME CUSTOM FOLDERS: Set by cloudbaud.com at runtime, NOT by Synolic.Core.
 const PIPELINE_FOLDERS = [
-  { id: 'all', label: 'All', icon: '📧' },
-  { id: 'inbox', label: 'Inbox', icon: '📥', isGroup: true },
-  { id: 'prospects', label: 'Prospects', icon: '🎯', parentId: 'inbox', color: 'bg-blue-500', stage: 'Prospects' },
-  { id: 'qualify', label: 'Qualify', icon: '💰', parentId: 'inbox', color: 'bg-yellow-500', stage: 'Qualify' },
-  { id: 'develop', label: 'Develop', icon: '📄', parentId: 'inbox', color: 'bg-orange-500', stage: 'Develop' },
-  { id: 'solution', label: 'Solution', icon: '📅', parentId: 'inbox', color: 'bg-purple-500', stage: 'Solution' },
-  { id: 'proof', label: 'Proof', icon: '🧪', parentId: 'inbox', color: 'bg-green-500', stage: 'Proof' },
-  { id: 'applied', label: 'Applied', icon: '📤', parentId: 'inbox', color: 'bg-slate-500', stage: 'Applied' },
-  { id: 'inbox_general', label: 'General', icon: '📥', parentId: 'inbox', stage: 'Inbox' },
-  { id: 'sent', label: 'Sent', icon: '📤' },
-  { id: 'rejected', label: 'Rejected', icon: '❌', stage: 'Rejected' },
-  { id: 'deleted', label: 'Deleted', icon: '🗑️' },
+  { id: 'all', label: 'All Mail' },
+  { id: 'inbox', label: 'Inbox', isGroup: true },
+  { id: 'prospects', label: 'Prospects', parentId: 'inbox', stage: 'Prospects' },
+  { id: 'qualify', label: 'Qualify', parentId: 'inbox', stage: 'Qualify' },
+  { id: 'develop', label: 'Develop', parentId: 'inbox', stage: 'Develop' },
+  { id: 'solution', label: 'Solution', parentId: 'inbox', stage: 'Solution' },
+  { id: 'proof', label: 'Proof', parentId: 'inbox', stage: 'Proof' },
+  { id: 'applied', label: 'Applied', parentId: 'inbox', stage: 'Applied' },
+  { id: 'inbox_general', label: 'General', parentId: 'inbox', stage: 'Inbox' },
+  { id: 'sent', label: 'Sent' },
+  { id: 'rejected', label: 'Rejected', stage: 'Rejected' },
+  { id: 'deleted', label: 'Deleted' },
 ];
 
 const STAGE_TO_FOLDER = {
@@ -215,8 +216,14 @@ export default function CloudBaudInboxPage() {
   return (
     <div className="flex flex-col h-full min-h-0">
       <div className="flex items-center gap-2.5 px-4 py-2 bg-muted/30 border-b text-sm flex-wrap shrink-0">
-        <button onClick={refresh} disabled={loading} className="px-3 py-1 rounded bg-primary text-primary-foreground disabled:opacity-50 text-xs font-medium cursor-pointer">
-          {loading ? '⟳ Syncing...' : '↻ Sync'}
+        <button
+          type="button"
+          onClick={refresh}
+          disabled={loading}
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border bg-background hover:bg-muted disabled:opacity-50 text-xs font-medium cursor-pointer"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          <span>{loading ? 'Syncing...' : 'Sync'}</span>
         </button>
         <span className="font-semibold text-sm">{activeFolderLabel}</span>
         <span className="text-xs text-muted-foreground">

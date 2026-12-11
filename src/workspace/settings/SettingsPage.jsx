@@ -456,11 +456,16 @@ const SettingsPage = () => {
     };
 
     const handleSaveProfile = async () => {
+        const rawAvatar = String(profileForm.avatar_url || '');
+        const isSafeAvatar = !rawAvatar.startsWith('data:') && rawAvatar.length <= 1024;
+        if (rawAvatar && !isSafeAvatar) {
+            toast.info("Inline avatar images are not stored in Hub auth metadata; use a hosted URL or Profile Settings.");
+        }
         const { error } = await supabase.auth.updateUser({
             data: {
                 full_name: profileForm.full_name,
                 job_title: profileForm.job_title,
-                avatar_url: profileForm.avatar_url
+                ...(isSafeAvatar ? { avatar_url: profileForm.avatar_url } : {})
             }
         });
 
@@ -510,11 +515,13 @@ const SettingsPage = () => {
     }, [themeColor, fontFamily, searchboxBg]);
 
     const handleSaveAppearance = async () => {
+        const rawLogo = String(customLogo || '');
+        const isSafeLogo = !rawLogo.startsWith('data:') && rawLogo.length <= 1024;
         const { error } = await supabase.auth.updateUser({
             data: {
                 theme_color: themeColor,
                 font_family: fontFamily,
-                custom_logo_url: customLogo,
+                ...(isSafeLogo ? { custom_logo_url: customLogo } : {}),
                 site_name: siteName,
                 searchbox_bg: searchboxBg
             }
@@ -548,12 +555,14 @@ const SettingsPage = () => {
     // Global Save All Changes
     const handleSaveAllChanges = async () => {
         try {
+            const rawLogo = String(customLogo || '');
+            const isSafeLogo = !rawLogo.startsWith('data:') && rawLogo.length <= 1024;
             // Save appearance settings
             await supabase.auth.updateUser({
                 data: {
                     theme_color: themeColor,
                     font_family: fontFamily,
-                    custom_logo_url: customLogo,
+                    ...(isSafeLogo ? { custom_logo_url: customLogo } : {}),
                     site_name: siteName,
                     searchbox_bg: searchboxBg,
                     portal_nav_active: navItems

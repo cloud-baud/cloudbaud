@@ -291,6 +291,110 @@ export default function CloudBaudSettingsPage() {
     [isAdmin, workspaces]
   );
   const canViewAs = isAdmin || ownedWorkspaces.length > 0;
+
+  const avatarProfileHub = useMemo(() => {
+    if (!supabaseHub?.auth) return null;
+    const isOversizedAvatar = (val) =>
+      typeof val === 'string' && (val.startsWith('data:') || val.length > 1024);
+
+    return {
+      auth: {
+        getSession: () => supabaseHub.auth.getSession(),
+        getUser: async () => {
+          const res = await supabaseHub.auth.getUser();
+          const hubUser = res?.data?.user;
+          if (hubUser?.id && !hubUser.user_metadata?.avatar_url) {
+            try {
+              const rows = await listSpokeEntities('profile', {
+                slug: `profile-${hubUser.id}`,
+                limit: 1,
+              });
+              const spokeAvatar = rows?.[0]?.avatar_url;
+              if (spokeAvatar) {
+                return {
+                  ...res,
+                  data: {
+                    ...res.data,
+                    user: {
+                      ...hubUser,
+                      user_metadata: {
+                        ...(hubUser.user_metadata || {}),
+                        avatar_url: spokeAvatar,
+                      },
+                    },
+                  },
+                };
+              }
+            } catch {
+              // Keep Hub user metadata if Spoke lookup fails
+            }
+          }
+          return res;
+        },
+        updateUser: async ({ data: nextData } = {}) => {
+          const payload = nextData && typeof nextData === 'object' ? { ...nextData } : {};
+          const uid = user?.id;
+
+          if (isOversizedAvatar(payload.avatar_url)) {
+            if (!uid) {
+              throw new Error('Hub user ID is required to save profile avatar.');
+            }
+            const displayName =
+              user?.user_metadata?.display_name || user?.user_metadata?.full_name || '';
+            await saveSpokeEntity(
+              'profile',
+              {
+                user_id: uid,
+                email: user?.email || null,
+                full_name: displayName,
+                avatar_url: payload.avatar_url,
+                avatar_storage: 'spoke_entity',
+                updated_at: new Date().toISOString(),
+              },
+              {
+                slug: `profile-${uid}`,
+                name: displayName || user?.email || uid,
+              }
+            );
+            return supabaseHub.auth.updateUser({
+              data: {
+                ...payload,
+                avatar_url: null,
+                avatar_storage: 'spoke_entity',
+              },
+            });
+          }
+
+          if ('avatar_url' in payload && payload.avatar_url === null && uid) {
+            try {
+              const displayName =
+                user?.user_metadata?.display_name || user?.user_metadata?.full_name || '';
+              await saveSpokeEntity(
+                'profile',
+                {
+                  user_id: uid,
+                  email: user?.email || null,
+                  full_name: displayName,
+                  avatar_url: null,
+                  avatar_storage: null,
+                  updated_at: new Date().toISOString(),
+                },
+                {
+                  slug: `profile-${uid}`,
+                  name: displayName || user?.email || uid,
+                }
+              );
+            } catch {
+              // Best-effort clear on Spoke profile
+            }
+          }
+
+          return supabaseHub.auth.updateUser({ data: payload });
+        },
+      },
+    };
+  }, [user?.id, user?.email, user?.user_metadata?.display_name, user?.user_metadata?.full_name]);
+
   const selectableRoles = useMemo(() => {
     const allRoles = data?.rolesCatalog || [];
     if (isAdmin) return allRoles;
@@ -448,9 +552,10 @@ export default function CloudBaudSettingsPage() {
                 style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
               >
                 <ProfileAvatarControl
-                  supabaseHub={supabaseHub}
+                  supabaseHub={avatarProfileHub}
                   name={data?.user?.fullName || user?.user_metadata?.full_name || user?.full_name}
                   email={data?.user?.email || user?.email}
+                  uploadEndpoint={null}
                   cacheKeyPrefix="cbdc_user"
                 />
               </div>
