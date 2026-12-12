@@ -153,6 +153,7 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
       const input = body && typeof body === 'object' ? body : {};
       if (input.action !== 'send') return { status: 400, body: { ok: false, error: `Unknown action: ${input.action}` } };
       const to = toArray(input.to).map((s) => String(s).trim()).filter(Boolean);
+      const cc = toArray(input.cc).map((s) => String(s).trim()).filter(Boolean);
       const text = String(input.text || '').trim();
       if (!to.length || !text) return { status: 400, body: { ok: false, error: '`to` and `text` are required.' } };
 
@@ -160,9 +161,11 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
       const payload = {
         from: pickFrom(input.from, caller.email),
         to,
+        ...(cc.length ? { cc } : {}),
         subject: String(input.subject || '(no subject)').slice(0, 900),
         text,
         ...(input.html ? { html: String(input.html) } : {}),
+        ...(Array.isArray(input.attachments) && input.attachments.length ? { attachments: input.attachments } : {}),
         reply_to: caller.email.endsWith(`@${ALLOWED_FROM_DOMAIN}`) ? caller.email : undefined,
         ...(inReplyTo ? { headers: { 'In-Reply-To': inReplyTo, References: inReplyTo } } : {}),
       };

@@ -662,6 +662,357 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
       };
     }
 
+    if (kind === 'alignment_comments') {
+      const wsSlug = String(parsedUrl.searchParams.get('workspace') || '').trim().toLowerCase();
+      if (!wsSlug || !SLUG_RE.test(wsSlug)) {
+        return { status: 400, body: { ok: false, error: 'Valid workspace query parameter is required.' } };
+      }
+
+      const wsRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&limit=1&select=id,slug,data`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      const ws = wsRes.ok ? ((await wsRes.json()) || [])[0] || null : null;
+      const isPublicJobWs = String(ws?.data?.workspace_kind || '').toLowerCase() === 'job_application';
+      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
+      if (!isPublicJobWs && !caller.ok) {
+        return { status: caller.status, body: { ok: false, error: caller.error } };
+      }
+      const includePrivate = Boolean(caller.ok);
+
+      const cRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.alignment_comment&data->>workspace_slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&order=created_at.asc&limit=300&select=id,slug,name,created_at,data`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      const rows = cRes.ok ? ((await cRes.json()) || []) : [];
+      const items = rows.map((r) => ({
+        id: r.id,
+        requirementId: String(r.data?.requirement_id || ''),
+        requirementTitle: String(r.data?.requirement_title || ''),
+        authorName: String(r.data?.author_name || 'Reviewer'),
+        authorEmail: includePrivate && r.data?.author_email ? String(r.data.author_email) : undefined,
+        comment: String(r.data?.comment || ''),
+        createdAt: r.created_at,
+      }));
+      return { status: 200, body: { ok: true, workspace: wsSlug, items } };
+    }
+
+    if (kind === 'workspace_timeline') {
+      const wsSlug = String(parsedUrl.searchParams.get('workspace') || '').trim().toLowerCase();
+      if (!wsSlug || !SLUG_RE.test(wsSlug)) {
+        return { status: 400, body: { ok: false, error: 'Valid workspace query parameter is required.' } };
+      }
+
+      const wsRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&limit=1&select=id,slug,name,created_at,updated_at,data`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      if (!wsRes.ok) {
+        return { status: wsRes.status, body: { ok: false, error: 'Workspace lookup failed.' } };
+      }
+      const ws = ((await wsRes.json()) || [])[0] || null;
+      const isPublicJobWs = String(ws?.data?.workspace_kind || '').toLowerCase() === 'job_application';
+      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
+      if (!isPublicJobWs && !caller.ok) {
+        return { status: caller.status, body: { ok: false, error: caller.error } };
+      }
+      const includePrivate = Boolean(caller.ok);
+
+      const safeJson = async (url) => {
+        const res = await fetch(url, { headers: spokeHeaders(cfg.spokeKey, false) });
+        if (!res.ok) return [];
+        const data = await res.json().catch(() => []);
+        return Array.isArray(data) ? data : [];
+      };
+
+      const [jobAppRows, rels, invites, contactRows, eventRows, bookingRows, noteRows] = await Promise.all([
+        safeJson(
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.job_application&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&limit=1&select=id,slug,name,created_at,updated_at,data`
+        ),
+        ws?.id
+          ? safeJson(
+              `${cfg.spokeUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(appSlug)}&to_entity_id=eq.${encodeURIComponent(ws.id)}&relationship_type=in.(member_of,invited_to)&is_active=eq.true&select=from_entity_id,relationship_type,metadata,created_at`
+            )
+          : Promise.resolve([]),
+        safeJson(
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=in.(invite,workspace_invite,member_invite)&is_active=eq.true&select=id,slug,name,status,created_at,data`
+        ),
+        safeJson(
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.contact&is_active=eq.true&limit=100&select=id,slug,name,status,created_at,data`
+        ),
+        safeJson(
+          `${cfg.spokeUrl}/rest/v1/events?app_slug=eq.${encodeURIComponent(appSlug)}&entity_slug=eq.${encodeURIComponent(wsSlug)}&order=created_at.desc&limit=50&select=id,entity_type,entity_slug,event_type,actor,payload,created_at`
+        ),
+        safeJson(
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.calendar_event&data->>workspace_slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&order=created_at.desc&limit=30&select=id,slug,name,status,created_at,data`
+        ),
+        safeJson(
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.recruiter_note&data->>workspace_slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&order=created_at.desc&limit=30&select=id,slug,name,status,created_at,data`
+        ),
+      ]);
+
+      const jobApp = jobAppRows[0] || null;
+      const memberIds = [...new Set(rels.map((r) => r.from_entity_id).filter(Boolean))];
+      const entityById = new Map();
+      if (memberIds.length > 0) {
+        const entRows = await safeJson(
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&id=in.(${memberIds.join(',')})&is_active=eq.true&select=id,entity_type,slug,name,status,created_at,data`
+        );
+        for (const e of entRows) entityById.set(e.id, e);
+      }
+
+      const maskDisplayName = (raw, fallback) => {
+        const s = String(raw || '').trim();
+        if (!s) return fallback;
+        if (!includePrivate && s.includes('@')) {
+          return s.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+        }
+        return s;
+      };
+
+      const contacts = [];
+      const seenContacts = new Set();
+      const pushContact = ({ id, name, email, roleLabel, status, joinedAt }) => {
+        const key = email ? email.toLowerCase() : String(id || name || '').toLowerCase();
+        if (!key || seenContacts.has(key)) return;
+        seenContacts.add(key);
+        contacts.push({
+          id,
+          name: maskDisplayName(name, 'Stakeholder'),
+          roleLabel,
+          status,
+          email: includePrivate && email ? email : undefined,
+          joinedAt: joinedAt || null,
+        });
+      };
+
+      for (const rel of rels) {
+        const ent = entityById.get(rel.from_entity_id);
+        const email = String(ent?.data?.email || rel.metadata?.email || '').trim().toLowerCase();
+        const rawName = String(ent?.data?.full_name || ent?.data?.display_name || ent?.name || email || '').trim();
+        const access = String(rel.metadata?.access || (rel.relationship_type === 'invited_to' ? 'invited' : 'member')).toLowerCase();
+        const roleLabel =
+          access === 'owner'
+            ? 'Candidate / Owner'
+            : rel.relationship_type === 'invited_to' || access === 'invited'
+            ? 'Invited Collaborator'
+            : 'Workspace Collaborator';
+        pushContact({
+          id: ent?.id || rel.from_entity_id,
+          name: rawName,
+          email,
+          roleLabel,
+          status: rel.relationship_type === 'invited_to' ? 'Invited' : 'Active',
+          joinedAt: rel.created_at || ent?.created_at,
+        });
+      }
+
+      for (const inv of invites) {
+        const invWs = String(inv.data?.workspace_slug || inv.data?.workspace || '').trim().toLowerCase();
+        if (invWs !== wsSlug) continue;
+        const email = String(inv.data?.email || inv.data?.invitee_email || '').trim().toLowerCase();
+        const rawName = String(inv.data?.name || inv.name || email || 'Invited Collaborator').trim();
+        pushContact({
+          id: inv.id,
+          name: rawName,
+          email,
+          roleLabel: 'Invited Collaborator',
+          status: String(inv.status || 'INVITED').toUpperCase() === 'ACTIVE' ? 'Active' : 'Invited',
+          joinedAt: inv.created_at,
+        });
+      }
+
+      const appCompanyNorm = String(jobApp?.data?.company || '').trim().toLowerCase();
+      for (const c of contactRows) {
+        const cWs = String(c.data?.workspace_slug || c.data?.workspace || '').trim().toLowerCase();
+        const cCo = String(c.data?.company || c.data?.organization || '').trim().toLowerCase();
+        const companyMatch =
+          appCompanyNorm.length >= 3 &&
+          cCo.length >= 3 &&
+          (cCo.includes(appCompanyNorm) || appCompanyNorm.includes(cCo));
+        if (cWs !== wsSlug && !companyMatch) continue;
+        const email = String(c.data?.email || '').trim().toLowerCase();
+        const roleLabel = String(c.data?.title || c.data?.role || 'Hiring Partner').trim();
+        pushContact({
+          id: c.id,
+          name: c.name || c.data?.full_name || email,
+          email,
+          roleLabel,
+          status: 'Active',
+          joinedAt: c.created_at,
+        });
+      }
+
+      const EVENT_LABELS = {
+        'job_application.jd_uploaded': { title: 'Client job description uploaded', category: 'Materials' },
+        'job_application.alignment_matrix_updated': { title: 'Requirement alignment matrix updated', category: 'Alignment' },
+        'job_application.faq_updated': { title: 'Role FAQ updated', category: 'Q&A' },
+        'job_application.cover_letter_updated': { title: 'Cover letter prepared', category: 'Cover Letter' },
+        'job_application.created': { title: 'Application materials published', category: 'Workspace' },
+        'job_application.updated': { title: 'Application materials updated', category: 'Workspace' },
+        'workspace.created': { title: 'Application workspace initialized', category: 'Workspace' },
+        'workspace.updated': { title: 'Workspace configuration updated', category: 'Workspace' },
+        'recruiter.contact_recorded': { title: 'Contact recorded in CRM', category: 'Stakeholders' },
+        'recruiter.invite_sent': { title: 'Cover letter & resume email sent', category: 'Communication' },
+        'invite.sent': { title: 'Stakeholder invited to workspace', category: 'Stakeholders' },
+        'recruiter.note_submitted': { title: 'Question or note shared', category: 'Communication' },
+        'calendar.booking_created': { title: 'Interview session scheduled', category: 'Schedule' },
+        'alignment.comment_added': { title: 'Comment added on alignment requirement', category: 'Alignment' },
+        'resume.downloaded': { title: 'Resume PDF downloaded', category: 'Materials' },
+      };
+
+      const activities = [];
+      const seenActivities = new Set();
+      const pushActivity = ({ id, title, detail, category, timestamp }) => {
+        if (!timestamp) return;
+        const key = String(id || `${title}:${timestamp}`);
+        if (seenActivities.has(key)) return;
+        seenActivities.add(key);
+        activities.push({ id: key, title, detail: detail || '', category: category || 'Activity', timestamp });
+      };
+
+      for (const ev of eventRows) {
+        const mapped = EVENT_LABELS[ev.event_type];
+        if (!mapped) continue;
+        let detail = '';
+        if (ev.event_type === 'job_application.jd_uploaded' && ev.payload?.filename) {
+          detail = String(ev.payload.filename);
+        } else if (ev.event_type === 'job_application.alignment_matrix_updated' && Number.isFinite(Number(ev.payload?.total))) {
+          detail = `${Number(ev.payload.total).toLocaleString()} qualifications mapped`;
+        } else if (ev.payload?.contact_name) {
+          detail = String(ev.payload.contact_name);
+        } else if (ev.payload?.recipient_name) {
+          detail = String(ev.payload.recipient_name);
+        } else if (ev.payload?.requirement_title) {
+          detail = String(ev.payload.requirement_title).slice(0, 90);
+        } else if (ev.payload?.topic) {
+          detail = String(ev.payload.topic);
+        } else if (ev.payload?.detail) {
+          detail = String(ev.payload.detail).slice(0, 120);
+        }
+        pushActivity({
+          id: `evt-${ev.id}`,
+          title: mapped.title,
+          detail,
+          category: mapped.category,
+          timestamp: ev.created_at,
+        });
+      }
+
+      for (const b of bookingRows) {
+        const startTime = b.data?.start_time || b.created_at;
+        pushActivity({
+          id: `book-${b.id}`,
+          title: 'Interview session scheduled',
+          detail: b.data?.duration_minutes ? `${b.data.duration_minutes} min session` : '',
+          category: 'Schedule',
+          timestamp: startTime,
+        });
+      }
+
+      for (const n of noteRows) {
+        pushActivity({
+          id: `note-${n.id}`,
+          title: 'Note or question submitted',
+          detail: n.data?.topic ? `Topic: ${String(n.data.topic)}` : '',
+          category: 'Communication',
+          timestamp: n.created_at,
+        });
+      }
+
+      if (jobApp?.created_at && !activities.some((a) => a.title.includes('published') || a.title.includes('initialized'))) {
+        pushActivity({
+          id: `init-${jobApp.id}`,
+          title: 'Application workspace initialized',
+          detail: jobApp.name || '',
+          category: 'Workspace',
+          timestamp: jobApp.created_at,
+        });
+      }
+
+      activities.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+      const hasJdOrMatrix = Boolean(
+        jobApp?.data?.jobDescription ||
+          (Array.isArray(jobApp?.data?.alignmentMatrix) && jobApp.data.alignmentMatrix.length > 0)
+      );
+      const jdTs =
+        jobApp?.data?.jobDescriptionUploadedAt ||
+        activities.find((a) => a.category === 'Materials' || a.category === 'Alignment')?.timestamp ||
+        jobApp?.updated_at ||
+        null;
+
+      const hasOutreach = contacts.length > 1 || noteRows.length > 0 || invites.some((i) => String(i.data?.workspace_slug || '').toLowerCase() === wsSlug);
+      const outreachTs =
+        activities.find((a) => a.category === 'Stakeholders' || a.category === 'Communication')?.timestamp ||
+        contacts.find((c) => c.roleLabel !== 'Candidate / Owner')?.joinedAt ||
+        null;
+
+      const latestBooking = bookingRows[0] || null;
+      const bookingStartMs = latestBooking?.data?.start_time ? new Date(latestBooking.data.start_time).getTime() : 0;
+      const bookingStatus = latestBooking
+        ? bookingStartMs > Date.now()
+          ? 'Scheduled'
+          : 'Completed'
+        : 'Upcoming';
+
+      const milestones = [
+        {
+          id: 'workspace_ready',
+          title: 'Workspace & Resume Published',
+          status: jobApp ? 'Completed' : 'In Progress',
+          timestamp: jobApp?.created_at || ws?.created_at || null,
+          detail: jobApp?.data?.resumeFilename
+            ? `Published ${jobApp.data.resumeFilename}`
+            : 'Workspace shell and executive resume published.',
+        },
+        {
+          id: 'alignment_complete',
+          title: 'Role Description & Alignment Mapped',
+          status: hasJdOrMatrix ? 'Completed' : 'In Progress',
+          timestamp: hasJdOrMatrix ? jdTs : null,
+          detail:
+            Array.isArray(jobApp?.data?.alignmentMatrix) && jobApp.data.alignmentMatrix.length > 0
+              ? `${jobApp.data.alignmentMatrix.length.toLocaleString()} JD qualifications mapped to verified experience.`
+              : 'Client job description parsed and aligned.',
+        },
+        {
+          id: 'stakeholder_outreach',
+          title: 'Stakeholder Outreach & Q&A',
+          status: hasOutreach ? 'Completed' : 'In Progress',
+          timestamp: outreachTs,
+          detail: `${contacts.length.toLocaleString()} workspace ${contacts.length === 1 ? 'contact' : 'contacts'} connected; FAQ & Q&A active.`,
+        },
+        {
+          id: 'initial_screen',
+          title: 'Introductory Call & Technical Discovery',
+          status: bookingStatus,
+          timestamp: latestBooking?.data?.start_time || latestBooking?.created_at || null,
+          detail: latestBooking
+            ? 'Discovery call confirmed on calendar.'
+            : 'Open calendar availability ready to coordinate in Schedule Interview.',
+        },
+        {
+          id: 'architecture_review',
+          title: 'Architecture Deep-Dive & Panel',
+          status: 'Upcoming',
+          timestamp: null,
+          detail: 'Hands-on architecture walkthrough, code/governance examples, and stakeholder Q&A.',
+        },
+      ];
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          workspace: wsSlug,
+          contacts,
+          milestones,
+          activities,
+        },
+      };
+    }
+
     const entityType = String(parsedUrl.searchParams.get('entity_type') || '').trim();
     if (!entityType) {
       return { status: 400, body: { ok: false, error: 'entity_type query parameter is required.' } };
@@ -793,6 +1144,461 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         payload: input.payload && typeof input.payload === 'object' ? input.payload : {},
       });
       return { status: 200, body: { ok: true } };
+    }
+
+    const upsertRecruiterCrmContact = async ({ workspaceSlug, wsRow, fullName, email, company, source, actor }) => {
+      const cleanName = String(fullName || '').trim().replace(/\s+/g, ' ').slice(0, 120);
+      const cleanEmail = String(email || '').trim().toLowerCase().slice(0, 160);
+      if (!cleanName && !cleanEmail) return null;
+      if (cleanEmail === 'jish.nath@cloudbaud.com') return null;
+
+      const displayName =
+        cleanName ||
+        cleanEmail
+          .split('@')[0]
+          .replace(/[._-]+/g, ' ')
+          .replace(/\b\w/g, (c) => c.toUpperCase());
+      const tokens = displayName.split(' ').filter(Boolean);
+      const honorifics = new Set(['dr', 'mr', 'ms', 'mrs', 'mx', 'prof']);
+      const nameParts =
+        tokens.length > 1 && honorifics.has(tokens[0].replace(/\./g, '').toLowerCase())
+          ? tokens.slice(1)
+          : tokens;
+      const firstName = nameParts[0] || '';
+      const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
+
+      const slugSeed = cleanEmail
+        ? cleanEmail.replace(/@/g, '-').replace(/[^a-z0-9-]+/g, '-')
+        : `${workspaceSlug}-${displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+      const contactSlug = `contact-${slugSeed}`.replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
+      const nowIso = new Date().toISOString();
+
+      const existingRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.contact&is_active=eq.true&select=id,slug,name,data&limit=200`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      const existingRows = existingRes.ok ? ((await existingRes.json()) || []) : [];
+      const existing = existingRows.find(
+        (r) =>
+          (cleanEmail && String(r.data?.email || '').trim().toLowerCase() === cleanEmail) ||
+          r.slug === contactSlug
+      );
+
+      let savedContact = null;
+      const mergedData = {
+        ...(existing?.data && typeof existing.data === 'object' ? existing.data : {}),
+        full_name: displayName,
+        ...(firstName ? { first_name: firstName } : {}),
+        ...(lastName ? { last_name: lastName } : {}),
+        ...(cleanEmail ? { email: cleanEmail } : {}),
+        ...(company ? { company: String(company).trim().slice(0, 120) } : {}),
+        workspace_slug: workspaceSlug,
+        role: existing?.data?.role || 'Recruiter',
+        source: existing?.data?.source || source || 'Recruiter Workspace',
+        last_seen_at: nowIso,
+      };
+
+      if (existing?.id) {
+        const patchRes = await fetch(
+          `${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(existing.id)}`,
+          {
+            method: 'PATCH',
+            headers: spokeHeaders(cfg.spokeKey, true),
+            body: JSON.stringify({
+              name: displayName,
+              data: mergedData,
+              updated_at: nowIso,
+            }),
+          }
+        );
+        if (patchRes.ok) {
+          savedContact = ((await patchRes.json()) || [])[0] || existing;
+        }
+      } else {
+        const insRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities`, {
+          method: 'POST',
+          headers: spokeHeaders(cfg.spokeKey, true),
+          body: JSON.stringify({
+            app_slug: appSlug,
+            entity_type: 'contact',
+            slug: contactSlug,
+            name: displayName,
+            status: 'ACTIVE',
+            is_active: true,
+            data: mergedData,
+          }),
+        });
+        if (insRes.ok) {
+          savedContact = ((await insRes.json()) || [])[0] || null;
+        }
+      }
+
+      if (savedContact?.id && wsRow?.id) {
+        await fetch(
+          `${cfg.spokeUrl}/rest/v1/relationships?on_conflict=app_slug,from_entity_id,to_entity_id,relationship_type`,
+          {
+            method: 'POST',
+            headers: {
+              ...spokeHeaders(cfg.spokeKey, false),
+              'Content-Type': 'application/json',
+              Prefer: 'resolution=merge-duplicates,return=minimal',
+            },
+            body: JSON.stringify([
+              {
+                app_slug: appSlug,
+                from_entity_id: savedContact.id,
+                to_entity_id: wsRow.id,
+                relationship_type: 'member_of',
+                is_active: true,
+                metadata: {
+                  access: 'collaborator',
+                  role: 'Recruiter',
+                  ...(cleanEmail ? { email: cleanEmail } : {}),
+                },
+              },
+            ]),
+          }
+        ).catch(() => {});
+      }
+
+      await appendSpokeEvent(cfg, appSlug, appDomain, {
+        entityId: savedContact?.id || null,
+        entityType: 'job_application',
+        entitySlug: workspaceSlug,
+        eventType: 'recruiter.contact_recorded',
+        actor: actor || cleanEmail || 'workspace',
+        payload: {
+          contact_name: displayName,
+          first_name: firstName,
+          source: source || 'Recruiter Workspace',
+          operation_key: `recruiter-contact:${workspaceSlug}:${contactSlug}:${displayName.toLowerCase()}`,
+        },
+      });
+
+      return savedContact;
+    };
+
+    if (input.kind === 'upsert_recruiter_contact') {
+      const workspaceSlug = String(input.workspace_slug || '').trim().toLowerCase();
+      if (!SLUG_RE.test(workspaceSlug)) {
+        return { status: 400, body: { ok: false, error: 'Valid workspace_slug is required.' } };
+      }
+      const wsRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(workspaceSlug)}&is_active=eq.true&limit=1&select=id,slug,data`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      const wsRow = wsRes.ok ? ((await wsRes.json()) || [])[0] || null : null;
+      const isPublicJobWs = String(wsRow?.data?.workspace_kind || '').toLowerCase() === 'job_application';
+      let actor = 'recruiter_workspace';
+      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
+      if (caller.ok) actor = caller.email;
+      else if (!isPublicJobWs) return { status: caller.status, body: { ok: false, error: caller.error } };
+
+      const saved = await upsertRecruiterCrmContact({
+        workspaceSlug,
+        wsRow,
+        fullName: input.full_name || input.name,
+        email: input.email,
+        company: input.company,
+        source: input.source,
+        actor,
+      });
+      return { status: 200, body: { ok: true, contact: saved } };
+    }
+
+    if (input.kind === 'record_workspace_activity') {
+      const workspaceSlug = String(input.workspace_slug || '').trim().toLowerCase();
+      const eventType = String(input.event_type || '').trim();
+      const ALLOWED_TIMELINE_EVENTS = new Set([
+        'recruiter.invite_sent',
+        'recruiter.note_submitted',
+        'calendar.booking_created',
+        'job_application.cover_letter_updated',
+        'resume.downloaded',
+      ]);
+      if (!SLUG_RE.test(workspaceSlug) || !ALLOWED_TIMELINE_EVENTS.has(eventType)) {
+        return { status: 400, body: { ok: false, error: 'Valid workspace_slug and allowlisted event_type are required.' } };
+      }
+      const wsRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(workspaceSlug)}&is_active=eq.true&limit=1&select=id,slug,data`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      const wsRow = wsRes.ok ? ((await wsRes.json()) || [])[0] || null : null;
+      const isPublicJobWs = String(wsRow?.data?.workspace_kind || '').toLowerCase() === 'job_application';
+      let actor = 'public';
+      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
+      if (caller.ok) actor = caller.email;
+      else if (!isPublicJobWs) return { status: caller.status, body: { ok: false, error: caller.error } };
+
+      await appendSpokeEvent(cfg, appSlug, appDomain, {
+        entityId: wsRow?.id || null,
+        entityType: 'job_application',
+        entitySlug: workspaceSlug,
+        eventType,
+        actor,
+        payload: input.payload && typeof input.payload === 'object' ? input.payload : {},
+      });
+      return { status: 200, body: { ok: true } };
+    }
+
+    if (input.kind === 'alignment_comment') {
+      const workspaceSlug = String(input.workspace_slug || '').trim().toLowerCase();
+      const requirementId = String(input.requirement_id || '').trim().slice(0, 120);
+      const requirementTitle = String(input.requirement_title || '').trim().slice(0, 240);
+      const comment = String(input.comment || '').trim().slice(0, 2000);
+      const authorName = String(input.author_name || '').trim().slice(0, 120);
+      const authorEmail = String(input.author_email || '').trim().toLowerCase().slice(0, 160);
+      const company = String(input.company || '').trim().slice(0, 120);
+      if (!SLUG_RE.test(workspaceSlug) || !requirementId || !comment) {
+        return { status: 400, body: { ok: false, error: 'workspace_slug, requirement_id, and comment are required.' } };
+      }
+
+      const wsRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(workspaceSlug)}&is_active=eq.true&limit=1&select=id,slug,data`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      const wsRow = wsRes.ok ? ((await wsRes.json()) || [])[0] || null : null;
+      const isPublicJobWs = String(wsRow?.data?.workspace_kind || '').toLowerCase() === 'job_application';
+      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
+      if (!isPublicJobWs && !caller.ok) {
+        return { status: caller.status, body: { ok: false, error: caller.error } };
+      }
+
+      const displayAuthor = authorName || caller.email || 'Reviewer';
+      const slug = `ac-${workspaceSlug}-${requirementId}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`
+        .replace(/[^a-z0-9-]+/gi, '-')
+        .toLowerCase()
+        .slice(0, 96);
+
+      const insRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities`, {
+        method: 'POST',
+        headers: spokeHeaders(cfg.spokeKey, true),
+        body: JSON.stringify({
+          app_slug: appSlug,
+          entity_type: 'alignment_comment',
+          slug,
+          name: `${displayAuthor} on ${requirementTitle || requirementId}`.slice(0, 120),
+          status: 'ACTIVE',
+          is_active: true,
+          data: {
+            workspace_slug: workspaceSlug,
+            requirement_id: requirementId,
+            requirement_title: requirementTitle,
+            author_name: displayAuthor,
+            ...(authorEmail ? { author_email: authorEmail } : {}),
+            comment,
+          },
+        }),
+      });
+      if (!insRes.ok) {
+        const txt = await insRes.text().catch(() => '');
+        return { status: insRes.status, body: { ok: false, error: `Failed to save comment: ${txt.slice(0, 180)}` } };
+      }
+      const created = ((await insRes.json()) || [])[0];
+
+      if (authorName || authorEmail) {
+        await upsertRecruiterCrmContact({
+          workspaceSlug,
+          wsRow,
+          fullName: authorName,
+          email: authorEmail,
+          company,
+          source: 'Alignment Snapshot Comment',
+          actor: caller.ok ? caller.email : authorEmail || displayAuthor,
+        });
+      }
+
+      await appendSpokeEvent(cfg, appSlug, appDomain, {
+        entityId: created?.id || null,
+        entityType: 'job_application',
+        entitySlug: workspaceSlug,
+        eventType: 'alignment.comment_added',
+        actor: caller.ok ? caller.email : authorEmail || displayAuthor,
+        payload: {
+          requirement_id: requirementId,
+          requirement_title: requirementTitle,
+          contact_name: displayAuthor,
+        },
+      });
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          item: {
+            id: created.id,
+            requirementId,
+            requirementTitle,
+            authorName: displayAuthor,
+            comment,
+            createdAt: created.created_at,
+          },
+        },
+      };
+    }
+
+    if (input.kind === 'upload_jd') {
+      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
+      if (!caller.ok) return { status: caller.status, body: { ok: false, error: caller.error } };
+      if (!isAdmin(caller)) return accessDenied('Admin access required to upload job descriptions.');
+
+      const entityId = String(input.entity_id || '').trim();
+      const roleSlug = String(input.role_slug || '').trim().toLowerCase();
+      if (!UUID_RE.test(entityId)) {
+        return { status: 400, body: { ok: false, error: 'Valid entity_id UUID is required.' } };
+      }
+      if (!SLUG_RE.test(roleSlug)) {
+        return { status: 400, body: { ok: false, error: 'Valid role_slug is required.' } };
+      }
+
+      const rawFilename = String(input.filename || 'job-description.pdf').trim();
+      const cleanedFilename = rawFilename.replace(/[^a-zA-Z0-9._-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 120);
+      const safeFilename = cleanedFilename || 'job-description.pdf';
+
+      const ALLOWED_JD_MIME_TYPES = new Set([
+        'application/pdf',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'application/msword',
+        'text/plain',
+        'text/markdown',
+        'text/html',
+        'application/rtf',
+        'text/rtf',
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+        'application/octet-stream',
+      ]);
+      const rawContentType = String(input.content_type || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+      const contentType = ALLOWED_JD_MIME_TYPES.has(rawContentType) ? rawContentType : '';
+      if (!contentType) {
+        return { status: 400, body: { ok: false, error: `Unsupported file type: ${rawContentType || 'unknown'}` } };
+      }
+
+      const base64Payload = String(input.content_base64 || '').replace(/^data:[^;]+;base64,/, '').trim();
+      if (!base64Payload) {
+        return { status: 400, body: { ok: false, error: 'File payload is required.' } };
+      }
+      const fileBuffer = Buffer.from(base64Payload, 'base64');
+      const MAX_JD_BYTES = Math.floor(4.5 * 1024 * 1024);
+      if (!fileBuffer.length) {
+        return { status: 400, body: { ok: false, error: 'Uploaded file is empty.' } };
+      }
+      if (fileBuffer.length > MAX_JD_BYTES) {
+        return { status: 413, body: { ok: false, error: 'Job description file exceeds 4.5 MB limit.' } };
+      }
+
+      const extractedText = typeof input.extracted_text === 'string' ? input.extracted_text.trim() : '';
+      const extractedHtml = typeof input.extracted_html === 'string' ? input.extracted_html.trim() : '';
+      const sourceFormat = typeof input.source_format === 'string' ? input.source_format.trim().toLowerCase() : '';
+      const fontFamily =
+        typeof input.font_family === 'string'
+          ? input.font_family.replace(/[^a-zA-Z0-9 -]/g, '').trim().slice(0, 60)
+          : '';
+      const jobDescriptionUrl = typeof input.job_description_url === 'string' ? input.job_description_url.trim() : undefined;
+
+      const filterQs = `id=eq.${encodeURIComponent(entityId)}&app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.job_application`;
+      const existingRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?select=id,entity_type,slug,name,data&${filterQs}`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      if (!existingRes.ok) {
+        const txt = await existingRes.text().catch(() => '');
+        return { status: existingRes.status, body: { ok: false, error: `Failed to load job_application: ${txt.slice(0, 200)}` } };
+      }
+      const existing = ((await existingRes.json()) || [])[0] || null;
+      if (!existing) {
+        return { status: 404, body: { ok: false, error: 'Job application entity not found.' } };
+      }
+
+      // Idempotently ensure the Spoke Storage bucket exists
+      const bucketRes = await fetch(`${cfg.spokeUrl}/storage/v1/bucket`, {
+        method: 'POST',
+        headers: {
+          apikey: cfg.spokeKey,
+          Authorization: `Bearer ${cfg.spokeKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ id: 'job-descriptions', name: 'job-descriptions', public: true }),
+      });
+      if (!bucketRes.ok && bucketRes.status !== 409) {
+        const bucketTxt = await bucketRes.text().catch(() => '');
+        if (!/already\s*exists|duplicate/i.test(bucketTxt)) {
+          return {
+            status: bucketRes.status,
+            body: { ok: false, error: `Storage bucket setup failed: ${bucketTxt.slice(0, 200)}` },
+          };
+        }
+      }
+
+      const storagePath = `${appSlug}/${roleSlug}/${Date.now()}-${safeFilename}`;
+      const uploadRes = await fetch(`${cfg.spokeUrl}/storage/v1/object/job-descriptions/${storagePath}`, {
+        method: 'POST',
+        headers: {
+          apikey: cfg.spokeKey,
+          Authorization: `Bearer ${cfg.spokeKey}`,
+          'Content-Type': contentType,
+          'x-upsert': 'true',
+        },
+        body: fileBuffer,
+      });
+      if (!uploadRes.ok) {
+        const uploadTxt = await uploadRes.text().catch(() => '');
+        return {
+          status: uploadRes.status,
+          body: { ok: false, error: `Storage upload failed: ${uploadTxt.slice(0, 200)}` },
+        };
+      }
+
+      const fileUrl = `${cfg.spokeUrl}/storage/v1/object/public/job-descriptions/${storagePath}`;
+      const uploadedAtIso = new Date().toISOString();
+      const mergedData = {
+        ...(existing.data || {}),
+        jobDescriptionFileUrl: fileUrl,
+        jobDescriptionFilename: safeFilename,
+        jobDescriptionMimeType: contentType,
+        jobDescriptionStoragePath: storagePath,
+        jobDescriptionUploadedAt: uploadedAtIso,
+        ...(extractedText ? { jobDescription: extractedText } : {}),
+        ...(extractedHtml ? { jobDescriptionHtml: extractedHtml } : {}),
+        ...(sourceFormat ? { jobDescriptionFormat: sourceFormat } : {}),
+        ...(fontFamily ? { jobDescriptionFontFamily: fontFamily } : {}),
+        ...(jobDescriptionUrl !== undefined ? { jobDescriptionUrl } : {}),
+      };
+
+      const patchRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?${filterQs}`, {
+        method: 'PATCH',
+        headers: spokeHeaders(cfg.spokeKey, true),
+        body: JSON.stringify({
+          data: mergedData,
+          updated_at: uploadedAtIso,
+        }),
+      });
+      if (!patchRes.ok) {
+        const patchTxt = await patchRes.text().catch(() => '');
+        return { status: patchRes.status, body: { ok: false, error: `Entity update failed: ${patchTxt.slice(0, 200)}` } };
+      }
+      const updated = ((await patchRes.json()) || [])[0] || null;
+
+      await appendSpokeEvent(cfg, appSlug, appDomain, {
+        entityId,
+        entityType: 'job_application',
+        entitySlug: existing.slug,
+        eventType: 'job_application.jd_uploaded',
+        actor: caller.email,
+        payload: {
+          filename: safeFilename,
+          content_type: contentType,
+          size_bytes: fileBuffer.length,
+          storage_path: storagePath,
+          extracted_chars: extractedText.length,
+        },
+      });
+
+      return {
+        status: 200,
+        body: { ok: true, item: updated, fileUrl, filename: safeFilename },
+      };
     }
 
     const entityType = String(input.entity_type || '').trim();

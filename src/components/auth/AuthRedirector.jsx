@@ -14,6 +14,11 @@ const AuthRedirector = () => {
     useEffect(() => {
         // Log URL on mount for debugging
         const urlP = new URL(window.location.href);
+        if (urlP.searchParams.has('token_hash') && location.pathname !== '/auth/confirm') {
+            redirectedRef.current = true;
+            navigate(`/auth/confirm${urlP.search}`, { replace: true });
+            return;
+        }
         const hasCode = urlP.searchParams.has('code') || urlP.hash.includes('access_token');
         
         if (hasCode && !callbackDetectedToastRef.current) {

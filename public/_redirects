@@ -1,1 +1,13 @@
+/api/nav /.netlify/functions/nav 200
+/api/settings /.netlify/functions/settings 200
+/api/channels /.netlify/functions/channels 200
+/api/theme /.netlify/functions/theme 200
+/api/tax-years /.netlify/functions/tax-years 200
+/api/entities /.netlify/functions/entities 200
+/api/emails /.netlify/functions/emails 200
+/api/finance/* /.netlify/functions/finance/:splat 200
+/api/recruiter-note /.netlify/functions/recruiter-note 200
+/api/ai/chat /.netlify/functions/ai-chat 200
+/api/ai/recruiter-chat /.netlify/functions/recruiter-chat 200
+/api/resend/inbound /.netlify/functions/resend-inbound 200
 /* /index.html 200

@@ -10,6 +10,7 @@ export default function CoverLetterDocument({
   workspaceUrl = '',
   showWorkspaceCta = false,
   compact = false,
+  activeSection = null,
   onSelectLinkedIn,
   onSelectGitHub,
 }) {
@@ -18,59 +19,72 @@ export default function CoverLetterDocument({
   const sidebarAccent = p.sidebar_accent_color || '#6b2d8b';
   const fullName = p.full_name || p.name || '';
   const headlineTitle = p.headline_title || '';
+  const safeJdFont = String(role?.jobDescriptionFontFamily || '').replace(/[^a-zA-Z0-9 -]/g, '').trim();
+  const docFontFamily = safeJdFont ? `'${safeJdFont}', Arial, sans-serif` : undefined;
 
   return (
     <div
       className={`rounded-xl overflow-hidden shadow-2xl border border-white/10 flex flex-col sm:flex-row ${
         compact ? '' : 'min-h-[820px]'
       }`}
-      style={{ backgroundColor: sidebarColor }}
+      style={{ backgroundColor: sidebarColor, ...(docFontFamily ? { fontFamily: docFontFamily } : {}) }}
     >
       {/* Left Sidebar (strictly hydrated from Supabase candidate_profile) */}
       <aside
         className={`${compact ? 'sm:w-[225px] px-5 py-7' : 'sm:w-[235px] px-6 py-8'} shrink-0 text-white flex flex-col`}
-        style={{ backgroundColor: sidebarColor }}
+        style={{ backgroundColor: sidebarColor, ...(docFontFamily ? { fontFamily: docFontFamily } : {}) }}
       >
-        {p.avatar_url && (
-          <div
-            className={`${compact ? 'w-32 h-32 p-1' : 'w-36 h-36 p-1.5'} mx-auto mb-4 rounded-full shadow-xl`}
-            style={{ backgroundColor: sidebarAccent }}
-          >
-            <img
-              src={p.avatar_url}
-              alt={fullName}
-              className="w-full h-full rounded-full object-cover object-top border-2"
-              style={{ borderColor: sidebarColor }}
-            />
-          </div>
-        )}
-
-        {(fullName || headlineTitle) && (
-          <div className={`text-center ${compact ? 'mb-5' : 'mb-6'}`}>
-            {fullName && (
-              <div
-                className={`${compact ? 'text-[17px]' : 'text-xl'} font-extrabold tracking-wider text-white leading-tight uppercase`}
-              >
-                {fullName}
-              </div>
-            )}
-            {headlineTitle && (
-              <div
-                className={`${compact ? 'text-[9.5px]' : 'text-[10px]'} font-semibold tracking-[0.18em] text-[#d8c4e8] mt-1.5 uppercase`}
-              >
-                {headlineTitle}
-              </div>
-            )}
-          </div>
-        )}
-
         <div
-          className={`${compact ? 'text-[9.5px] pb-1.5 mb-3' : 'text-[10px] pb-2 mb-3.5'} font-extrabold tracking-wider uppercase text-white border-b border-white/20`}
+          className={`rounded-xl transition-all ${
+            activeSection === 'picture' ? 'ring-2 ring-cyan-400/70 bg-white/[0.04] p-2 -mx-2 mb-3' : ''
+          }`}
         >
-          CONTACT DETAILS
+          {p.avatar_url && (
+            <div
+              className={`${compact ? 'w-32 h-32 p-1' : 'w-36 h-36 p-1.5'} mx-auto mb-4 rounded-full shadow-xl`}
+              style={{ backgroundColor: sidebarAccent }}
+            >
+              <img
+                src={p.avatar_url}
+                alt={fullName}
+                className="w-full h-full rounded-full object-cover object-top border-2"
+                style={{ borderColor: sidebarColor }}
+              />
+            </div>
+          )}
+
+          {(fullName || headlineTitle) && (
+            <div className={`text-center ${activeSection === 'picture' ? 'mb-1' : compact ? 'mb-5' : 'mb-6'}`}>
+              {fullName && (
+                <div
+                  className={`${compact ? 'text-[17px]' : 'text-xl'} font-extrabold tracking-wider text-white leading-tight uppercase`}
+                >
+                  {fullName}
+                </div>
+              )}
+              {headlineTitle && (
+                <div
+                  className={`${compact ? 'text-[9.5px]' : 'text-[10px]'} font-semibold tracking-[0.18em] text-[#d8c4e8] mt-1.5 uppercase`}
+                >
+                  {headlineTitle}
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
-        <div className={`${compact ? 'space-y-2.5 text-[11px]' : 'space-y-3 text-[11.5px]'} leading-snug text-[#e9dff2]`}>
+        <div
+          className={`rounded-xl transition-all ${
+            activeSection === 'contacts' ? 'ring-2 ring-cyan-400/70 bg-white/[0.04] p-2.5 -mx-2.5' : ''
+          }`}
+        >
+          <div
+            className={`${compact ? 'text-[9.5px] pb-1.5 mb-3' : 'text-[10px] pb-2 mb-3.5'} font-extrabold tracking-wider uppercase text-white border-b border-white/20`}
+          >
+            CONTACT DETAILS
+          </div>
+
+          <div className={`${compact ? 'space-y-2.5 text-[11px]' : 'space-y-3 text-[11.5px]'} leading-snug text-[#e9dff2]`}>
           {(p.address_line1 || p.address_line2) && (
             <div>
               <div className="font-bold text-white text-[9.5px] tracking-wide">ADDRESS:</div>
@@ -144,6 +158,7 @@ export default function CoverLetterDocument({
               <span>{p.citizenship}</span>
             </div>
           )}
+          </div>
         </div>
       </aside>
 
@@ -154,7 +169,9 @@ export default function CoverLetterDocument({
             compact
               ? 'sm:rounded-tl-[34px] px-6 sm:px-8 py-7 text-[13px] leading-relaxed'
               : 'sm:rounded-tl-[40px] px-7 sm:px-10 py-9 text-[13.5px] leading-[1.7]'
-          } text-[#4b5563] flex flex-col`}
+          } text-[#4b5563] flex flex-col transition-all ${
+            activeSection === 'body' ? 'ring-2 ring-inset ring-cyan-400/50' : ''
+          }`}
         >
           <div className="text-[#6b7280] text-[12px] mb-1.5">{dateLabel}</div>
           {roleReLine && (
@@ -184,7 +201,7 @@ export default function CoverLetterDocument({
                 Interactive Candidate Workspace
               </div>
               <p className="text-[12px] text-[#4b5563] mb-3">
-                View my tailored 2-page ATS resume, role alignment snapshot, live GitHub &amp; LinkedIn profiles, and
+                View my 2-page resume, role alignment snapshot, live GitHub &amp; LinkedIn profiles, and
                 book an interview slot directly:
               </p>
               <div className="flex flex-wrap items-center gap-3">
@@ -193,7 +210,7 @@ export default function CoverLetterDocument({
                   target="_blank"
                   rel="noreferrer"
                   className="inline-block text-white font-bold text-[12px] px-4 py-2 rounded-lg transition"
-                  style={{ backgroundColor: sidebarColor }}
+                  style={{ backgroundColor: sidebarColor, ...(docFontFamily ? { fontFamily: docFontFamily } : {}) }}
                 >
                   Open Candidate Workspace &rarr;
                 </a>

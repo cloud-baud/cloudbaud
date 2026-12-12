@@ -11,6 +11,7 @@ import { handleTaxYearsRequest } from './netlify/functions/tax-years.js';
 import { handleEntitiesRequest } from './netlify/functions/entities.js';
 import { handleEmailsRequest } from './netlify/functions/emails.js';
 import { handleChannelsRequest } from './netlify/functions/channels.js';
+import { handleFinanceRequest } from './netlify/functions/finance.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -128,7 +129,16 @@ function cloudbaudNavApiPlugin(env) {
             const chunks = [];
             for await (const chunk of req) chunks.push(chunk);
             const raw = Buffer.concat(chunks).toString('utf8');
-            if (raw.trim()) body = JSON.parse(raw);
+            if (raw.trim()) {
+              try {
+                body = JSON.parse(raw);
+              } catch {
+                res.statusCode = 400;
+                res.setHeader('Content-Type', 'application/json');
+                res.end(JSON.stringify({ ok: false, error: 'Invalid JSON request body.' }));
+                return;
+              }
+            }
           }
           const result = await handleEntitiesRequest({
             method: req.method,
@@ -201,6 +211,34 @@ function cloudbaudNavApiPlugin(env) {
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ ok: false, error: err?.message || 'Tax Years API middleware error' }));
+        }
+      });
+
+      server.middlewares.use('/api/finance', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          let body = null;
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            if (raw.trim()) body = JSON.parse(raw);
+          }
+          const result = await handleFinanceRequest({
+            method: req.method,
+            url: `/api/finance${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            body,
+            env,
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, message: err?.message || 'Finance API middleware error' }));
         }
       });
 
@@ -431,6 +469,7 @@ export default defineConfig(({ command, mode }) => {
         { find: '@/collaboration', replacement: path.resolve(__dirname, 'src/collaboration') },
         { find: '@/shared', replacement: path.resolve(__dirname, 'src/shared') },
         { find: /^synolic\.core\/blueprints$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/blueprints.ts') },
+        { find: /^synolic\.core\/finance$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/finance.ts') },
         { find: /^synolic\.core\/ai$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/ai.ts') },
         { find: /^synolic\.core\/auth$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/auth.ts') },
         { find: /^synolic\.core\/footer$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/footer.ts') },

@@ -35,18 +35,26 @@ import {
   GitFork,
   Code2,
   BookOpen,
+  Upload,
 } from 'lucide-react';
-import { listSpokeEntities, updateSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
+import { listSpokeEntities, updateSpokeEntity, uploadJobDescriptionFile } from '@/shared/lib/spokeEntitiesClient';
+import {
+  extractRichJdFromFile,
+  JD_ACCEPTED_EXTENSIONS,
+  MAX_JD_FILE_BYTES,
+} from '@/shared/lib/jdFileExtractor';
 import { BookingService } from '@/workspace/services/calendarService';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { supabaseHub } from '@/shared/lib/supabase';
 import RecruiterInviteModal from '@/portal/components/RecruiterInviteModal';
 import CoverLetterDocument from '@/portal/components/CoverLetterDocument';
+import RichDocumentEditorPane from '@/portal/components/RichDocumentEditorPane';
 import {
   buildCoverLetterEmailHtml,
   buildCoverLetterParagraphs,
   buildCoverLetterPlainText,
   buildCoverLetterSubject,
+  buildInlineCoverLetterAttachments,
   buildPersonalizedWorkspaceUrl,
   getTodayIsoDate,
   resolveCoverLetterParams,
@@ -123,6 +131,66 @@ function formatSlotWithZone(start, end) {
     timeZoneName: 'short',
   });
   return `${dateLabel} · ${startStr} – ${endStr}`;
+}
+
+function buildLiveAvailabilitySummary(availableDateKeys, slotsByDate) {
+  const firstKey = Array.isArray(availableDateKeys) && availableDateKeys.length > 0 ? availableDateKeys[0] : '';
+  const nextSlot = firstKey && slotsByDate?.[firstKey]?.[0] ? slotsByDate[firstKey][0] : null;
+  const totalDays = Array.isArray(availableDateKeys) ? availableDateKeys.length : 0;
+  const totalSlots = totalDays
+    ? availableDateKeys.reduce((acc, k) => acc + (slotsByDate?.[k]?.length || 0), 0)
+    : 0;
+
+  if (!nextSlot) {
+    return {
+      summaryText: 'No open slots remain in the current booking window — send a note to coordinate directly.',
+      nextSlot: null,
+      firstKey: '',
+      dayLabel: '',
+      timeWithTz: '',
+      totalSlots: 0,
+      totalDays: 0,
+    };
+  }
+
+  const now = new Date();
+  const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const slotDate = nextSlot.start;
+  const slotMidnight = new Date(slotDate.getFullYear(), slotDate.getMonth(), slotDate.getDate()).getTime();
+  const dayDiff = Math.round((slotMidnight - todayMidnight) / 86400000);
+  const daysUntilSunday = (7 - now.getDay()) % 7;
+
+  const dayLabel = slotDate.toLocaleDateString(undefined, {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  });
+  const timeWithTz = slotDate.toLocaleTimeString(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZoneName: 'short',
+  });
+
+  let summaryText = '';
+  if (dayDiff <= 0) {
+    summaryText = `Available today — next open window is ${timeWithTz}`;
+  } else if (dayDiff === 1) {
+    summaryText = `Next open window is tomorrow (${dayLabel}) at ${timeWithTz}`;
+  } else if (dayDiff <= daysUntilSunday) {
+    summaryText = `Available this week — next open window is ${dayLabel} at ${timeWithTz}`;
+  } else {
+    summaryText = `Next open window starts next week on ${dayLabel} at ${timeWithTz}`;
+  }
+
+  return {
+    summaryText,
+    nextSlot,
+    firstKey,
+    dayLabel,
+    timeWithTz,
+    totalSlots,
+    totalDays,
+  };
 }
 
 function computeSlotsByLocalDate(availability, busySlots, durationMinutes) {
@@ -213,35 +281,167 @@ export default function RecruiterWorkspacePage() {
   const [profileSavedMsg, setProfileSavedMsg] = useState('');
   const [profileSaveError, setProfileSaveError] = useState('');
 
-  // L4 Cover Letter section synced with ?section=picture|contacts|body
-  const sectionFromUrl = searchParams.get('section');
-  const coverLetterSection =
-    sectionFromUrl === 'contacts' || sectionFromUrl === 'body' || sectionFromUrl === 'picture'
-      ? sectionFromUrl
-      : 'picture';
-  const setCoverLetterSection = (nextSection) => {
-    const next = new URLSearchParams(searchParams);
-    next.set('tab', 'cover-letter');
-    next.set('section', nextSection);
-    setSearchParams(next, { replace: true });
-  };
+  // Inline Job Description admin editor & file upload state
+  const jdFileInputRef = useRef(null);
+  const [jdDraft, setJdDraft] = useState('');
+  const [jdHtmlDraft, setJdHtmlDraft] = useState('');
+  const [jdUrlDraft, setJdUrlDraft] = useState('');
+  const [jdDefaultMode, setJdDefaultMode] = useState('word');
+  const [jdAutoSave, setJdAutoSave] = useState(true);
+  const [savingJd, setSavingJd] = useState(false);
+  const [uploadingJd, setUploadingJd] = useState(false);
+  const [jdUploadStage, setJdUploadStage] = useState('');
+  const [jdDragActive, setJdDragActive] = useState(false);
+  const [jdSavedMsg, setJdSavedMsg] = useState('');
+  const [jdLastSavedAt, setJdLastSavedAt] = useState('');
+  const [jdSaveError, setJdSaveError] = useState('');
 
-  // Left-panel active tab synced with ?tab=alignment|cover-letter|qa|schedule|linkedin|github
+  // L4 Cover Letter & Role Alignment sections synced with ?section= (plus ?cl= inside Alignment L4 Cover Letter)
+  const sectionFromUrl = searchParams.get('section');
+  const clFromUrl = searchParams.get('cl');
   const tabFromUrl = searchParams.get('tab');
   const activeTab =
     tabFromUrl === 'cover-letter' ||
     tabFromUrl === 'qa' ||
     tabFromUrl === 'schedule' ||
+    tabFromUrl === 'timeline' ||
     tabFromUrl === 'alignment' ||
     tabFromUrl === 'linkedin' ||
     tabFromUrl === 'github'
       ? tabFromUrl
       : 'alignment';
-  const setActiveTab = (nextTab) => {
+  const coverLetterSection =
+    clFromUrl === 'contacts' || clFromUrl === 'body' || clFromUrl === 'picture'
+      ? clFromUrl
+      : activeTab === 'cover-letter' &&
+        (sectionFromUrl === 'contacts' || sectionFromUrl === 'body' || sectionFromUrl === 'picture')
+      ? sectionFromUrl
+      : 'picture';
+  const setCoverLetterSection = (nextSection) => {
     const next = new URLSearchParams(searchParams);
-    next.set('tab', nextTab);
+    next.set('tab', 'alignment');
+    next.set('section', 'cover-letter');
+    next.set('cl', nextSection);
     setSearchParams(next, { replace: true });
   };
+  const alignmentSection =
+    sectionFromUrl === 'job-description' ||
+    sectionFromUrl === 'cover-letter' ||
+    sectionFromUrl === 'resume' ||
+    sectionFromUrl === 'snapshot'
+      ? sectionFromUrl
+      : 'job-description';
+  const setAlignmentSection = (nextSection) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', 'alignment');
+    next.set('section', nextSection);
+    if (nextSection !== 'cover-letter') next.delete('cl');
+    setSearchParams(next, { replace: true });
+  };
+  const qaSection =
+    sectionFromUrl === 'notes' || sectionFromUrl === 'faq'
+      ? sectionFromUrl
+      : 'faq';
+  const setQaSection = (nextSection) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', 'qa');
+    next.set('section', nextSection);
+    next.delete('cl');
+    setSearchParams(next, { replace: true });
+  };
+  const isCoverLetterView =
+    activeTab === 'cover-letter' ||
+    (activeTab === 'alignment' && alignmentSection === 'cover-letter');
+
+  // Left-panel active tab synced with ?tab=alignment|cover-letter|qa|schedule|timeline|linkedin|github
+  const navigateToTab = (nextTab, nextSection = null) => {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', nextTab);
+    if (nextSection) {
+      next.set('section', nextSection);
+    } else {
+      next.delete('section');
+    }
+    if (nextSection !== 'cover-letter') next.delete('cl');
+    setSearchParams(next, { replace: true });
+  };
+  const setActiveTab = (nextTab) => navigateToTab(nextTab, null);
+
+  // Right-pane viewer state for Job Description L4 blade
+  const [rightDocSource, setRightDocSource] = useState(() =>
+    activeTab === 'alignment' && alignmentSection === 'job-description' ? 'jd' : 'resume'
+  );
+  const [alignmentTierFilter, setAlignmentTierFilter] = useState('all');
+  const [copiedAlignmentMatrix, setCopiedAlignmentMatrix] = useState(false);
+
+  // Engagement Timeline & Alignment Comments state
+  const [timelineData, setTimelineData] = useState(null);
+  const [loadingTimeline, setLoadingTimeline] = useState(false);
+  const [timelineError, setTimelineError] = useState('');
+  const [timelineFilter, setTimelineFilter] = useState('all');
+  const [timelineReloadNonce, setTimelineReloadNonce] = useState(0);
+  const [alignmentComments, setAlignmentComments] = useState([]);
+  const [expandedSkillId, setExpandedSkillId] = useState('');
+  const [skillCommentDrafts, setSkillCommentDrafts] = useState({});
+  const [savingSkillCommentId, setSavingSkillCommentId] = useState('');
+  const [skillCommentError, setSkillCommentError] = useState('');
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onUpdated = () => setTimelineReloadNonce((n) => n + 1);
+    window.addEventListener('synolic:workspace-timeline-updated', onUpdated);
+    return () => window.removeEventListener('synolic:workspace-timeline-updated', onUpdated);
+  }, []);
+
+  useEffect(() => {
+    if (!roleSlug) return undefined;
+    let cancelled = false;
+    fetch(`/api/entities?kind=alignment_comments&workspace=${encodeURIComponent(roleSlug)}`, {
+      credentials: 'omit',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (!cancelled && payload?.ok && Array.isArray(payload.items)) {
+          setAlignmentComments(payload.items);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [roleSlug]);
+
+  useEffect(() => {
+    if (activeTab !== 'timeline' || !roleSlug) return undefined;
+    let cancelled = false;
+    setLoadingTimeline(true);
+    setTimelineError('');
+    fetch(`/api/entities?kind=workspace_timeline&workspace=${encodeURIComponent(roleSlug)}`, {
+      credentials: 'omit',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (cancelled) return;
+        if (payload?.ok) {
+          setTimelineData({
+            contacts: Array.isArray(payload.contacts) ? payload.contacts : [],
+            milestones: Array.isArray(payload.milestones) ? payload.milestones : [],
+            activities: Array.isArray(payload.activities) ? payload.activities : [],
+          });
+        } else {
+          setTimelineError('Unable to load engagement timeline right now.');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTimelineError('Unable to load engagement timeline right now.');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingTimeline(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, roleSlug, timelineReloadNonce]);
 
   // Live GitHub profile & public repos state for the GitHub left-split tab
   const GITHUB_USERNAME = 'jishnunath';
@@ -324,19 +524,65 @@ export default function RecruiterWorkspacePage() {
   const [noteStatus, setNoteStatus] = useState('idle');
   const [noteError, setNoteError] = useState('');
 
-  // Schedule interview (Calendly-style owner availability) state
-  const knownEmail = String(user?.email || '').trim();
-  const knownName = String(
+  // Remembered recruiter / stakeholder identity across Cover Letter, Notes, Schedule & Alignment Comments
+  const identityStorageKey = `cb_recruiter_identity_${roleSlug || 'default'}`;
+  const [storedIdentity, setStoredIdentity] = useState({ name: '', email: '' });
+  const [editingIdentity, setEditingIdentity] = useState(false);
+
+  const urlRecruiterName = String(searchParams.get('recruiter') || searchParams.get('to') || '').trim();
+  const urlRecruiterEmail = String(searchParams.get('email') || '').trim().toLowerCase();
+
+  useEffect(() => {
+    let fromStorage = { name: '', email: '' };
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem(identityStorageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          fromStorage = {
+            name: String(parsed?.name || '').trim(),
+            email: String(parsed?.email || '').trim().toLowerCase(),
+          };
+        }
+      } catch {}
+    }
+    const mergedName = urlRecruiterName || fromStorage.name;
+    const mergedEmail = urlRecruiterEmail || fromStorage.email;
+    setStoredIdentity({ name: mergedName, email: mergedEmail });
+    if (mergedName || mergedEmail) {
+      setNoteForm((prev) => ({
+        ...prev,
+        name: prev.name || mergedName,
+        email: prev.email || mergedEmail,
+      }));
+      setSchedForm((prev) => ({
+        ...prev,
+        name: prev.name || mergedName,
+        email: prev.email || mergedEmail,
+      }));
+      if (mergedEmail) {
+        setCoverLetterEmail((prev) => prev || mergedEmail);
+      }
+      if (mergedName) {
+        setCoverLetterOverrides((prev) => (prev.recruiterName ? prev : { ...prev, recruiterName: mergedName }));
+      }
+    }
+  }, [identityStorageKey, urlRecruiterName, urlRecruiterEmail]);
+
+  const userKnownEmail = String(user?.email || '').trim();
+  const userKnownName = String(
     user?.user_metadata?.full_name ||
       user?.user_metadata?.name ||
       user?.name ||
-      (knownEmail
-        ? knownEmail
+      (userKnownEmail
+        ? userKnownEmail
             .split('@')[0]
             .replace(/[._-]+/g, ' ')
             .replace(/\b\w/g, (c) => c.toUpperCase())
         : '')
   ).trim();
+  const knownName = String(storedIdentity.name || userKnownName || '').trim();
+  const knownEmail = String(storedIdentity.email || userKnownEmail || '').trim();
   const hasKnownIdentity = Boolean(knownEmail);
 
   const [schedDuration, setSchedDuration] = useState(30);
@@ -407,6 +653,107 @@ export default function RecruiterWorkspacePage() {
       active = false;
     };
   }, [roleSlug]);
+
+  useEffect(() => {
+    setJdDraft(String(role?.jobDescription || ''));
+    setJdHtmlDraft(String(role?.jobDescriptionHtml || ''));
+    setJdUrlDraft(String(role?.jobDescriptionUrl || ''));
+    setJdSavedMsg('');
+    setJdSaveError('');
+    setJdLastSavedAt('');
+
+    const fmt = String(role?.jobDescriptionFormat || '').toLowerCase();
+    const fname = String(role?.jobDescriptionFilename || '').toLowerCase();
+    const mime = String(role?.jobDescriptionMimeType || '').toLowerCase();
+    if (fmt === 'pdf' || mime.includes('pdf') || fname.endsWith('.pdf')) {
+      setJdDefaultMode('pdf');
+    } else if (fmt === 'markdown' || fname.endsWith('.md')) {
+      setJdDefaultMode('markdown');
+    } else if (fmt === 'html' || fname.endsWith('.html') || fname.endsWith('.htm')) {
+      setJdDefaultMode('html');
+    } else {
+      setJdDefaultMode('word');
+    }
+  }, [
+    role?.id,
+    role?.jobDescription,
+    role?.jobDescriptionHtml,
+    role?.jobDescriptionUrl,
+    role?.jobDescriptionFormat,
+    role?.jobDescriptionFilename,
+    role?.jobDescriptionMimeType,
+  ]);
+
+  useEffect(() => {
+    if (activeTab === 'alignment' && alignmentSection === 'job-description') {
+      setRightDocSource('jd');
+    } else {
+      setRightDocSource('resume');
+    }
+  }, [roleSlug, activeTab, alignmentSection]);
+
+  const isJdBladeForAutoSave = activeTab === 'alignment' && alignmentSection === 'job-description';
+  const jdDirty = Boolean(
+    role?.id &&
+      (jdDraft !== String(role?.jobDescription || '') ||
+        jdHtmlDraft !== String(role?.jobDescriptionHtml || '') ||
+        jdUrlDraft !== String(role?.jobDescriptionUrl || ''))
+  );
+
+  useEffect(() => {
+    if (!isInternalAdmin || !jdAutoSave || !isJdBladeForAutoSave || !jdDirty || !role?.id || uploadingJd) {
+      return undefined;
+    }
+    let alive = true;
+    const timer = setTimeout(async () => {
+      setSavingJd(true);
+      setJdSaveError('');
+      try {
+        const nextJobDescription = jdDraft;
+        const nextJobDescriptionHtml = jdHtmlDraft;
+        const nextJobDescriptionUrl = jdUrlDraft.trim();
+        const updated = await updateSpokeEntity(role.id, 'job_application', {
+          jobDescription: nextJobDescription,
+          jobDescriptionHtml: nextJobDescriptionHtml,
+          jobDescriptionUrl: nextJobDescriptionUrl,
+        });
+        if (!alive) return;
+        setRole((prev) => ({
+          ...(prev || {}),
+          ...(updated || {}),
+          jobDescription: nextJobDescription,
+          jobDescriptionHtml: nextJobDescriptionHtml,
+          jobDescriptionUrl: nextJobDescriptionUrl,
+        }));
+        const ts = new Date().toLocaleTimeString(undefined, {
+          hour: 'numeric',
+          minute: '2-digit',
+          second: '2-digit',
+          timeZoneName: 'short',
+        });
+        setJdLastSavedAt(`Auto-saved ${ts}`);
+      } catch (err) {
+        if (!alive) return;
+        setJdSaveError(err?.message || 'Auto-save failed.');
+      } finally {
+        if (alive) setSavingJd(false);
+      }
+    }, 900);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [
+    isInternalAdmin,
+    jdAutoSave,
+    isJdBladeForAutoSave,
+    jdDirty,
+    role?.id,
+    uploadingJd,
+    jdDraft,
+    jdHtmlDraft,
+    jdUrlDraft,
+  ]);
 
   // Drag handler for vertical split divider
   useEffect(() => {
@@ -505,6 +852,11 @@ export default function RecruiterWorkspacePage() {
 
   const availableDateKeys = useMemo(() => Object.keys(slotsByDate).sort(), [slotsByDate]);
 
+  const liveAvailabilitySummary = useMemo(
+    () => buildLiveAvailabilitySummary(availableDateKeys, slotsByDate),
+    [availableDateKeys, slotsByDate]
+  );
+
   // Auto-select earliest available day when availability loads or duration changes
   useEffect(() => {
     if (availableDateKeys.length === 0) {
@@ -566,6 +918,148 @@ export default function RecruiterWorkspacePage() {
     );
   }
 
+  const handleSaveJobDescription = async (overridePayload = null) => {
+    if (!isInternalAdmin || !role?.id || savingJd) return;
+    setSavingJd(true);
+    setJdSaveError('');
+    setJdSavedMsg('');
+    try {
+      const nextJobDescription = String(overridePayload?.text ?? jdDraft).trim();
+      const nextJobDescriptionHtml = String(overridePayload?.html ?? jdHtmlDraft);
+      const nextJobDescriptionUrl = jdUrlDraft.trim();
+      const updated = await updateSpokeEntity(role.id, 'job_application', {
+        jobDescription: nextJobDescription,
+        jobDescriptionHtml: nextJobDescriptionHtml,
+        jobDescriptionUrl: nextJobDescriptionUrl,
+      });
+      setRole((prev) => ({
+        ...(prev || {}),
+        ...(updated || {}),
+        jobDescription: nextJobDescription,
+        jobDescriptionHtml: nextJobDescriptionHtml,
+        jobDescriptionUrl: nextJobDescriptionUrl,
+      }));
+      const ts = new Date().toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+        second: '2-digit',
+        timeZoneName: 'short',
+      });
+      setJdLastSavedAt(`Saved ${ts}`);
+      setJdSavedMsg('Saved to Supabase');
+      setTimeout(() => setJdSavedMsg(''), 2500);
+    } catch (err) {
+      setJdSaveError(err?.message || 'Failed to save job description to Supabase.');
+    } finally {
+      setSavingJd(false);
+    }
+  };
+
+  const handleUploadJdFile = async (file) => {
+    if (!isInternalAdmin || !role?.id || uploadingJd || !file) return;
+    if (file.size > MAX_JD_FILE_BYTES) {
+      setJdSaveError('File exceeds 4.5 MB upload limit. Please compress or paste into the editor directly.');
+      return;
+    }
+
+    setUploadingJd(true);
+    setJdSaveError('');
+    setJdSavedMsg('');
+    try {
+      setJdUploadStage(`Extracting formatting & text from ${file.name}...`);
+      const rich = await extractRichJdFromFile(file).catch(() => ({
+        text: '',
+        html: '',
+        markdown: '',
+        format: 'text',
+      }));
+      const extractedText = rich.text || '';
+      const extractedHtml = rich.html || '';
+      const sourceFormat = rich.format || 'text';
+      const extractedFont = rich.fontFamily || '';
+
+      setJdUploadStage('Uploading to Supabase Storage...');
+      const { item, fileUrl, filename } = await uploadJobDescriptionFile({
+        entityId: role.id,
+        roleSlug: role.slug,
+        file,
+        extractedText,
+        extractedHtml,
+        sourceFormat,
+        fontFamily: extractedFont,
+        jobDescriptionUrl: jdUrlDraft.trim() || undefined,
+      });
+
+      const nextContentType = String(file.type || item?.jobDescriptionMimeType || '').toLowerCase();
+      const isPdfFile = nextContentType.includes('pdf') || /\.pdf$/i.test(String(filename || file.name || ''));
+
+      setRole((prev) => ({
+        ...(prev || {}),
+        ...(item || {}),
+        jobDescriptionFileUrl: fileUrl || item?.jobDescriptionFileUrl,
+        jobDescriptionFilename: filename || item?.jobDescriptionFilename || file.name,
+        jobDescriptionMimeType: item?.jobDescriptionMimeType || nextContentType,
+        jobDescriptionUploadedAt: item?.jobDescriptionUploadedAt || new Date().toISOString(),
+        jobDescriptionFormat: item?.jobDescriptionFormat || sourceFormat,
+        ...(extractedFont ? { jobDescriptionFontFamily: item?.jobDescriptionFontFamily || extractedFont } : {}),
+        ...(extractedText ? { jobDescription: extractedText } : {}),
+        ...(extractedHtml ? { jobDescriptionHtml: extractedHtml } : {}),
+      }));
+      if (extractedText) setJdDraft(extractedText);
+      if (extractedHtml) setJdHtmlDraft(extractedHtml);
+
+      const nextMode = isPdfFile
+        ? 'pdf'
+        : sourceFormat === 'markdown'
+          ? 'markdown'
+          : sourceFormat === 'html'
+            ? 'html'
+            : 'word';
+      setJdDefaultMode(nextMode);
+      setRightDocSource('jd');
+      if (isPdfFile) setPdfPage(1);
+
+      const ts = new Date().toLocaleTimeString(undefined, {
+        hour: 'numeric',
+        minute: '2-digit',
+        second: '2-digit',
+        timeZoneName: 'short',
+      });
+      setJdLastSavedAt(`Uploaded ${ts}`);
+      setJdSavedMsg(
+        extractedText
+          ? `Uploaded ${filename || file.name} & loaded in ${nextMode.toUpperCase()} editor`
+          : `Uploaded ${filename || file.name} to Supabase Storage`
+      );
+      setTimeout(() => setJdSavedMsg(''), 3500);
+    } catch (err) {
+      setJdSaveError(err?.message || 'Failed to upload job description file.');
+    } finally {
+      setUploadingJd(false);
+      setJdUploadStage('');
+      setJdDragActive(false);
+      if (jdFileInputRef.current) {
+        jdFileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const isJdBlade = activeTab === 'alignment' && alignmentSection === 'job-description';
+  const showingJdEditorInRightPane = isJdBlade && rightDocSource === 'jd';
+  const activePdfUrl = role.resumeUrl;
+  const jdUploadedAtLabel = (() => {
+    if (!role.jobDescriptionUploadedAt) return '';
+    try {
+      return new Date(role.jobDescriptionUploadedAt).toLocaleString(undefined, {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZoneName: 'short',
+      });
+    } catch {
+      return '';
+    }
+  })();
+
   const advanceDealToDevelop = async () => {
     if (!isInternalAdmin || !linkedDeal || linkedDeal.stage === 'develop' || advancingDeal) return;
     setAdvancingDeal(true);
@@ -618,22 +1112,168 @@ export default function RecruiterWorkspacePage() {
     return data;
   };
 
+  const recordWorkspaceActivity = async (eventType, payload = {}) => {
+    if (!roleSlug || !eventType) return;
+    try {
+      await fetch('/api/entities', {
+        method: 'POST',
+        credentials: 'omit',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'record_workspace_activity',
+          workspace_slug: roleSlug,
+          event_type: eventType,
+          payload,
+        }),
+      });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('synolic:workspace-timeline-updated'));
+      }
+    } catch {
+      // non-blocking
+    }
+  };
+
+  const persistRecruiterIdentity = async ({ name, email, source = 'Recruiter Workspace', syncCrm = true }) => {
+    const cleanName = String(name || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanName && !cleanEmail) return;
+
+    const nextIdentity = {
+      name: cleanName || storedIdentity.name || knownName || '',
+      email: cleanEmail || storedIdentity.email || '',
+    };
+    setStoredIdentity(nextIdentity);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(identityStorageKey, JSON.stringify(nextIdentity));
+      } catch {}
+    }
+    setNoteForm((prev) => ({
+      ...prev,
+      name: nextIdentity.name || prev.name,
+      email: nextIdentity.email || prev.email,
+    }));
+    setSchedForm((prev) => ({
+      ...prev,
+      name: nextIdentity.name || prev.name,
+      email: nextIdentity.email || prev.email,
+    }));
+    setEditingIdentity(false);
+
+    if (syncCrm && roleSlug && (cleanName || cleanEmail)) {
+      try {
+        await fetch('/api/entities', {
+          method: 'POST',
+          credentials: 'omit',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'upsert_recruiter_contact',
+            workspace_slug: roleSlug,
+            full_name: cleanName,
+            email: cleanEmail,
+            company: role?.company || '',
+            source,
+          }),
+        });
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('synolic:workspace-timeline-updated'));
+        }
+      } catch {
+        // non-blocking
+      }
+    }
+  };
+
+  const handleSaveSkillComment = async (item) => {
+    if (!item?.id || !roleSlug) return;
+    const draft = skillCommentDrafts[item.id] || {};
+    const commentText = String(draft.comment || '').trim();
+    const authorName = (hasKnownIdentity && !editingIdentity ? knownName : draft.name || knownName).trim();
+    const authorEmail = (hasKnownIdentity && !editingIdentity ? knownEmail : draft.email || knownEmail).trim();
+    if (!commentText) {
+      setSkillCommentError('Please write a comment before posting.');
+      return;
+    }
+    if (!authorName && !authorEmail) {
+      setSkillCommentError('Please enter your name or email once to post a comment.');
+      return;
+    }
+    setSavingSkillCommentId(item.id);
+    setSkillCommentError('');
+    try {
+      const res = await fetch('/api/entities', {
+        method: 'POST',
+        credentials: 'omit',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'alignment_comment',
+          workspace_slug: roleSlug,
+          requirement_id: item.id,
+          requirement_title: item.requirement,
+          author_name: authorName,
+          author_email: authorEmail,
+          company: role?.company || '',
+          comment: commentText,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || !json.ok || !json.item) {
+        throw new Error(json.error || 'Could not save comment right now.');
+      }
+      setAlignmentComments((prev) => [...prev, json.item]);
+      setSkillCommentDrafts((prev) => ({ ...prev, [item.id]: { ...draft, comment: '' } }));
+      if (authorName || authorEmail) {
+        void persistRecruiterIdentity({
+          name: authorName,
+          email: authorEmail,
+          source: 'Alignment Snapshot Comment',
+          syncCrm: false,
+        });
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('synolic:workspace-timeline-updated'));
+      }
+    } catch (err) {
+      setSkillCommentError(err?.message || 'Could not save comment right now.');
+    } finally {
+      setSavingSkillCommentId('');
+    }
+  };
+
   const handleNoteSubmit = async (e) => {
     e.preventDefault();
+    const effectiveSenderName = (hasKnownIdentity && !editingIdentity ? knownName : noteForm.name).trim();
+    const effectiveSenderEmail = (hasKnownIdentity && !editingIdentity ? knownEmail : noteForm.email).trim();
+    if (!effectiveSenderName || !effectiveSenderEmail) {
+      setNoteStatus('error');
+      setNoteError('Please provide your name and work email.');
+      return;
+    }
     setNoteStatus('submitting');
     setNoteError('');
     try {
       await submitToEndpoint({
         roleSlug: role.slug,
         roleTitle: `${role.roleTitle} — ${role.company}`,
-        name: noteForm.name,
-        email: noteForm.email,
+        name: effectiveSenderName,
+        email: effectiveSenderEmail,
         company: noteForm.company,
         topic: noteForm.topic,
         message: noteForm.message,
         website: noteForm.website,
       });
       setNoteStatus('sent');
+      void persistRecruiterIdentity({
+        name: effectiveSenderName,
+        email: effectiveSenderEmail,
+        source: 'Q&A Note Form',
+        syncCrm: true,
+      });
+      void recordWorkspaceActivity('recruiter.note_submitted', {
+        contact_name: effectiveSenderName,
+        topic: noteForm.topic,
+      });
     } catch (err) {
       setNoteStatus('error');
       setNoteError(err.message || 'Could not send note right now.');
@@ -707,6 +1347,16 @@ export default function RecruiterWorkspacePage() {
       setSelectedSlot(null);
       setSchedForm((prev) => ({ ...prev, notes: '' }));
       setSchedStatus('sent');
+      void persistRecruiterIdentity({
+        name: attendeeName,
+        email: attendeeEmail,
+        source: 'Schedule Interview',
+        syncCrm: true,
+      });
+      void recordWorkspaceActivity('calendar.booking_created', {
+        contact_name: attendeeName,
+        topic: durationMeta.title,
+      });
     } catch (err) {
       setSchedStatus('error');
       setSchedError(err.message || 'Could not confirm your booking right now.');
@@ -771,10 +1421,12 @@ export default function RecruiterWorkspacePage() {
     role,
     profile: effectiveProfile,
     recruiterName: cl.recruiterName,
+    recruiterEmail: coverLetterEmail,
     roleTitle: cl.roleTitle,
     company: cl.company,
     date: cl.rawDate && cl.rawDate !== getTodayIsoDate() ? cl.rawDate : '',
-    tab: 'cover-letter',
+    tab: 'alignment',
+    section: 'cover-letter',
   });
 
   const handleCopyPersonalizedCoverLink = async () => {
@@ -782,6 +1434,17 @@ export default function RecruiterWorkspacePage() {
       await navigator.clipboard.writeText(clPersonalizedUrl);
       setCopiedCoverLink(true);
       setTimeout(() => setCopiedCoverLink(false), 2000);
+      if (cl.recruiterName || coverLetterEmail) {
+        void persistRecruiterIdentity({
+          name: cl.recruiterName,
+          email: coverLetterEmail,
+          source: 'Cover Letter Link',
+          syncCrm: true,
+        });
+      }
+      void recordWorkspaceActivity('job_application.cover_letter_updated', {
+        recipient_name: cl.recruiterName.trim() || coverLetterEmail.trim() || 'Personalized link copied',
+      });
       if (isInternalAdmin && linkedDeal && linkedDeal.stage === 'qualify') {
         void advanceDealToDevelop();
       }
@@ -881,6 +1544,7 @@ export default function RecruiterWorkspacePage() {
       if (!session?.access_token) {
         throw new Error('Your Hub session has expired. Please sign in again to send email.');
       }
+      const { attachments, headshotSrc, qrSrc, curveSrc } = await buildInlineCoverLetterAttachments(effectiveProfile, role);
       const html = buildCoverLetterEmailHtml({
         role,
         profile: effectiveProfile,
@@ -890,6 +1554,9 @@ export default function RecruiterWorkspacePage() {
         bodyText: clEffectiveBody,
         workspaceUrl: clPersonalizedUrl,
         assetOrigin: clCanonicalOrigin,
+        headshotSrcOverride: headshotSrc,
+        qrSrcOverride: qrSrc,
+        curveSrcOverride: curveSrc,
         dateLabel: cl.dateLabel,
       });
       const text = buildCoverLetterPlainText({
@@ -901,6 +1568,7 @@ export default function RecruiterWorkspacePage() {
         workspaceUrl: clPersonalizedUrl,
         dateLabel: cl.dateLabel,
       });
+      const ccList = to.toLowerCase() === 'jish.nath@cloudbaud.com' ? [] : ['jish.nath@cloudbaud.com'];
       const res = await fetch('/api/emails', {
         method: 'POST',
         headers: {
@@ -911,9 +1579,11 @@ export default function RecruiterWorkspacePage() {
           action: 'send',
           from: effectiveProfile?.default_from || effectiveProfile?.email || undefined,
           to: [to],
+          ...(ccList.length ? { cc: ccList } : {}),
           subject: clEffectiveSubject.trim() || clDefaultSubject,
           text,
           html,
+          ...(attachments.length ? { attachments } : {}),
         }),
       });
       const json = await res.json().catch(() => ({}));
@@ -921,6 +1591,15 @@ export default function RecruiterWorkspacePage() {
         throw new Error(json.error || `Failed to send cover letter (HTTP ${res.status})`);
       }
       setCoverLetterSent({ to, id: json.id });
+      void persistRecruiterIdentity({
+        name: cl.recruiterName,
+        email: to,
+        source: 'Cover Letter Email',
+        syncCrm: true,
+      });
+      void recordWorkspaceActivity('recruiter.invite_sent', {
+        recipient_name: cl.recruiterName.trim() || to,
+      });
       if (isInternalAdmin && linkedDeal && linkedDeal.stage === 'qualify') {
         void advanceDealToDevelop();
       }
@@ -958,24 +1637,6 @@ export default function RecruiterWorkspacePage() {
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {isInternalAdmin && linkedDeal && (
-            <button
-              type="button"
-              onClick={linkedDeal.stage === 'qualify' ? advanceDealToDevelop : undefined}
-              disabled={advancingDeal || linkedDeal.stage !== 'qualify'}
-              title={
-                linkedDeal.stage === 'qualify'
-                  ? 'Internal Sales Pipeline: Click (or Copy Link) to advance Qualified Prospect → Develop'
-                  : `Internal Sales Pipeline stage: ${linkedDeal.stage}`
-              }
-              className="hidden md:inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-violet-400/30 bg-violet-500/15 text-violet-200 text-[11px] font-medium transition cursor-pointer disabled:cursor-default whitespace-nowrap"
-            >
-              <span>
-                Sales Stage:{' '}
-                <strong className="capitalize">{linkedDeal.stage === 'qualify' ? 'Qualify → Develop' : linkedDeal.stage}</strong>
-              </span>
-            </button>
-          )}
           <a
             href={role.resumeUrl}
             target="_blank"
@@ -1008,6 +1669,7 @@ export default function RecruiterWorkspacePage() {
           <a
             href={role.resumeUrl}
             download={role.resumeFilename}
+            onClick={() => void recordWorkspaceActivity('resume.downloaded', { detail: role.resumeFilename })}
             className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-xs transition whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
@@ -1035,63 +1697,887 @@ export default function RecruiterWorkspacePage() {
 
           {/* Left Panel Scrollable Content */}
           <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-5">
-            {/* TAB 1: Role Alignment & Candidate Bio */}
+            {/* TAB 1: Role Alignment & Bio driven by L4 (?section=job-description|resume|snapshot) */}
             {activeTab === 'alignment' && (
               <>
-                <div className="rounded-xl border border-white/10 bg-gradient-to-br from-[#0f172a] via-[#0b1120] to-[#16102b] p-4 sm:p-5 space-y-3">
-                  <div className="inline-flex items-center gap-1.5 text-[11px] font-mono uppercase tracking-wider text-cyan-300">
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    {role.company} &bull; {role.department}
-                  </div>
-                  <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-                    Jishnu Nath
-                    <span className="block text-sm font-medium text-violet-300 mt-0.5">
-                      AI &amp; Enterprise Cloud Solutions Architect
-                    </span>
-                  </h1>
-                  <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">{role.headline}</p>
+                {/* L4 SECTION 1: JOB DESCRIPTION */}
+                {alignmentSection === 'job-description' && (
+                  <>
+                    <div
+                      className="rounded-xl border p-4 sm:p-5 space-y-3"
+                      style={{
+                        background: 'var(--bg-surface)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 space-y-1">
+                          <div
+                            className="inline-flex items-center gap-1.5 text-xs font-medium"
+                            style={{ color: 'var(--accent)' }}
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {role.company} &bull; {role.department || 'Job Description'}
+                            </span>
+                          </div>
+                          <h1 className="text-lg sm:text-xl font-bold tracking-tight">
+                            {role.roleTitle || role.name}
+                          </h1>
+                        </div>
 
-                  <div className="grid grid-cols-2 gap-2.5 pt-2">
-                    {(role.quickMetrics || []).map((m) => (
-                      <div key={m.label} className="rounded-lg bg-white/[0.03] border border-white/10 p-2.5">
-                        <div className="text-[11px] text-slate-400">{m.label}</div>
-                        <div className="text-sm font-bold text-white mt-0.5">{m.value}</div>
-                        <div className="text-[11px] text-cyan-300/80">{m.sub}</div>
+                        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                          {role.jobDescriptionUrl && (
+                            <a
+                              href={role.jobDescriptionUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-xs font-medium transition hover:opacity-85"
+                              style={{
+                                borderColor: 'var(--border)',
+                                background: 'var(--bg-secondary)',
+                                color: 'var(--text-primary)',
+                              }}
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                              <span>Source Posting</span>
+                            </a>
+                          )}
+                          {isInternalAdmin && (
+                            <>
+                              <input
+                                ref={jdFileInputRef}
+                                type="file"
+                                accept={JD_ACCEPTED_EXTENSIONS}
+                                className="hidden"
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  e.target.value = '';
+                                  if (f) void handleUploadJdFile(f);
+                                }}
+                              />
+                              <button
+                                type="button"
+                                disabled={uploadingJd}
+                                onClick={() => jdFileInputRef.current?.click()}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition cursor-pointer hover:opacity-90 disabled:opacity-60"
+                                style={{
+                                  background: 'var(--accent)',
+                                  color: 'var(--accent-fg, #ffffff)',
+                                }}
+                              >
+                                {uploadingJd ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Upload className="w-3.5 h-3.5" />
+                                )}
+                                <span>{uploadingJd ? 'Uploading...' : 'Upload JD'}</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
                       </div>
-                    ))}
-                  </div>
-                </div>
 
-                <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 sm:p-5 space-y-3.5">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-violet-300">
-                    {role.company} Role Alignment Snapshot
-                  </h2>
-                  <div className="space-y-3">
-                    {(role.highlights || []).map((h) => (
-                      <div key={h.area} className="border-l-2 border-cyan-400/60 pl-3">
-                        <div className="text-sm font-semibold text-white">{h.area}</div>
-                        <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">{h.detail}</p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
+                      {role.jobDescriptionFileUrl && (
+                        <div
+                          className="rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          style={{
+                            background: 'var(--bg-secondary)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                            <span className="font-medium truncate">
+                              {role.jobDescriptionFilename || 'Client Job Description'}
+                            </span>
+                            {jdUploadedAtLabel && (
+                              <span className="hidden sm:inline truncate" style={{ color: 'var(--text-muted)' }}>
+                                &bull; {jdUploadedAtLabel}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <a
+                              href={role.jobDescriptionFileUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex items-center gap-1 hover:underline"
+                              style={{ color: 'var(--accent)' }}
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>Open</span>
+                            </a>
+                            <a
+                              href={role.jobDescriptionFileUrl}
+                              download={role.jobDescriptionFilename || 'job-description'}
+                              className="inline-flex items-center gap-1 hover:underline"
+                              style={{ color: 'var(--accent)' }}
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Download</span>
+                            </a>
+                          </div>
+                        </div>
+                      )}
 
-                <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 sm:p-5 space-y-3">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-cyan-300">Quick Answers</h2>
-                  <div className="space-y-3">
-                    {(role.faq || []).map((item) => (
-                      <div key={item.q}>
-                        <div className="text-xs font-semibold text-white">{item.q}</div>
-                        <p className="text-xs text-slate-400 mt-0.5 leading-relaxed">{item.a}</p>
+                      {isInternalAdmin && (
+                        <div
+                          onDragOver={(e) => {
+                            e.preventDefault();
+                            setJdDragActive(true);
+                          }}
+                          onDragLeave={(e) => {
+                            e.preventDefault();
+                            setJdDragActive(false);
+                          }}
+                          onDrop={(e) => {
+                            e.preventDefault();
+                            setJdDragActive(false);
+                            const f = e.dataTransfer?.files?.[0];
+                            if (f) void handleUploadJdFile(f);
+                          }}
+                          onClick={() => {
+                            if (!uploadingJd) jdFileInputRef.current?.click();
+                          }}
+                          className="rounded-lg border border-dashed px-3.5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs cursor-pointer transition"
+                          style={{
+                            borderColor: jdDragActive ? 'var(--accent)' : 'var(--border)',
+                            background: jdDragActive ? 'var(--accent-soft)' : 'var(--bg-secondary)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            {uploadingJd ? (
+                              <Loader2 className="w-4 h-4 animate-spin shrink-0" style={{ color: 'var(--accent)' }} />
+                            ) : (
+                              <Upload className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+                            )}
+                            <span className="truncate">
+                              {uploadingJd
+                                ? jdUploadStage || 'Uploading client job description...'
+                                : 'Drop client JD file here or click to browse (.pdf, .docx, .txt, .md, .rtf, .html, images — max 4.5 MB)'}
+                            </span>
+                          </div>
+                          {!uploadingJd && (
+                            <span className="font-semibold shrink-0" style={{ color: 'var(--accent)' }}>
+                              Choose File
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {isInternalAdmin && (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleSaveJobDescription();
+                          }}
+                          className="flex items-center gap-2"
+                        >
+                          <input
+                            type="url"
+                            value={jdUrlDraft}
+                            onChange={(e) => setJdUrlDraft(e.target.value)}
+                            placeholder="Job posting URL (optional): https://careers.company.com/..."
+                            className="flex-1 min-w-0 rounded-lg border px-3 py-1.5 text-xs focus:outline-none"
+                            style={{
+                              background: 'var(--bg-secondary)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-primary)',
+                            }}
+                          />
+                          <button
+                            type="submit"
+                            disabled={savingJd}
+                            className="px-2.5 py-1.5 rounded-lg border text-xs font-medium shrink-0 cursor-pointer hover:opacity-85 disabled:opacity-60"
+                            style={{
+                              borderColor: 'var(--border)',
+                              background: 'var(--bg-secondary)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            Save URL
+                          </button>
+                        </form>
+                      )}
+
+                      {jdSaveError && (
+                        <div className="text-xs font-medium" style={{ color: 'var(--status-err, #ef4444)' }}>
+                          {jdSaveError}
+                        </div>
+                      )}
+
+                      {jdSavedMsg && (
+                        <div
+                          className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-md"
+                          style={{
+                            background: 'var(--accent-soft)',
+                            color: 'var(--accent)',
+                          }}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>{jdSavedMsg}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div
+                      className="rounded-xl border p-4 sm:p-5 space-y-4"
+                      style={{
+                        background: 'var(--bg-surface)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <div className="space-y-1.5">
+                        <h2 className="text-xs font-semibold" style={{ color: 'var(--text-muted)' }}>
+                          Role Context &amp; Alignment Focus
+                        </h2>
+                        <p className="text-xs sm:text-sm leading-relaxed">{role.headline}</p>
                       </div>
-                    ))}
-                  </div>
-                </div>
+                      {(role.highlights || []).length > 0 && (
+                        <div className="space-y-2 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>
+                          <h3 className="text-xs font-semibold" style={{ color: 'var(--text-muted)' }}>
+                            Core Focus Areas
+                          </h3>
+                          <ul className="space-y-1.5">
+                            {(role.highlights || []).map((h) => (
+                              <li
+                                key={h.area}
+                                className="text-xs font-medium pl-3 border-l-2"
+                                style={{ borderColor: 'var(--accent)' }}
+                              >
+                                {h.area}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      <div
+                        className="pt-2 border-t flex flex-wrap items-center gap-3 text-xs"
+                        style={{ borderColor: 'var(--border)' }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setAlignmentSection('resume')}
+                          className="font-medium hover:underline cursor-pointer"
+                          style={{ color: 'var(--accent)' }}
+                        >
+                          Resume &rarr;
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAlignmentSection('snapshot')}
+                          className="font-medium hover:underline cursor-pointer"
+                          style={{ color: 'var(--accent)' }}
+                        >
+                          Alignment Snapshot &rarr;
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {/* L4 SECTION 2: RESUME */}
+                {alignmentSection === 'resume' && (
+                  <>
+                    <div
+                      className="rounded-xl border p-4 sm:p-5 space-y-3"
+                      style={{
+                        background: 'var(--bg-surface)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <div className="inline-flex items-center gap-1.5 text-xs font-medium" style={{ color: 'var(--accent)' }}>
+                        <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {role.company} &bull; Executive Resume
+                        </span>
+                      </div>
+                      <div>
+                        <h1 className="text-xl sm:text-2xl font-bold tracking-tight">
+                          {effectiveProfile?.full_name || 'Jishnu Nath'}
+                        </h1>
+                        <div className="text-sm font-medium mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          {effectiveProfile?.title || 'AI & Enterprise Cloud Solutions Architect'}
+                        </div>
+                      </div>
+                      <p className="text-xs sm:text-sm leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        {role.headline}
+                      </p>
+
+                      <div className="grid grid-cols-2 gap-2.5 pt-1">
+                        {(role.quickMetrics || []).map((m) => (
+                          <div
+                            key={m.label}
+                            className="rounded-lg border p-2.5"
+                            style={{
+                              background: 'var(--bg-secondary)',
+                              borderColor: 'var(--border)',
+                            }}
+                          >
+                            <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                              {m.label}
+                            </div>
+                            <div className="text-sm font-bold mt-0.5">{m.value}</div>
+                            <div className="text-xs" style={{ color: 'var(--accent)' }}>
+                              {m.sub}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div
+                      className="rounded-xl border p-4 sm:p-5 space-y-3"
+                      style={{
+                        background: 'var(--bg-surface)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <h2 className="text-xs font-semibold" style={{ color: 'var(--text-muted)' }}>
+                            Resume Document Controls
+                          </h2>
+                          <div className="text-xs font-mono truncate mt-0.5">{role.resumeFilename}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setAlignmentSection('snapshot')}
+                          className="text-xs font-medium hover:underline cursor-pointer"
+                          style={{ color: 'var(--accent)' }}
+                        >
+                          View Alignment Snapshot
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {[1, 2].map((pg) => (
+                          <button
+                            key={pg}
+                            type="button"
+                            onClick={() => setPdfPage(pg)}
+                            className="px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition"
+                            style={
+                              pdfPage === pg
+                                ? {
+                                    borderColor: 'var(--accent)',
+                                    background: 'var(--accent-soft)',
+                                    color: 'var(--accent)',
+                                  }
+                                : {
+                                    borderColor: 'var(--border)',
+                                    background: 'var(--bg-secondary)',
+                                    color: 'var(--text-primary)',
+                                  }
+                            }
+                          >
+                            Jump to Page {pg}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFitMode('FitH');
+                            setPdfZoom(100);
+                          }}
+                          className="px-3 py-1.5 rounded-lg border text-xs font-medium cursor-pointer transition"
+                          style={{
+                            borderColor: 'var(--border)',
+                            background: 'var(--bg-secondary)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          Fit Width
+                        </button>
+                        <a
+                          href={role.resumeUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition hover:opacity-85"
+                          style={{
+                            borderColor: 'var(--border)',
+                            background: 'var(--bg-secondary)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <Maximize2 className="w-3.5 h-3.5" />
+                          <span>Full Screen</span>
+                        </a>
+                        <a
+                          href={role.resumeUrl}
+                          download={role.resumeFilename}
+            onClick={() => void recordWorkspaceActivity('resume.downloaded', { detail: role.resumeFilename })}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition hover:opacity-90"
+                          style={{
+                            background: 'var(--accent)',
+                            color: 'var(--accent-fg, #ffffff)',
+                          }}
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Download PDF</span>
+                        </a>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {/* L4 SECTION 3: ALIGNMENT SNAPSHOT */}
+                {alignmentSection === 'snapshot' && (
+                  <>
+                    {Array.isArray(role.alignmentMatrix) && role.alignmentMatrix.length > 0 ? (
+                      (() => {
+                        const allItems = role.alignmentMatrix;
+                        const requiredItems = allItems.filter((item) => item.tier === 'Required');
+                        const preferredItems = allItems.filter((item) => item.tier === 'Preferred');
+                        const filteredItems =
+                          alignmentTierFilter === 'required'
+                            ? requiredItems
+                            : alignmentTierFilter === 'preferred'
+                            ? preferredItems
+                            : allItems;
+
+                        const categories = [];
+                        const byCategory = new Map();
+                        for (const item of filteredItems) {
+                          const cat = item.category || 'Alignment Details';
+                          if (!byCategory.has(cat)) {
+                            byCategory.set(cat, []);
+                            categories.push(cat);
+                          }
+                          byCategory.get(cat).push(item);
+                        }
+
+                        const handleCopyMatrix = async () => {
+                          const lines = [
+                            `# ${role.company} — Requirement-by-Requirement Alignment Matrix`,
+                            '',
+                            `Candidate: ${effectiveProfile?.full_name || 'Jishnu Nath'}`,
+                            `Total requirements mapped: ${allItems.length.toLocaleString()} (${requiredItems.length.toLocaleString()} Required, ${preferredItems.length.toLocaleString()} Preferred)`,
+                            '',
+                          ];
+                          for (const cat of categories) {
+                            lines.push(`## ${cat}`);
+                            lines.push('');
+                            for (const item of byCategory.get(cat) || []) {
+                              lines.push(`- **[${item.tier}] ${item.requirement}**`);
+                              lines.push(`  - **Years of experience:** ${item.yoe}`);
+                              lines.push(`  - **Fit:** ${item.matchLevel}`);
+                              lines.push(`  - **Evidence:** ${item.evidence}`);
+                              if (Array.isArray(item.employers) && item.employers.length > 0) {
+                                lines.push(`  - **Organizations:** ${item.employers.join(', ')}`);
+                              }
+                            }
+                            lines.push('');
+                          }
+                          try {
+                            await navigator.clipboard.writeText(lines.join('\n'));
+                            setCopiedAlignmentMatrix(true);
+                            setTimeout(() => setCopiedAlignmentMatrix(false), 2000);
+                          } catch {
+                            // Ignore clipboard permission denials in non-secure contexts
+                          }
+                        };
+
+                        return (
+                          <div
+                            className="rounded-xl border p-4 sm:p-5 space-y-4"
+                            style={{
+                              background: 'var(--bg-surface)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-primary)',
+                              fontFamily: role.jobDescriptionFontFamily || undefined,
+                            }}
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2.5">
+                              <div>
+                                <h2 className="text-sm font-semibold" style={{ color: 'var(--accent)' }}>
+                                  {role.company} Requirement-by-Requirement Alignment
+                                </h2>
+                                <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                                  {allItems.length.toLocaleString()} JD qualifications mapped with Years of Experience and delivery proof
+                                </p>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {[
+                                  { id: 'all', label: `All (${allItems.length.toLocaleString()})` },
+                                  { id: 'required', label: `Required (${requiredItems.length.toLocaleString()})` },
+                                  { id: 'preferred', label: `Preferred (${preferredItems.length.toLocaleString()})` },
+                                ].map((pill) => {
+                                  const isActive = alignmentTierFilter === pill.id;
+                                  return (
+                                    <button
+                                      key={pill.id}
+                                      type="button"
+                                      onClick={() => setAlignmentTierFilter(pill.id)}
+                                      className="px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer transition"
+                                      style={
+                                        isActive
+                                          ? {
+                                              background: 'var(--accent)',
+                                              borderColor: 'var(--accent)',
+                                              color: 'var(--accent-fg)',
+                                            }
+                                          : {
+                                              background: 'var(--bg-secondary)',
+                                              borderColor: 'var(--border)',
+                                              color: 'var(--text-primary)',
+                                            }
+                                      }
+                                    >
+                                      {pill.label}
+                                    </button>
+                                  );
+                                })}
+                                <button
+                                  type="button"
+                                  onClick={handleCopyMatrix}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer transition"
+                                  style={{
+                                    background: 'var(--bg-secondary)',
+                                    borderColor: 'var(--border)',
+                                    color: 'var(--text-primary)',
+                                  }}
+                                >
+                                  {copiedAlignmentMatrix ? (
+                                    <>
+                                      <Check className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                                      <span>Copied</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3.5 h-3.5" />
+                                      <span>Copy Matrix</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="space-y-4">
+                              {categories.map((category) => {
+                                const catItems = byCategory.get(category) || [];
+                                return (
+                                  <div key={category} className="space-y-2.5">
+                                    <div
+                                      className="flex items-center justify-between border-b pb-1"
+                                      style={{ borderColor: 'var(--border)' }}
+                                    >
+                                      <h3 className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                                        {category}
+                                      </h3>
+                                      <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                                        {catItems.length.toLocaleString()}{' '}
+                                        {catItems.length === 1 ? 'requirement' : 'requirements'}
+                                      </span>
+                                    </div>
+                                    <div className="space-y-2.5">
+                                      {catItems.map((item) => {
+                                        const isExceeds = item.matchLevel === 'Exceeds';
+                                        const isStrong = item.matchLevel === 'Strong Match';
+                                        const itemComments = alignmentComments.filter((c) => c.requirementId === item.id);
+                                        const isExpanded = expandedSkillId === item.id;
+                                        const draft = skillCommentDrafts[item.id] || {};
+                                        return (
+                                          <div
+                                            key={item.id}
+                                            className="rounded-lg border border-l-2 p-3 space-y-2 transition"
+                                            style={{
+                                              background: 'var(--bg-secondary)',
+                                              borderColor: isExpanded ? 'var(--accent)' : 'var(--border)',
+                                              borderLeftColor: isExceeds ? 'var(--accent)' : 'var(--border)',
+                                            }}
+                                          >
+                                            <div
+                                              role="button"
+                                              tabIndex={0}
+                                              onClick={() => setExpandedSkillId(isExpanded ? '' : item.id)}
+                                              onKeyDown={(e) => {
+                                                if (e.key === 'Enter' || e.key === ' ') {
+                                                  e.preventDefault();
+                                                  setExpandedSkillId(isExpanded ? '' : item.id);
+                                                }
+                                              }}
+                                              className="space-y-2 cursor-pointer"
+                                            >
+                                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                  <span
+                                                    className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border"
+                                                    style={
+                                                      item.tier === 'Required'
+                                                        ? {
+                                                            background: 'var(--accent-soft)',
+                                                            borderColor: 'var(--accent)',
+                                                            color: 'var(--accent)',
+                                                          }
+                                                        : {
+                                                            background: 'var(--bg-surface)',
+                                                            borderColor: 'var(--border)',
+                                                            color: 'var(--text-muted)',
+                                                          }
+                                                    }
+                                                  >
+                                                    {item.tier}
+                                                  </span>
+                                                  <span
+                                                    className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold border"
+                                                    style={{
+                                                      background: 'var(--bg-surface)',
+                                                      borderColor: 'var(--border)',
+                                                      color: 'var(--text-primary)',
+                                                    }}
+                                                  >
+                                                    {item.yoe}
+                                                  </span>
+                                                  <span
+                                                    className="inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold"
+                                                    style={
+                                                      isExceeds
+                                                        ? {
+                                                            background: 'var(--accent)',
+                                                            color: 'var(--accent-fg)',
+                                                          }
+                                                        : isStrong
+                                                        ? {
+                                                            background: 'var(--accent-soft)',
+                                                            color: 'var(--accent)',
+                                                          }
+                                                        : {
+                                                            background: 'var(--bg-surface)',
+                                                            color: 'var(--text-muted)',
+                                                          }
+                                                    }
+                                                  >
+                                                    {item.matchLevel}
+                                                  </span>
+                                                </div>
+                                                <span
+                                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-xs font-medium"
+                                                  style={{
+                                                    background: isExpanded ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                                                    borderColor: isExpanded ? 'var(--accent)' : 'var(--border)',
+                                                    color: isExpanded ? 'var(--accent)' : 'var(--text-muted)',
+                                                  }}
+                                                >
+                                                  <MessageSquare className="w-3 h-3" />
+                                                  <span>
+                                                    {itemComments.length > 0
+                                                      ? `${itemComments.length.toLocaleString()} ${itemComments.length === 1 ? 'comment' : 'comments'}`
+                                                      : 'Add comment'}
+                                                  </span>
+                                                </span>
+                                              </div>
+                                              <div className="text-xs sm:text-sm font-semibold leading-snug">
+                                                {item.requirement}
+                                              </div>
+                                              <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                                                {item.evidence}
+                                              </p>
+                                              {Array.isArray(item.employers) && item.employers.length > 0 && (
+                                                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                                                  {item.employers.map((emp) => (
+                                                    <span
+                                                      key={emp}
+                                                      className="inline-flex items-center px-2 py-0.5 rounded border text-xs"
+                                                      style={{
+                                                        background: 'var(--bg-surface)',
+                                                        borderColor: 'var(--border)',
+                                                        color: 'var(--text-muted)',
+                                                      }}
+                                                    >
+                                                      {emp}
+                                                    </span>
+                                                  ))}
+                                                </div>
+                                              )}
+                                            </div>
+
+                                            {isExpanded && (
+                                              <div
+                                                className="pt-2.5 mt-2 border-t space-y-2.5"
+                                                style={{ borderColor: 'var(--border)' }}
+                                                onClick={(e) => e.stopPropagation()}
+                                              >
+                                                {itemComments.length > 0 && (
+                                                  <div className="space-y-1.5">
+                                                    {itemComments.map((c) => (
+                                                      <div
+                                                        key={c.id}
+                                                        className="rounded border px-2.5 py-2 text-xs space-y-1"
+                                                        style={{
+                                                          background: 'var(--bg-surface)',
+                                                          borderColor: 'var(--border)',
+                                                        }}
+                                                      >
+                                                        <div className="flex items-center justify-between gap-2">
+                                                          <span className="font-semibold">{c.authorName}</span>
+                                                          {c.createdAt && (
+                                                            <span style={{ color: 'var(--text-muted)' }}>
+                                                              {new Date(c.createdAt).toLocaleString(undefined, {
+                                                                dateStyle: 'short',
+                                                                timeStyle: 'short',
+                                                                timeZoneName: 'short',
+                                                              })}
+                                                            </span>
+                                                          )}
+                                                        </div>
+                                                        <p style={{ color: 'var(--text-muted)' }}>{c.comment}</p>
+                                                      </div>
+                                                    ))}
+                                                  </div>
+                                                )}
+
+                                                {hasKnownIdentity && !editingIdentity ? (
+                                                  <div
+                                                    className="flex flex-wrap items-center justify-between gap-2 rounded border px-2.5 py-1.5 text-xs"
+                                                    style={{
+                                                      background: 'var(--bg-surface)',
+                                                      borderColor: 'var(--border)',
+                                                    }}
+                                                  >
+                                                    <span>
+                                                      Commenting as <strong>{knownName || knownEmail}</strong> ({knownEmail})
+                                                    </span>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => setEditingIdentity(true)}
+                                                      className="underline cursor-pointer"
+                                                      style={{ color: 'var(--accent)' }}
+                                                    >
+                                                      Change
+                                                    </button>
+                                                  </div>
+                                                ) : (
+                                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                    <input
+                                                      type="text"
+                                                      value={draft.name ?? knownName}
+                                                      onChange={(e) =>
+                                                        setSkillCommentDrafts((prev) => ({
+                                                          ...prev,
+                                                          [item.id]: { ...draft, name: e.target.value },
+                                                        }))
+                                                      }
+                                                      placeholder="Your Name *"
+                                                      className="w-full rounded border px-2.5 py-1.5 text-xs focus:outline-none"
+                                                      style={{
+                                                        background: 'var(--bg-surface)',
+                                                        borderColor: 'var(--border)',
+                                                        color: 'var(--text-primary)',
+                                                      }}
+                                                    />
+                                                    <input
+                                                      type="email"
+                                                      value={draft.email ?? knownEmail}
+                                                      onChange={(e) =>
+                                                        setSkillCommentDrafts((prev) => ({
+                                                          ...prev,
+                                                          [item.id]: { ...draft, email: e.target.value },
+                                                        }))
+                                                      }
+                                                      placeholder="Work Email *"
+                                                      className="w-full rounded border px-2.5 py-1.5 text-xs focus:outline-none"
+                                                      style={{
+                                                        background: 'var(--bg-surface)',
+                                                        borderColor: 'var(--border)',
+                                                        color: 'var(--text-primary)',
+                                                      }}
+                                                    />
+                                                  </div>
+                                                )}
+
+                                                <div className="flex flex-wrap items-start gap-2">
+                                                  <textarea
+                                                    rows={2}
+                                                    value={draft.comment || ''}
+                                                    onChange={(e) =>
+                                                      setSkillCommentDrafts((prev) => ({
+                                                        ...prev,
+                                                        [item.id]: { ...draft, comment: e.target.value },
+                                                      }))
+                                                    }
+                                                    placeholder="Add recruiter feedback, follow-up question, or interview focus note..."
+                                                    className="flex-1 min-w-[200px] rounded border px-2.5 py-1.5 text-xs focus:outline-none resize-y"
+                                                    style={{
+                                                      background: 'var(--bg-surface)',
+                                                      borderColor: 'var(--border)',
+                                                      color: 'var(--text-primary)',
+                                                    }}
+                                                  />
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => handleSaveSkillComment(item)}
+                                                    disabled={savingSkillCommentId === item.id}
+                                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold cursor-pointer transition disabled:opacity-60"
+                                                    style={{
+                                                      background: 'var(--accent)',
+                                                      color: 'var(--accent-fg)',
+                                                    }}
+                                                  >
+                                                    <Send className="w-3 h-3" />
+                                                    <span>{savingSkillCommentId === item.id ? 'Saving...' : 'Post'}</span>
+                                                  </button>
+                                                </div>
+                                                {skillCommentError && (
+                                                  <div className="text-xs" style={{ color: 'var(--accent)' }}>
+                                                    {skillCommentError}
+                                                  </div>
+                                                )}
+                                              </div>
+                                            )}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })()
+                    ) : (
+                      <div
+                        className="rounded-xl border p-4 sm:p-5 space-y-3.5"
+                        style={{
+                          background: 'var(--bg-surface)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <h2 className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+                          {role.company} Role Alignment Snapshot
+                        </h2>
+                        <div className="space-y-3">
+                          {(role.highlights || []).map((h) => (
+                            <div
+                              key={h.area}
+                              className="border-l-2 pl-3"
+                              style={{ borderColor: 'var(--accent)' }}
+                            >
+                              <div className="text-sm font-semibold">{h.area}</div>
+                              <p className="text-xs mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                                {h.detail}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
               </>
             )}
 
-            {/* TAB 1B: Cover Letter Form View driven by L4 (?section=picture|contacts|body); Live Doc Preview in Right Pane */}
-            {activeTab === 'cover-letter' && (
+            {/* TAB 1B: Cover Letter Form View driven by L4 (?tab=alignment&section=cover-letter); Live Doc Preview in Right Pane */}
+            {isCoverLetterView && (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -1339,7 +2825,15 @@ export default function RecruiterWorkspacePage() {
                             <input
                               type="text"
                               value={effectiveProfile?.phone_display || ''}
-                              onChange={(e) => setProfileDraft((p) => ({ ...p, phone_display: e.target.value }))}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                const digits = val.replace(/[^+\d]/g, '');
+                                setProfileDraft((p) => ({
+                                  ...p,
+                                  phone_display: val,
+                                  phone_href: digits ? `tel:${digits}` : '',
+                                }));
+                              }}
                               className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
                             />
                           </div>
@@ -1508,27 +3002,59 @@ export default function RecruiterWorkspacePage() {
                     >
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div>
-                          <label className="block text-xs font-semibold text-slate-300 mb-1">Recruiter Name</label>
+                          <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                            Recruiter Name
+                          </label>
                           <input
                             type="text"
                             value={cl.recruiterName}
                             onChange={(e) =>
                               setCoverLetterOverrides((prev) => ({ ...prev, recruiterName: e.target.value }))
                             }
+                            onBlur={() => {
+                              if (cl.recruiterName.trim() || coverLetterEmail.trim()) {
+                                void persistRecruiterIdentity({
+                                  name: cl.recruiterName,
+                                  email: coverLetterEmail,
+                                  source: 'Cover Letter',
+                                  syncCrm: true,
+                                });
+                              }
+                            }}
                             placeholder="Hiring Manager"
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                            className="w-full rounded-lg border px-3 py-2 text-xs focus:outline-none"
+                            style={{
+                              background: 'var(--bg-primary)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-primary)',
+                            }}
                           />
                         </div>
                         <div>
-                          <label className="block text-xs font-semibold text-slate-300 mb-1">
-                            Recruiter Email <span className="text-slate-500 font-normal">(for send)</span>
+                          <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                            Recruiter Email <span className="font-normal" style={{ color: 'var(--text-muted)' }}>(for send)</span>
                           </label>
                           <input
                             type="email"
                             value={coverLetterEmail}
                             onChange={(e) => setCoverLetterEmail(e.target.value)}
+                            onBlur={() => {
+                              if (cl.recruiterName.trim() || coverLetterEmail.trim()) {
+                                void persistRecruiterIdentity({
+                                  name: cl.recruiterName,
+                                  email: coverLetterEmail,
+                                  source: 'Cover Letter',
+                                  syncCrm: true,
+                                });
+                              }
+                            }}
                             placeholder="recruiter@company.com"
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                            className="w-full rounded-lg border px-3 py-2 text-xs focus:outline-none"
+                            style={{
+                              background: 'var(--bg-primary)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-primary)',
+                            }}
                           />
                         </div>
                       </div>
@@ -1746,6 +3272,150 @@ export default function RecruiterWorkspacePage() {
 
             {/* TAB 2: Recruiter Q&A & Notes */}
             {activeTab === 'qa' && (
+              <div className="space-y-4">
+                {qaSection === 'faq' && (
+                  <div
+                    className="rounded-xl border p-4 sm:p-5 space-y-4"
+                    style={{
+                      background: 'var(--bg-surface)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-primary)',
+                      fontFamily: role.jobDescriptionFontFamily || undefined,
+                    }}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <h2 className="text-sm font-semibold" style={{ color: 'var(--accent)' }}>
+                          FAQ
+                        </h2>
+                        <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          Quick answers for {role.company}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setQaSection('notes')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition"
+                        style={{
+                          background: 'var(--accent)',
+                          color: 'var(--accent-fg)',
+                        }}
+                      >
+                        <MessageSquare className="w-3.5 h-3.5" />
+                        <span>Send a Note</span>
+                      </button>
+                    </div>
+                    {(role.faq || []).length > 0 ? (
+                      <div className="space-y-3">
+                        {(role.faq || []).map((item) => {
+                          const isAvailabilityItem =
+                            item.kind === 'live_availability' ||
+                            /availability|recruiter screen|schedule/i.test(item.q || '');
+
+                          return (
+                            <div
+                              key={item.q}
+                              className="rounded-lg border p-3"
+                              style={{
+                                background: 'var(--bg-secondary)',
+                                borderColor: 'var(--border)',
+                              }}
+                            >
+                              <div className="text-xs font-semibold">{item.q}</div>
+                              {isAvailabilityItem ? (
+                                <div className="mt-1 space-y-2.5">
+                                  <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                                    {loadingAvailability ? (
+                                      'Checking live calendar availability...'
+                                    ) : liveAvailabilitySummary.nextSlot ? (
+                                      <>
+                                        {liveAvailabilitySummary.summaryText} (
+                                        {liveAvailabilitySummary.totalSlots.toLocaleString()} open{' '}
+                                        {liveAvailabilitySummary.totalSlots === 1 ? 'slot' : 'slots'} across the next{' '}
+                                        {liveAvailabilitySummary.totalDays.toLocaleString()} available{' '}
+                                        {liveAvailabilitySummary.totalDays === 1 ? 'day' : 'days'}).
+                                      </>
+                                    ) : (
+                                      liveAvailabilitySummary.summaryText
+                                    )}
+                                  </p>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <a
+                                      href={`/apply/${roleSlug}?tab=schedule`}
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        navigateToTab('schedule');
+                                      }}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition hover:opacity-90"
+                                      style={{
+                                        background: 'var(--accent)',
+                                        color: 'var(--accent-fg)',
+                                      }}
+                                    >
+                                      <Calendar className="w-3.5 h-3.5" />
+                                      <span>Open Schedule</span>
+                                    </a>
+                                    {liveAvailabilitySummary.nextSlot && (
+                                      <a
+                                        href={`/apply/${roleSlug}?tab=schedule`}
+                                        onClick={(e) => {
+                                          e.preventDefault();
+                                          setSelectedDateKey(liveAvailabilitySummary.firstKey);
+                                          setSelectedSlot(liveAvailabilitySummary.nextSlot);
+                                          const [y, m] = liveAvailabilitySummary.firstKey.split('-').map(Number);
+                                          if (y && m) {
+                                            setCalendarMonth(new Date(y, m - 1, 1));
+                                          }
+                                          navigateToTab('schedule');
+                                        }}
+                                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium transition hover:opacity-90"
+                                        style={{
+                                          background: 'var(--accent-soft)',
+                                          borderColor: 'var(--accent)',
+                                          color: 'var(--accent)',
+                                        }}
+                                      >
+                                        <Clock className="w-3.5 h-3.5" />
+                                        <span>
+                                          Book {liveAvailabilitySummary.dayLabel} · {liveAvailabilitySummary.timeWithTz}
+                                        </span>
+                                      </a>
+                                    )}
+                                    <a
+                                      href={`/apply/${roleSlug}?tab=qa&section=notes`}
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        navigateToTab('qa', 'notes');
+                                      }}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium transition hover:opacity-90"
+                                      style={{
+                                        background: 'var(--bg-surface)',
+                                        borderColor: 'var(--border)',
+                                        color: 'var(--text-primary)',
+                                      }}
+                                    >
+                                      <MessageSquare className="w-3.5 h-3.5" />
+                                      <span>Send a Note</span>
+                                    </a>
+                                  </div>
+                                </div>
+                              ) : (
+                                <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                                  {item.a}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                        No FAQ items configured for this role yet. Switch to Notes to send a direct question.
+                      </p>
+                    )}
+                  </div>
+                )}
+                {qaSection === 'notes' && (
               <div className="rounded-xl border border-white/10 bg-[#0b1120] p-5">
                 <h2 className="text-base font-bold text-white mb-1">Send a Note or Question</h2>
                 <p className="text-xs text-slate-400 mb-5">
@@ -1803,30 +3473,70 @@ export default function RecruiterWorkspacePage() {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-300 mb-1">Your Name *</label>
-                        <input
-                          type="text"
-                          required
-                          value={noteForm.name}
-                          onChange={(e) => setNoteForm({ ...noteForm, name: e.target.value })}
-                          placeholder="Jane Doe"
-                          className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
-                        />
+                    {hasKnownIdentity && !editingIdentity ? (
+                      <div
+                        className="rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        style={{
+                          background: 'var(--bg-secondary)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <UserCheck className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                          <span>
+                            Sending as <strong>{knownName || knownEmail}</strong> ({knownEmail})
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingIdentity(true)}
+                          className="text-xs underline cursor-pointer"
+                          style={{ color: 'var(--accent)' }}
+                        >
+                          Change
+                        </button>
                       </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-300 mb-1">Work Email *</label>
-                        <input
-                          type="email"
-                          required
-                          value={noteForm.email}
-                          onChange={(e) => setNoteForm({ ...noteForm, email: e.target.value })}
-                          placeholder="recruiter@wtwco.com"
-                          className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
-                        />
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                            Your Name *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={noteForm.name}
+                            onChange={(e) => setNoteForm({ ...noteForm, name: e.target.value })}
+                            placeholder="Jane Doe"
+                            className="w-full rounded-lg border px-3 py-2 text-xs focus:outline-none"
+                            style={{
+                              background: 'var(--bg-secondary)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-primary)',
+                            }}
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-primary)' }}>
+                            Work Email *
+                          </label>
+                          <input
+                            type="email"
+                            required
+                            value={noteForm.email}
+                            onChange={(e) => setNoteForm({ ...noteForm, email: e.target.value })}
+                            placeholder="recruiter@wtwco.com"
+                            className="w-full rounded-lg border px-3 py-2 text-xs focus:outline-none"
+                            style={{
+                              background: 'var(--bg-secondary)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-primary)',
+                            }}
+                          />
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     <div>
                       <label className="block text-xs font-semibold text-slate-300 mb-1">
@@ -1865,6 +3575,8 @@ export default function RecruiterWorkspacePage() {
                       </button>
                     </div>
                   </form>
+                )}
+              </div>
                 )}
               </div>
             )}
@@ -2219,6 +3931,381 @@ export default function RecruiterWorkspacePage() {
                       Bellevue, WA 98007 &bull; US Citizen
                     </div>
                   </div>
+                </div>
+              );
+            })()}
+
+            {/* TAB 3B: Engagement Timeline (PM Milestones, Stakeholders & Activity Log) */}
+            {activeTab === 'timeline' && (() => {
+              const milestones = timelineData?.milestones || [];
+              const contacts = timelineData?.contacts || [];
+              const activities = timelineData?.activities || [];
+              const formatTimestamp = (iso) => {
+                if (!iso) return '';
+                const d = new Date(iso);
+                if (Number.isNaN(d.getTime())) return '';
+                const datePart = d.toLocaleDateString(undefined, {
+                  month: 'short',
+                  day: 'numeric',
+                  year: 'numeric',
+                });
+                const timePart = d.toLocaleTimeString(undefined, {
+                  hour: 'numeric',
+                  minute: '2-digit',
+                  timeZoneName: 'short',
+                });
+                return `${datePart} · ${timePart}`;
+              };
+              const showMilestones = timelineFilter === 'all' || timelineFilter === 'milestones';
+              const showContacts = timelineFilter === 'all' || timelineFilter === 'stakeholders';
+              const showActivities = timelineFilter === 'all' || timelineFilter === 'activities';
+
+              return (
+                <div
+                  className="space-y-4"
+                  style={{ fontFamily: role.jobDescriptionFontFamily || undefined }}
+                >
+                  <div
+                    className="rounded-xl border p-4 sm:p-5 space-y-3"
+                    style={{
+                      background: 'var(--bg-surface)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2.5">
+                      <div>
+                        <h2 className="text-sm font-semibold" style={{ color: 'var(--accent)' }}>
+                          Engagement Timeline
+                        </h2>
+                        <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          Project milestones, stakeholders, and activity log for {role.company}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <a
+                          href={`/apply/${roleSlug}?tab=schedule`}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            navigateToTab('schedule');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition hover:opacity-90"
+                          style={{
+                            background: 'var(--accent)',
+                            color: 'var(--accent-fg)',
+                          }}
+                        >
+                          <Calendar className="w-3.5 h-3.5" />
+                          <span>Schedule Interview</span>
+                        </a>
+                        <a
+                          href={`/apply/${roleSlug}?tab=qa&section=notes`}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            navigateToTab('qa', 'notes');
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-medium transition hover:opacity-90"
+                          style={{
+                            background: 'var(--bg-secondary)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          <span>Send a Note</span>
+                        </a>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[
+                        { id: 'all', label: 'All' },
+                        { id: 'milestones', label: `Milestones (${milestones.length.toLocaleString()})` },
+                        { id: 'stakeholders', label: `Stakeholders (${contacts.length.toLocaleString()})` },
+                        { id: 'activities', label: `Activity (${activities.length.toLocaleString()})` },
+                      ].map((pill) => {
+                        const isActive = timelineFilter === pill.id;
+                        return (
+                          <button
+                            key={pill.id}
+                            type="button"
+                            onClick={() => setTimelineFilter(pill.id)}
+                            className="px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer transition"
+                            style={
+                              isActive
+                                ? {
+                                    background: 'var(--accent)',
+                                    borderColor: 'var(--accent)',
+                                    color: 'var(--accent-fg)',
+                                  }
+                                : {
+                                    background: 'var(--bg-secondary)',
+                                    borderColor: 'var(--border)',
+                                    color: 'var(--text-primary)',
+                                  }
+                            }
+                          >
+                            {pill.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {loadingTimeline ? (
+                    <div
+                      className="rounded-xl border p-6 flex items-center justify-center gap-2 text-xs"
+                      style={{
+                        background: 'var(--bg-surface)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <Loader2 className="w-4 h-4 animate-spin" style={{ color: 'var(--accent)' }} />
+                      <span>Loading live engagement timeline...</span>
+                    </div>
+                  ) : timelineError ? (
+                    <div
+                      className="rounded-xl border p-4 text-xs"
+                      style={{
+                        background: 'var(--bg-surface)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      {timelineError}
+                    </div>
+                  ) : (
+                    <>
+                      {showMilestones && (
+                        <div
+                          className="rounded-xl border p-4 sm:p-5 space-y-3"
+                          style={{
+                            background: 'var(--bg-surface)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <div className="flex items-center justify-between">
+                            <h3 className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+                              Engagement Milestones
+                            </h3>
+                            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                              {milestones.filter((m) => m.status === 'Completed').length.toLocaleString()} of{' '}
+                              {milestones.length.toLocaleString()} completed
+                            </span>
+                          </div>
+                          <div className="space-y-2.5">
+                            {milestones.map((m, idx) => {
+                              const isCompleted = m.status === 'Completed';
+                              const isActiveStage = m.status === 'Scheduled' || m.status === 'In Progress';
+                              return (
+                                <div
+                                  key={m.id}
+                                  className="rounded-lg border border-l-2 p-3 flex flex-wrap items-start justify-between gap-2"
+                                  style={{
+                                    background: 'var(--bg-secondary)',
+                                    borderColor: 'var(--border)',
+                                    borderLeftColor: isCompleted || isActiveStage ? 'var(--accent)' : 'var(--border)',
+                                  }}
+                                >
+                                  <div className="space-y-1 min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span
+                                        className="inline-flex items-center justify-center w-5 h-5 rounded-full text-xs font-semibold shrink-0"
+                                        style={
+                                          isCompleted
+                                            ? { background: 'var(--accent)', color: 'var(--accent-fg)' }
+                                            : isActiveStage
+                                            ? { background: 'var(--accent-soft)', color: 'var(--accent)' }
+                                            : {
+                                                background: 'var(--bg-surface)',
+                                                color: 'var(--text-muted)',
+                                                border: '1px solid var(--border)',
+                                              }
+                                        }
+                                      >
+                                        {(idx + 1).toLocaleString()}
+                                      </span>
+                                      <span className="text-xs sm:text-sm font-semibold">{m.title}</span>
+                                    </div>
+                                    {m.detail && (
+                                      <p className="text-xs leading-relaxed pl-7" style={{ color: 'var(--text-muted)' }}>
+                                        {m.detail}
+                                      </p>
+                                    )}
+                                  </div>
+                                  <div className="flex flex-col items-end gap-1 shrink-0">
+                                    <span
+                                      className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium border"
+                                      style={
+                                        isCompleted
+                                          ? {
+                                              background: 'var(--accent)',
+                                              borderColor: 'var(--accent)',
+                                              color: 'var(--accent-fg)',
+                                            }
+                                          : isActiveStage
+                                          ? {
+                                              background: 'var(--accent-soft)',
+                                              borderColor: 'var(--accent)',
+                                              color: 'var(--accent)',
+                                            }
+                                          : {
+                                              background: 'var(--bg-surface)',
+                                              borderColor: 'var(--border)',
+                                              color: 'var(--text-muted)',
+                                            }
+                                      }
+                                    >
+                                      {m.status}
+                                    </span>
+                                    {m.timestamp && (
+                                      <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                                        {formatTimestamp(m.timestamp)}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {showContacts && (
+                        <div
+                          className="rounded-xl border p-4 sm:p-5 space-y-3"
+                          style={{
+                            background: 'var(--bg-surface)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <div className="flex items-center justify-between">
+                            <h3 className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+                              Stakeholders & Contacts
+                            </h3>
+                            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                              {contacts.length.toLocaleString()} {contacts.length === 1 ? 'contact' : 'contacts'}
+                            </span>
+                          </div>
+                          {contacts.length > 0 ? (
+                            <div
+                              className="divide-y rounded-lg border overflow-hidden"
+                              style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+                            >
+                              {contacts.map((c) => (
+                                <div
+                                  key={c.id || c.name}
+                                  className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                                  style={{ borderColor: 'var(--border)' }}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <UserCheck className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                                    <span className="font-semibold truncate">{c.name}</span>
+                                    {c.email && (
+                                      <span className="truncate" style={{ color: 'var(--text-muted)' }}>
+                                        ({c.email})
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <span
+                                      className="px-2 py-0.5 rounded border text-xs"
+                                      style={{
+                                        background: 'var(--bg-surface)',
+                                        borderColor: 'var(--border)',
+                                        color: 'var(--text-muted)',
+                                      }}
+                                    >
+                                      {c.roleLabel}
+                                    </span>
+                                    <span
+                                      className="px-2 py-0.5 rounded text-xs font-medium"
+                                      style={{
+                                        background: 'var(--accent-soft)',
+                                        color: 'var(--accent)',
+                                      }}
+                                    >
+                                      {c.status}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                              No additional stakeholders recorded yet.
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {showActivities && (
+                        <div
+                          className="rounded-xl border p-4 sm:p-5 space-y-3"
+                          style={{
+                            background: 'var(--bg-surface)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text-primary)',
+                          }}
+                        >
+                          <div className="flex items-center justify-between">
+                            <h3 className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+                              Activity Log
+                            </h3>
+                            <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                              {activities.length.toLocaleString()} {activities.length === 1 ? 'event' : 'events'}
+                            </span>
+                          </div>
+                          {activities.length > 0 ? (
+                            <div
+                              className="divide-y rounded-lg border overflow-hidden"
+                              style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+                            >
+                              {activities.map((a) => (
+                                <div
+                                  key={a.id}
+                                  className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                                  style={{ borderColor: 'var(--border)' }}
+                                >
+                                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                                    <Clock className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                                    <span className="font-medium truncate">{a.title}</span>
+                                    {a.detail && (
+                                      <span className="truncate" style={{ color: 'var(--text-muted)' }}>
+                                        — {a.detail}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <span
+                                      className="px-2 py-0.5 rounded border text-xs"
+                                      style={{
+                                        background: 'var(--bg-surface)',
+                                        borderColor: 'var(--border)',
+                                        color: 'var(--text-muted)',
+                                      }}
+                                    >
+                                      {a.category}
+                                    </span>
+                                    <span style={{ color: 'var(--text-muted)' }}>
+                                      {formatTimestamp(a.timestamp)}
+                                    </span>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                              Workspace activity events will appear here automatically.
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
                 </div>
               );
             })()}
@@ -2655,7 +4742,7 @@ export default function RecruiterWorkspacePage() {
           className="flex-1 min-w-0 min-h-[560px] lg:min-h-0 flex flex-col overflow-hidden isolate"
           style={{ background: 'var(--bg-primary)' }}
         >
-          {activeTab === 'cover-letter' ? (
+          {isCoverLetterView ? (
             <>
               {/* Cover Letter Document Ribbon Bar */}
               <div
@@ -2666,6 +4753,10 @@ export default function RecruiterWorkspacePage() {
                   <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border border-purple-400/30 bg-[#381850]/70 text-purple-200 font-semibold">
                     <FileText className="w-3.5 h-3.5" />
                     Cover Letter &bull; Page 1
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-emerald-400/30 bg-emerald-500/10 text-[10px] font-medium text-emerald-300">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    Live Preview
                   </span>
 
                   <span className="h-4 w-px bg-white/10 mx-0.5 hidden sm:inline-block" />
@@ -2740,13 +4831,27 @@ export default function RecruiterWorkspacePage() {
               {/* Live Page-1 Cover Letter Document Canvas (strictly hydrated from Supabase candidate_profile) */}
               <div className="flex-1 min-h-0 overflow-auto bg-[#1e2433] p-5 sm:p-7">
                 <div
-                  className="mx-auto transition-transform origin-top"
+                  className="mx-auto transition-transform origin-top space-y-3"
                   style={{
                     maxWidth: '740px',
                     transform: `scale(${coverLetterZoom / 100})`,
                     transformOrigin: 'top center',
                   }}
                 >
+                  {isInternalAdmin && coverLetterSection === 'body' && (
+                    <div className="rounded-lg border border-white/10 bg-slate-900/80 px-4 py-2 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                      <span className="truncate">
+                        <strong className="text-slate-400">To:</strong>{' '}
+                        <span className="font-mono text-cyan-300">
+                          {coverLetterEmail.trim() || 'recruiter@company.com'}
+                        </span>
+                      </span>
+                      <span className="truncate">
+                        <strong className="text-slate-400">Subject:</strong>{' '}
+                        <span className="text-white">{clEffectiveSubject}</span>
+                      </span>
+                    </div>
+                  )}
                   <CoverLetterDocument
                     profile={effectiveProfile}
                     role={role}
@@ -2755,41 +4860,132 @@ export default function RecruiterWorkspacePage() {
                     salutationName={cl.salutationName}
                     paragraphs={clEffectiveParagraphs}
                     workspaceUrl={clPersonalizedUrl}
+                    activeSection={isInternalAdmin ? coverLetterSection : null}
                     onSelectLinkedIn={() => setActiveTab('linkedin')}
                     onSelectGitHub={() => setActiveTab('github')}
                   />
                 </div>
               </div>
             </>
+          ) : showingJdEditorInRightPane ? (
+            <RichDocumentEditorPane
+              title={role.roleTitle || role.name}
+              company={role.company}
+              department={role.department}
+              sourceUrl={jdUrlDraft || role.jobDescriptionUrl || ''}
+              fileUrl={role.jobDescriptionFileUrl || ''}
+              filename={role.jobDescriptionFilename || ''}
+              mimeType={role.jobDescriptionMimeType || ''}
+              uploadedAtLabel={jdUploadedAtLabel}
+              headline={role.headline || ''}
+              fontFamily={role.jobDescriptionFontFamily || ''}
+              textValue={jdDraft}
+              htmlValue={jdHtmlDraft}
+              editable={isInternalAdmin}
+              autoSave={jdAutoSave}
+              onToggleAutoSave={setJdAutoSave}
+              saving={savingJd}
+              dirty={jdDirty}
+              savedStatusText={jdLastSavedAt}
+              errorText={jdSaveError}
+              defaultMode={jdDefaultMode}
+              dragging={dragging}
+              onUploadClick={() => jdFileInputRef.current?.click()}
+              onContentChange={({ text, html }) => {
+                setJdDraft(text);
+                setJdHtmlDraft(html);
+              }}
+              onSave={(payload) => void handleSaveJobDescription(payload)}
+              leftRibbonSlot={
+                <div
+                  className="inline-flex items-center rounded-md border overflow-hidden mr-1"
+                  style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)' }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setRightDocSource('jd')}
+                    className="px-2 py-1 font-medium transition cursor-pointer"
+                    style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                  >
+                    Client JD
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRightDocSource('resume');
+                      setPdfPage(1);
+                    }}
+                    className="px-2 py-1 font-medium transition cursor-pointer"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    Resume PDF
+                  </button>
+                </div>
+              }
+            />
           ) : (
             <>
-              {/* Document Ribbon Bar (Zoom, Page Jump, Print, Copy URL) */}
+              {/* Document Ribbon Bar (Source Switcher, Page Jump, Zoom, Print, Copy URL) */}
               <div
-                className="px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11px]"
-                style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+                className="px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs"
+                style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
               >
-                {/* Left Ribbon Group: Page Jump & Zoom */}
+                {/* Left Ribbon Group: Document Source + Page Jump + Zoom */}
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  <div className="inline-flex items-center rounded-md border border-white/10 bg-white/[0.03] overflow-hidden">
+                  {isJdBlade && (
+                    <div
+                      className="inline-flex items-center rounded-md border overflow-hidden mr-1"
+                      style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)' }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setRightDocSource('jd')}
+                        className="px-2 py-1 font-medium transition cursor-pointer"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        Client JD
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRightDocSource('resume');
+                          setPdfPage(1);
+                        }}
+                        className="px-2 py-1 font-medium transition cursor-pointer"
+                        style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                      >
+                        Resume PDF
+                      </button>
+                    </div>
+                  )}
+
+                  <div
+                    className="inline-flex items-center rounded-md border overflow-hidden"
+                    style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)' }}
+                  >
                     {[1, 2].map((pg) => (
                       <button
                         key={pg}
                         type="button"
                         onClick={() => setPdfPage(pg)}
-                        className={`px-2 py-1 font-medium transition cursor-pointer ${
+                        className="px-2 py-1 font-medium transition cursor-pointer"
+                        style={
                           pdfPage === pg
-                            ? 'bg-cyan-400/20 text-cyan-300'
-                            : 'text-slate-400 hover:text-white hover:bg-white/5'
-                        }`}
+                            ? { background: 'var(--accent-soft)', color: 'var(--accent)' }
+                            : { color: 'var(--text-muted)' }
+                        }
                       >
                         Page {pg}
                       </button>
                     ))}
                   </div>
 
-                  <span className="h-4 w-px bg-white/10 mx-0.5 hidden sm:inline-block" />
+                  <span className="h-4 w-px mx-0.5 hidden sm:inline-block" style={{ background: 'var(--border)' }} />
 
-                  <div className="inline-flex items-center rounded-md border border-white/10 bg-white/[0.03] overflow-hidden">
+                  <div
+                    className="inline-flex items-center rounded-md border overflow-hidden"
+                    style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)' }}
+                  >
                     <button
                       type="button"
                       onClick={() => {
@@ -2797,11 +4993,15 @@ export default function RecruiterWorkspacePage() {
                         setPdfZoom((z) => Math.max(60, z - 15));
                       }}
                       title="Zoom out"
-                      className="px-2 py-1 text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                      className="px-2 py-1 transition cursor-pointer hover:opacity-80"
+                      style={{ color: 'var(--text-primary)' }}
                     >
                       <ZoomOut className="w-3.5 h-3.5" />
                     </button>
-                    <span className="px-2 py-1 font-mono text-slate-200 border-x border-white/10 min-w-[46px] text-center">
+                    <span
+                      className="px-2 py-1 font-mono border-x min-w-[46px] text-center"
+                      style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    >
                       {fitMode === 'FitH' ? 'Fit' : `${pdfZoom}%`}
                     </span>
                     <button
@@ -2811,7 +5011,8 @@ export default function RecruiterWorkspacePage() {
                         setPdfZoom((z) => Math.min(200, z + 15));
                       }}
                       title="Zoom in"
-                      className="px-2 py-1 text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer"
+                      className="px-2 py-1 transition cursor-pointer hover:opacity-80"
+                      style={{ color: 'var(--text-primary)' }}
                     >
                       <ZoomIn className="w-3.5 h-3.5" />
                     </button>
@@ -2823,17 +5024,26 @@ export default function RecruiterWorkspacePage() {
                       setFitMode('FitH');
                       setPdfZoom(100);
                     }}
-                    className={`px-2 py-1 rounded-md border text-[11px] font-medium transition cursor-pointer ${
+                    className="px-2 py-1 rounded-md border text-xs font-medium transition cursor-pointer"
+                    style={
                       fitMode === 'FitH'
-                        ? 'border-cyan-400/40 bg-cyan-400/15 text-cyan-300'
-                        : 'border-white/10 bg-white/[0.03] text-slate-400 hover:text-white'
-                    }`}
+                        ? {
+                            borderColor: 'var(--accent)',
+                            background: 'var(--accent-soft)',
+                            color: 'var(--accent)',
+                          }
+                        : {
+                            borderColor: 'var(--border)',
+                            background: 'var(--bg-surface)',
+                            color: 'var(--text-muted)',
+                          }
+                    }
                   >
                     Fit Width
                   </button>
                 </div>
 
-                {/* Right Ribbon Group: Print, Copy Link, Download */}
+                {/* Right Ribbon Group: Print, Copy Link */}
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
@@ -2842,10 +5052,15 @@ export default function RecruiterWorkspacePage() {
                         pdfFrameRef.current?.contentWindow?.focus();
                         pdfFrameRef.current?.contentWindow?.print();
                       } catch {
-                        window.open(role.resumeUrl, '_blank', 'noopener,noreferrer');
+                        window.open(activePdfUrl, '_blank', 'noopener,noreferrer');
                       }
                     }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/10 text-slate-300 transition cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border transition cursor-pointer hover:opacity-80"
+                    style={{
+                      borderColor: 'var(--border)',
+                      background: 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                    }}
                     title="Print resume"
                   >
                     <Printer className="w-3.5 h-3.5" />
@@ -2855,28 +5070,37 @@ export default function RecruiterWorkspacePage() {
                     type="button"
                     onClick={async () => {
                       try {
-                        const fullUrl = new URL(role.resumeUrl, window.location.origin).href;
+                        const fullUrl = new URL(activePdfUrl, window.location.origin).href;
                         await navigator.clipboard.writeText(fullUrl);
                         setCopiedPdfUrl(true);
                         setTimeout(() => setCopiedPdfUrl(false), 1800);
                       } catch {}
                     }}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-white/10 bg-white/[0.03] hover:bg-white/10 text-slate-300 transition cursor-pointer"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border transition cursor-pointer hover:opacity-80"
+                    style={{
+                      borderColor: 'var(--border)',
+                      background: 'var(--bg-surface)',
+                      color: 'var(--text-primary)',
+                    }}
                     title="Copy direct PDF URL"
                   >
-                    {copiedPdfUrl ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedPdfUrl ? (
+                      <Check className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
                     <span className="hidden sm:inline">{copiedPdfUrl ? 'Copied' : 'PDF Link'}</span>
                   </button>
                 </div>
               </div>
 
               {/* Embedded PDF Canvas */}
-              <div className="relative flex-1 min-h-0 bg-slate-950">
+              <div className="relative flex-1 min-h-0" style={{ background: 'var(--bg-primary)' }}>
                 <iframe
                   ref={pdfFrameRef}
-                  key={`${role.resumeUrl}-${pdfPage}-${fitMode}-${pdfZoom}`}
-                  title={`${role.company} Customized Resume`}
-                  src={`${role.resumeUrl}#page=${pdfPage}&${fitMode === 'FitH' ? 'view=FitH' : `zoom=${pdfZoom}`}`}
+                  key={`${activePdfUrl}-${pdfPage}-${fitMode}-${pdfZoom}`}
+                  title={`${effectiveProfile?.full_name || 'Jishnu Nath'} — Resume`}
+                  src={`${activePdfUrl}#page=${pdfPage}&${fitMode === 'FitH' ? 'view=FitH' : `zoom=${pdfZoom}`}`}
                   className={`w-full h-full border-0 ${dragging ? 'pointer-events-none' : ''}`}
                 />
               </div>

@@ -6,6 +6,7 @@ import WorkspaceFinanceDashboard from './WorkspaceFinanceDashboard';
 import TaxDashboard from './TaxDashboard';
 import Accounting from './Accounting';
 import Bookkeeping from './Bookkeeping';
+import BharatBooksFinanceView from './BharatBooksFinanceView';
 import InvitePage from './pages/InvitePage';
 import SynolicSectionView from '../collaboration/SynolicSectionView';
 
@@ -28,11 +29,21 @@ export default function FinanceApp() {
       <Route path="billing/*" element={<WorkspaceFinanceDashboard />} />
       <Route path="subscriptions/*" element={<WorkspaceFinanceDashboard />} />
       <Route path="taxes" element={isEffectiveAdmin ? <FinanceThreePane /> : <WorkspaceFinanceDashboard />} />
-      <Route path="accounting" element={isEffectiveAdmin ? <FinanceThreePane /> : <WorkspaceFinanceDashboard />} />
-      <Route path="bookkeeping" element={isEffectiveAdmin ? <FinanceThreePane /> : <WorkspaceFinanceDashboard />} />
-      <Route path="investments/*" element={<SynolicSectionView />} />
+      <Route path="accounting" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="chart" />} />
+      <Route path="accounting/:area" element={<BharatBooksFinanceView defaultModule="accounting" />} />
+      <Route path="accounting/:area/:filter" element={<BharatBooksFinanceView defaultModule="accounting" />} />
+      <Route path="bookkeeping" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="journal" />} />
+      <Route path="bookkeeping/:area" element={<BharatBooksFinanceView defaultModule="accounting" />} />
+      <Route path="tax" element={<BharatBooksFinanceView defaultModule="tax" defaultArea="returns" />} />
+      <Route path="tax/:area" element={<BharatBooksFinanceView defaultModule="tax" />} />
+      <Route path="tax/:area/:filter" element={<BharatBooksFinanceView defaultModule="tax" />} />
+      <Route path="bharatbooks/*" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="journal" />} />
+      <Route path="investments" element={<BharatBooksFinanceView defaultModule="investments" defaultArea="holdings" />} />
+      <Route path="investments/:area" element={<BharatBooksFinanceView defaultModule="investments" />} />
+      <Route path="investments/:area/:filter" element={<BharatBooksFinanceView defaultModule="investments" />} />
       <Route path="standalone/taxes" element={<TaxDashboard />} />
       <Route path="standalone/accounting" element={<Accounting />} />
+      <Route path="standalone/bookkeeping" element={<Bookkeeping />} />
       {/* Unknown sub-paths stay inside finance instead of bouncing to the site root */}
       <Route path="*" element={<DefaultFinanceView />} />
     </Routes>

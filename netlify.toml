@@ -38,6 +38,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/finance/*"
+  to = "/.netlify/functions/finance/:splat"
+  status = 200
+
+[[redirects]]
   from = "/api/recruiter-note"
   to = "/.netlify/functions/recruiter-note"
   status = 200

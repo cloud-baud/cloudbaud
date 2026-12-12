@@ -26,6 +26,7 @@ import {
   buildCoverLetterParagraphs,
   buildCoverLetterPlainText,
   buildCoverLetterSubject,
+  buildInlineCoverLetterAttachments,
   buildPersonalizedWorkspaceUrl,
   formatCoverLetterDate,
   getTodayIsoDate,
@@ -105,12 +106,14 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
         role,
         profile,
         recruiterName,
+        recruiterEmail,
         roleTitle,
         company,
         date: letterDate && letterDate !== getTodayIsoDate() ? letterDate : '',
-        tab: 'cover-letter',
+        tab: 'alignment',
+        section: 'cover-letter',
       }),
-    [canonicalOrigin, role, profile, recruiterName, roleTitle, company, letterDate]
+    [canonicalOrigin, role, profile, recruiterName, recruiterEmail, roleTitle, company, letterDate]
   );
 
   const previewAssetOrigin =
@@ -207,6 +210,23 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
         throw new Error('Your Hub session has expired. Please sign in again to send email.');
       }
 
+      const { attachments, headshotSrc, qrSrc, curveSrc } = await buildInlineCoverLetterAttachments(profile, role);
+      const sendHtml = buildCoverLetterEmailHtml({
+        role,
+        profile,
+        roleTitle,
+        company,
+        recruiterName,
+        bodyText,
+        workspaceUrl,
+        assetOrigin: canonicalOrigin,
+        headshotSrcOverride: headshotSrc,
+        qrSrcOverride: qrSrc,
+        curveSrcOverride: curveSrc,
+        dateLabel,
+      });
+
+      const ccList = to.toLowerCase() === 'jish.nath@cloudbaud.com' ? [] : ['jish.nath@cloudbaud.com'];
       const res = await fetch('/api/emails', {
         method: 'POST',
         headers: {
@@ -217,14 +237,48 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
           action: 'send',
           from: profile?.default_from || profile?.email || undefined,
           to: [to],
+          ...(ccList.length ? { cc: ccList } : {}),
           subject: subject.trim() || buildCoverLetterSubject({ profile, roleTitle, company }),
           text: plainText,
-          html: emailHtml,
+          html: sendHtml,
+          ...(attachments.length ? { attachments } : {}),
         }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.ok === false) {
         throw new Error(json.error || `Failed to send invitation (HTTP ${res.status})`);
+      }
+
+      if (role?.slug) {
+        await Promise.all([
+          fetch('/api/entities', {
+            method: 'POST',
+            credentials: 'omit',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              kind: 'upsert_recruiter_contact',
+              workspace_slug: role.slug,
+              full_name: recruiterName.trim(),
+              email: to,
+              company: company || role.company || '',
+              source: 'Cover Letter Email',
+            }),
+          }).catch(() => {}),
+          fetch('/api/entities', {
+            method: 'POST',
+            credentials: 'omit',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              kind: 'record_workspace_activity',
+              workspace_slug: role.slug,
+              event_type: 'recruiter.invite_sent',
+              payload: { recipient_name: recruiterName.trim() || to },
+            }),
+          }).catch(() => {}),
+        ]);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('synolic:workspace-timeline-updated'));
+        }
       }
 
       setSentResult({ to, id: json.id });
@@ -511,7 +565,7 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
                 type="button"
                 onClick={handlePrintCoverLetter}
                 className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-xs font-medium text-slate-200 transition cursor-pointer"
-                title="Print or Save this tailored cover letter as a 1-page PDF"
+                title="Print or Save this cover letter as a 1-page PDF"
               >
                 <Printer className="w-3.5 h-3.5" />
                 Print / PDF

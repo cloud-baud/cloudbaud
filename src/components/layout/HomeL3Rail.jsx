@@ -187,7 +187,10 @@ export default function HomeL3Rail({
     if (tgtQuery) {
       const curSearch = location.search.replace(/^\?/, '');
       if (!curSearch && tgtQuery === 'tab=alignment') return true;
-      return curSearch === tgtQuery;
+      const curParams = new URLSearchParams(curSearch);
+      const tgtParams = new URLSearchParams(tgtQuery);
+      const entries = Array.from(tgtParams.entries());
+      return entries.length > 0 && entries.every(([k, v]) => curParams.get(k) === v);
     }
     return true;
   };

@@ -1,5 +1,6 @@
 import { supabaseHub } from './supabase';
 import { getViewAsHeaders } from './viewAs';
+import { fileToBase64 } from './jdFileExtractor';
 
 async function getBearerToken() {
   try {
@@ -187,4 +188,79 @@ export async function appendSpokeEvent({ event_type, entity_type = 'event', enti
     throw new Error(json?.error || `Failed to append event ${event_type}`);
   }
   return json;
+}
+
+export async function uploadJobDescriptionFile({
+  entityId,
+  roleSlug,
+  file,
+  extractedText = '',
+  extractedHtml = '',
+  sourceFormat = '',
+  fontFamily = '',
+  jobDescriptionUrl,
+}) {
+  const token = await getBearerToken();
+  if (!token) {
+    throw new Error('Authentication required to upload job description.');
+  }
+  if (!file) {
+    throw new Error('No file selected.');
+  }
+  const base64 = await fileToBase64(file);
+  const controller = new AbortController();
+  const timerId = setTimeout(() => controller.abort(), 30000);
+
+  let res;
+  try {
+    res = await fetch('/api/entities', {
+      method: 'POST',
+      credentials: 'omit',
+      signal: controller.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        kind: 'upload_jd',
+        entity_id: entityId,
+        role_slug: roleSlug,
+        filename: file.name || 'job-description.pdf',
+        content_type: file.type || 'application/octet-stream',
+        content_base64: base64,
+        extracted_text: extractedText,
+        extracted_html: extractedHtml,
+        source_format: sourceFormat,
+        font_family: fontFamily,
+        ...(jobDescriptionUrl !== undefined ? { job_description_url: jobDescriptionUrl } : {}),
+      }),
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Upload timed out after 30 seconds. Please retry or check the server connection.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timerId);
+  }
+
+  const rawText = await res.text().catch(() => '');
+  let json = {};
+  try {
+    json = rawText ? JSON.parse(rawText) : {};
+  } catch {
+    json = {};
+  }
+  if (!res.ok || json?.ok === false) {
+    const errMsg = json?.error || rawText.slice(0, 200) || `HTTP ${res.status}`;
+    if (res.status === 400 && /entity_type is required/i.test(errMsg)) {
+      throw new Error('Upload API handler is out of date on the local dev server. Please refresh or restart `npm run dev:main`.');
+    }
+    throw new Error(`Failed to upload job description (HTTP ${res.status}): ${errMsg}`);
+  }
+  return {
+    item: normalizeSpokeEntity(json.item),
+    fileUrl: json.fileUrl,
+    filename: json.filename,
+  };
 }

@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Database,
   DollarSign,
   ExternalLink,
@@ -276,6 +277,166 @@ function matchesRoute(pathname, href) {
   return cur === target || cur.startsWith(target + '/');
 }
 
+const EngagementTimelineMiniPane = ({ roleSlug }) => {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [reloadNonce, setReloadNonce] = useState(0);
+
+  useEffect(() => {
+    const onUpdated = () => setReloadNonce((n) => n + 1);
+    window.addEventListener('synolic:workspace-timeline-updated', onUpdated);
+    return () => window.removeEventListener('synolic:workspace-timeline-updated', onUpdated);
+  }, []);
+
+  useEffect(() => {
+    if (!roleSlug) return undefined;
+    let cancelled = false;
+    setLoading(true);
+    fetch(`/api/entities?kind=workspace_timeline&workspace=${encodeURIComponent(roleSlug)}`, {
+      credentials: 'omit',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => {
+        if (cancelled) return;
+        if (payload?.ok) {
+          setData({
+            milestones: Array.isArray(payload.milestones) ? payload.milestones : [],
+            contacts: Array.isArray(payload.contacts) ? payload.contacts : [],
+            activities: Array.isArray(payload.activities) ? payload.activities : [],
+          });
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [roleSlug, reloadNonce]);
+
+  const milestones = data?.milestones || [];
+  const contacts = data?.contacts || [];
+  const activities = data?.activities || [];
+
+  const fmtTime = (iso) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} · ${d.toLocaleTimeString(undefined, {
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    })}`;
+  };
+
+  if (loading && !data) {
+    return (
+      <div className="p-4 text-xs" style={{ color: 'var(--text-muted)' }}>
+        Loading engagement timeline...
+      </div>
+    );
+  }
+
+  return (
+    <div className="h-full overflow-y-auto p-3 space-y-3" style={{ color: 'var(--text-primary)' }}>
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+            Milestones
+          </span>
+          <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            {milestones.filter((m) => m.status === 'Completed').length.toLocaleString()}/
+            {milestones.length.toLocaleString()}
+          </span>
+        </div>
+        <div className="space-y-1">
+          {milestones.map((m) => (
+            <div
+              key={m.id}
+              className="rounded border px-2.5 py-1.5 text-xs flex items-center justify-between gap-2"
+              style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
+            >
+              <span className="truncate font-medium">{m.title}</span>
+              <span
+                className="px-1.5 py-0.5 rounded text-xs shrink-0"
+                style={
+                  m.status === 'Completed'
+                    ? { background: 'var(--accent)', color: 'var(--accent-fg)' }
+                    : { background: 'var(--bg-surface)', color: 'var(--text-muted)' }
+                }
+              >
+                {m.status}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+            Stakeholders
+          </span>
+          <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            {contacts.length.toLocaleString()}
+          </span>
+        </div>
+        <div className="space-y-1">
+          {contacts.map((c) => (
+            <div
+              key={c.id || c.name}
+              className="rounded border px-2.5 py-1.5 text-xs flex items-center justify-between gap-2"
+              style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
+            >
+              <span className="truncate font-medium">{c.name}</span>
+              <span className="text-xs shrink-0" style={{ color: 'var(--text-muted)' }}>
+                {c.roleLabel}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>
+            Activity Log
+          </span>
+          <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            {activities.length.toLocaleString()}
+          </span>
+        </div>
+        {activities.length > 0 ? (
+          <div className="space-y-1">
+            {activities.map((a) => (
+              <div
+                key={a.id}
+                className="rounded border px-2.5 py-1.5 text-xs space-y-0.5"
+                style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
+              >
+                <div className="font-medium leading-snug">{a.title}</div>
+                {a.detail && (
+                  <div className="truncate" style={{ color: 'var(--text-muted)' }}>
+                    {a.detail}
+                  </div>
+                )}
+                {a.timestamp && (
+                  <div style={{ color: 'var(--text-muted)' }}>{fmtTime(a.timestamp)}</div>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            No recorded activities yet.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
 const VidurRightPane = ({
   workspaceId,
   botName = 'cloudbaudBOT',
@@ -344,6 +505,19 @@ const VidurRightPane = ({
             <MessageSquare className="w-3.5 h-3.5 shrink-0" />
             <span>Team Chat</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('timeline')}
+            className="px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+            style={
+              activeTab === 'timeline'
+                ? { background: 'var(--accent-soft)', color: 'var(--accent)' }
+                : { color: 'var(--text-muted)' }
+            }
+          >
+            <Clock className="w-3.5 h-3.5 shrink-0" />
+            <span>Timeline</span>
+          </button>
         </div>
         <button
           type="button"
@@ -380,6 +554,8 @@ const VidurRightPane = ({
               onMutationsApplied={onMutationsApplied}
             />
           )
+        ) : activeTab === 'timeline' ? (
+          <EngagementTimelineMiniPane roleSlug={effectiveRoleSlug} />
         ) : (
           <WorkspaceChat workspaceId={workspaceId} className="h-full" />
         )}
@@ -836,18 +1012,36 @@ export default function SynolicWorkspaceShell() {
   const matchedNode = useMemo(() => {
     const candidates = appNavItems.filter((n) => matchesRoute(location.pathname, scopeApplyHref(n.href)));
     if (candidates.length === 0) return null;
+    const currentSearchParams = new URLSearchParams(location.search || '');
+    const hasSearch = Boolean(location.search && location.search.replace(/^\?/, '').length > 0);
+    const isApplyPath = normalizePath(location.pathname).startsWith('/apply/');
+    const queryScore = (href) => {
+      if (!href) return 0;
+      if (href === fullPath) return 3;
+      const qIdx = href.indexOf('?');
+      if (qIdx === -1) return 1;
+      const targetParams = new URLSearchParams(href.slice(qIdx + 1));
+      const entries = Array.from(targetParams.entries());
+      if (entries.length === 0) return 1;
+      if (!hasSearch && isApplyPath && targetParams.get('tab') === 'alignment' && !targetParams.get('section')) {
+        return 2;
+      }
+      if (entries.every(([k, v]) => currentSearchParams.get(k) === v)) {
+        return 2;
+      }
+      return 0;
+    };
     candidates.sort((a, b) => {
       const aHref = scopeApplyHref(a.href);
       const bHref = scopeApplyHref(b.href);
-      const aExact = aHref === fullPath ? 1 : 0;
-      const bExact = bHref === fullPath ? 1 : 0;
-      if (aExact !== bExact) return bExact - aExact;
+      const qDiff = queryScore(bHref) - queryScore(aHref);
+      if (qDiff !== 0) return qDiff;
       const lenDiff = normalizePath(bHref).length - normalizePath(aHref).length;
       if (lenDiff !== 0) return lenDiff;
       return b.level - a.level;
     });
     return candidates[0];
-  }, [appNavItems, location.pathname, fullPath, scopeApplyHref]);
+  }, [appNavItems, location.pathname, location.search, fullPath, scopeApplyHref]);
 
   const resolveAncestorAtLevel = useCallback(
     (node, targetLevel) => {
@@ -1129,7 +1323,7 @@ export default function SynolicWorkspaceShell() {
             </span>
           </Link>
 
-          <div className="hidden lg:flex flex-1 min-w-[120px] max-w-[220px]">
+          <div className="hidden lg:flex flex-1 min-w-28 max-w-56">
             <GlobalSearchBox
               items={globalSearchItems}
               value={searchQuery}
