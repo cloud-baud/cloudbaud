@@ -1,5 +1,5 @@
 import React, { useEffect, useState, createContext, useContext, useMemo } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { 
   Calculator, 
   FileText, 
@@ -21,7 +21,14 @@ import {
   Sparkles,
   X
 } from 'lucide-react';
-import { getChartOfAccounts, getTaxEntries, getMyDocuments, updateTaxCell } from './api/taxService';
+import {
+  getChartOfAccounts,
+  getTaxEntries,
+  getMyDocuments,
+  updateTaxCell,
+  getTaxReviewThreads,
+  saveTaxReviewThread
+} from './api/taxService';
 import { fetchTaxDriveLinks, getCachedTaxDriveLinks, saveTaxDriveLinks, closeActiveTaxDriveLink } from './api/taxDriveLinksService';
 import { useTaxYears } from './hooks/useTaxYears';
 import AnnotationReviewPanel from './components/AnnotationReviewPanel';
@@ -29,7 +36,16 @@ import TaxRibbon from './components/TaxRibbon';
 import Form1040ReturnPane from './components/Form1040ReturnPane';
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from '@/shared/ui/resizable';
 import { EXTRACTED_SHEET_THREADS } from './data/extractedTaxSheetComments';
-import { CONNECTED_TAX_NODES, findConnectedNode } from './data/taxNamedRanges';
+import { CONNECTED_TAX_NODES } from './data/taxNamedRanges';
+
+const DEFAULT_ACCOUNTS = [
+  { id: '1', name: 'W2 Wages', type: 'INCOME' },
+  { id: 'tax_withheld', name: 'Taxes Withheld', type: 'TAX_PAYMENT' },
+  { id: '2', name: 'Comfort Foods', type: 'EXPENSE' },
+  { id: '3', name: 'CloudBaud LLC', type: 'INCOME' },
+  { id: '4', name: 'Home Office & Utilities', type: 'EXPENSE' },
+  { id: '5', name: 'Professional Services / CPA', type: 'EXPENSE' }
+];
 
 const WorkbenchContext = createContext(null);
 const useWorkbench = () => useContext(WorkbenchContext);
@@ -126,6 +142,8 @@ function DocsPane({ onSelectAndSwitch }) {
     setSelectedCat, 
     selectedDoc, 
     setSelectedDoc, 
+    docs,
+    refreshDocs,
     threads,
     openReviewPanel,
     year,
@@ -149,6 +167,8 @@ function DocsPane({ onSelectAndSwitch }) {
       setSelectedCat={setSelectedCat}
       selectedDoc={selectedDoc}
       setSelectedDoc={setSelectedDoc}
+      spokeDocs={docs}
+      onDocUploaded={refreshDocs}
       threads={threads}
       openReviewPanel={openReviewPanel}
       isDocsCollapsed={isDocsCollapsed}
@@ -204,85 +224,7 @@ function Form1040Pane() {
   );
 }
 
-const TAX_YEAR_ENTRIES_MAP = {
-  2025: [
-    { category_id: '1', amount: 0 },
-    { category_id: 'tax_withheld', amount: 0 },
-    { category_id: '2', amount: 0 },
-    { category_id: '3', amount: 0 },
-    { category_id: '4', amount: 0 },
-    { category_id: '5', amount: 0 }
-  ],
-  2024: [
-    { category_id: '1', amount: 0 },
-    { category_id: 'tax_withheld', amount: 0 },
-    { category_id: '2', amount: 0 },
-    { category_id: '3', amount: 153952.00 },
-    { category_id: '4', amount: 9200.00 },
-    { category_id: '5', amount: 5000.00 }
-  ],
-  2023: [
-    { category_id: '1', amount: 59110.59 },
-    { category_id: 'tax_withheld', amount: 8005.09 },
-    { category_id: '2', amount: 0 },
-    { category_id: '3', amount: 38376.00 },
-    { category_id: '4', amount: 8800.00 },
-    { category_id: '5', amount: 3500.00 }
-  ],
-  2022: [
-    { category_id: '1', amount: 37995.76 },
-    { category_id: 'tax_withheld', amount: 4063.44 },
-    { category_id: '2', amount: 0 },
-    { category_id: '3', amount: 365772.34 },
-    { category_id: '4', amount: 8600.00 },
-    { category_id: '5', amount: 4800.00 }
-  ],
-  2021: [
-    { category_id: '1', amount: 49793.32 },
-    { category_id: 'tax_withheld', amount: 6200.00 },
-    { category_id: '2', amount: 0 },
-    { category_id: '3', amount: 67285.01 },
-    { category_id: '4', amount: 8500.00 },
-    { category_id: '5', amount: 4600.00 }
-  ],
-  2020: [
-    { category_id: '1', amount: 69549.66 },
-    { category_id: 'tax_withheld', amount: 10423.75 },
-    { category_id: '2', amount: -44581.92 },
-    { category_id: '3', amount: 365772.34 },
-    { category_id: '4', amount: 8450.00 },
-    { category_id: '5', amount: 4500.00 }
-  ],
-  2019: [
-    { category_id: '1', amount: 84444.89 },
-    { category_id: 'tax_withheld', amount: 9800.00 },
-    { category_id: '2', amount: -12500.00 },
-    { category_id: '3', amount: 79825.51 },
-    { category_id: '4', amount: 7600.00 },
-    { category_id: '5', amount: 3800.00 }
-  ],
-  2018: [
-    { category_id: '1', amount: 70399.57 },
-    { category_id: 'tax_withheld', amount: 8900.00 },
-    { category_id: '2', amount: -8400.00 },
-    { category_id: '3', amount: 485019.41 },
-    { category_id: '4', amount: 6200.00 },
-    { category_id: '5', amount: 3200.00 }
-  ],
-  2017: [
-    { category_id: '1', amount: 63132.46 },
-    { category_id: 'tax_withheld', amount: 7909.36 },
-    { category_id: '2', amount: -44581.92 },
-    { category_id: '3', amount: 334565.42 },
-    { category_id: '4', amount: 5800.00 },
-    { category_id: '5', amount: 2900.00 }
-  ]
-};
-
 function getBaselineEntriesForYear(targetYear, accs = []) {
-  if (TAX_YEAR_ENTRIES_MAP[targetYear]) {
-    return TAX_YEAR_ENTRIES_MAP[targetYear];
-  }
   return (accs || []).map((acc) => ({ category_id: acc.id, amount: 0 }));
 }
 
@@ -290,6 +232,8 @@ function getBaselineEntriesForYear(targetYear, accs = []) {
    MAIN COMPONENT: FINANCE THREE PANE
    ======================================================== */
 export default function FinanceThreePane() {
+  const { workspaceSlug } = useParams();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const urlYear = searchParams.get('year');
   const { years, addYear, saving: isAddingYear } = useTaxYears();
@@ -366,27 +310,9 @@ export default function FinanceThreePane() {
     return result;
   };
 
-  const [accounts, setAccounts] = useState([
-    { id: '1', name: 'W2 Wages', type: 'INCOME' },
-    { id: 'tax_withheld', name: 'Taxes Withheld', type: 'TAX_PAYMENT' },
-    { id: '2', name: 'Comfort Foods', type: 'EXPENSE' },
-    { id: '3', name: 'CloudBaud LLC', type: 'INCOME' },
-    { id: '4', name: 'Home Office & Utilities', type: 'EXPENSE' },
-    { id: '5', name: 'Professional Services / CPA', type: 'EXPENSE' }
-  ]);
-  const [entries, setEntries] = useState(() => getBaselineEntriesForYear(year, [
-    { id: '1', name: 'W2 Wages', type: 'INCOME' },
-    { id: 'tax_withheld', name: 'Taxes Withheld', type: 'TAX_PAYMENT' },
-    { id: '2', name: 'Comfort Foods', type: 'EXPENSE' },
-    { id: '3', name: 'CloudBaud LLC', type: 'INCOME' },
-    { id: '4', name: 'Home Office & Utilities', type: 'EXPENSE' },
-    { id: '5', name: 'Professional Services / CPA', type: 'EXPENSE' }
-  ]));
-  const [docs, setDocs] = useState([
-    { id: 'doc_w2_2020', name: 'Form W-2 Wage Statement.pdf', file_name: 'W2_Wages_2020.pdf', type: 'PDF', created_at: '2026-08-18' },
-    { id: 'doc_1099_comfort', name: 'Comfort Foods 1099-K & Ledger.pdf', file_name: 'ComfortFoods_Q4.pdf', type: 'PDF', created_at: '2026-08-18' },
-    { id: 'doc_cloudbaud_sch_e', name: 'CloudBaud LLC K-1 & Profit Loss.pdf', file_name: 'CloudBaud_K1_2020.pdf', type: 'PDF', created_at: '2026-08-18' }
-  ]);
+  const [accounts, setAccounts] = useState(DEFAULT_ACCOUNTS);
+  const [entries, setEntries] = useState(() => getBaselineEntriesForYear(year, DEFAULT_ACCOUNTS));
+  const [docs, setDocs] = useState([]);
 
   const [selectedCat, setSelectedCat] = useState(null);
   const [selectedDoc, setSelectedDoc] = useState(null);
@@ -463,45 +389,96 @@ export default function FinanceThreePane() {
   });
 
   useEffect(() => {
+    let cancelled = false;
+    let localParsed = {};
     try {
       const saved = localStorage.getItem(`finance_tax_threads_${year}`);
-      setThreads(saved ? { ...ALL_INITIAL_THREADS, ...JSON.parse(saved) } : ALL_INITIAL_THREADS);
+      if (saved) localParsed = JSON.parse(saved);
     } catch {
-      setThreads(ALL_INITIAL_THREADS);
+      localParsed = {};
     }
+    setThreads({ ...ALL_INITIAL_THREADS, ...localParsed });
+
+    (async () => {
+      try {
+        const remoteThreads = await getTaxReviewThreads(year);
+        if (cancelled || !remoteThreads || Object.keys(remoteThreads).length === 0) return;
+        const merged = { ...ALL_INITIAL_THREADS, ...localParsed, ...remoteThreads };
+        setThreads(merged);
+        try {
+          localStorage.setItem(`finance_tax_threads_${year}`, JSON.stringify(merged));
+        } catch {
+          // Ignore storage quota errors
+        }
+      } catch (err) {
+        console.debug('Remote threads hydration skipped:', err);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [year]);
 
   // Active Review Drawer Target
   const [activeReviewTarget, setActiveReviewTarget] = useState(null);
 
-  // Sync with Supabase API or local multi-year baseline
+  const refreshDocs = async () => {
+    try {
+      const myDocs = await getMyDocuments(year);
+      setDocs(Array.isArray(myDocs) ? myDocs : []);
+    } catch {
+      setDocs([]);
+    }
+  };
+
+  // Sync with Supabase Spoke primitives
   useEffect(() => {
+    let cancelled = false;
     (async () => {
       try {
         const accs = await getChartOfAccounts();
-        const activeAccounts = accs && accs.length > 0 ? accs : accounts;
+        if (cancelled) return;
+        const activeAccounts = accs && accs.length > 0 ? accs : DEFAULT_ACCOUNTS;
         if (accs && accs.length > 0) setAccounts(accs);
-        const ents = await getTaxEntries(year);
+
+        const [ents, myDocs] = await Promise.all([
+          getTaxEntries(year),
+          getMyDocuments(year),
+        ]);
+        if (cancelled) return;
+
         if (ents && ents.length > 0) {
           setEntries(ents);
         } else {
           setEntries(getBaselineEntriesForYear(year, activeAccounts));
         }
-        const myDocs = await getMyDocuments(year);
-        if (myDocs && myDocs.length > 0) setDocs(myDocs);
+        setDocs(Array.isArray(myDocs) ? myDocs : []);
       } catch (e) {
-        console.warn('Using local finance baseline data for year', year, e);
-        setEntries(getBaselineEntriesForYear(year, accounts));
+        if (cancelled) return;
+        console.warn('Using neutral $0 baseline entries for year', year, e);
+        setEntries(getBaselineEntriesForYear(year, DEFAULT_ACCOUNTS));
+        setDocs([]);
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [year]);
 
-  // Save Threads to localStorage
+  // Save Threads to localStorage and Spoke saas.entities
   const handleSaveThread = (updatedThread) => {
     setThreads(prev => {
       const next = { ...prev, [updatedThread.id]: updatedThread };
-      localStorage.setItem(`finance_tax_threads_${year}`, JSON.stringify(next));
+      try {
+        localStorage.setItem(`finance_tax_threads_${year}`, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
       return next;
+    });
+    saveTaxReviewThread(updatedThread).catch((err) => {
+      console.warn('Spoke thread sync skipped:', err);
     });
   };
 
@@ -634,11 +611,13 @@ export default function FinanceThreePane() {
     setActiveSheetState(sheet);
     try {
       localStorage.setItem('cloudbaud_active_tax_sheet', sheet);
-    } catch {}
+    } catch {
+      // Ignore storage quota errors
+    }
   };
 
   // Handle cross-pane transfers from Checklist to Named Cell
-  const handleTransferValue = async ({ namedCell, targetAccount, amount, year: targetYear, docName, label }) => {
+  const handleTransferValue = async ({ namedCell, targetAccount, amount, year: targetYear, docName }) => {
     const yr = targetYear || year;
     const numAmount = typeof amount === 'number' ? amount : parseFloat(amount);
     if (isNaN(numAmount)) return;
@@ -664,7 +643,9 @@ export default function FinanceThreePane() {
       window.dispatchEvent(new CustomEvent('tax_cell_transferred', { 
         detail: { rowName: targetRowName, year: yr, amount: numAmount, namedCell, status: 'ready_cpa' } 
       }));
-    } catch {}
+    } catch {
+      // Ignore storage quota errors
+    }
 
     // 3. Persist to API if available
     try {
@@ -685,6 +666,7 @@ export default function FinanceThreePane() {
     accounts,
     entries,
     docs,
+    refreshDocs,
     selectedCat,
     setSelectedCat,
     selectedDoc,
@@ -739,6 +721,30 @@ export default function FinanceThreePane() {
           ))}
         </div>
 
+        {/* FULL-WIDTH MODE SWITCHER + RIBBON */}
+        <div
+          className="w-full shrink-0 px-3 py-1 border-b flex items-center justify-between gap-2 text-xs"
+          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+        >
+          <span className="font-medium">CloudBaud US Tax 1040 Workbench</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                navigate(
+                  workspaceSlug
+                    ? `/collaboration/${workspaceSlug}/finance/expenses`
+                    : '/collaboration/finance/expenses',
+                )
+              }
+              className="h-6 px-2.5 rounded border text-xs font-medium cursor-pointer"
+              style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
+            >
+              Indian Expenses &amp; GST (BharatBooks)
+            </button>
+          </div>
+        </div>
+
         {/* FULL-WIDTH RIBBON — Spans across all 3 panes */}
         <div className="w-full shrink-0 border-b border-white/10">
           <TaxRibbon
@@ -754,9 +760,15 @@ export default function FinanceThreePane() {
                 setYear(parseInt(newYear, 10));
               }
             }}
-            onDocPreview={(fileUrl) => {
-              const fileName = fileUrl.split('/').pop();
-              const found = docs.find(d => d.name === fileName) || { name: fileName, hasFile: true, type: 'PDF' };
+            onDocPreview={(fileOrDoc) => {
+              if (fileOrDoc && typeof fileOrDoc === 'object') {
+                setSelectedDoc(fileOrDoc);
+                return;
+              }
+              const fileName = String(fileOrDoc || '').split('/').pop();
+              const found = docs.find((d) =>
+                [d.file_name, d.filename, d.name].some((n) => n === fileName)
+              ) || { name: fileName, hasFile: true, type: 'PDF' };
               setSelectedDoc(found);
             }}
             onSave={() => {
@@ -772,6 +784,7 @@ export default function FinanceThreePane() {
             setHoveredConnectedNode={setHoveredConnectedNode}
             entries={entries}
             accounts={accounts}
+            docs={docs}
             googleSheetUrl={driveLinks.sheetUrl}
             googleDriveFolderUrl={driveLinks.driveFolderUrl}
             activeFileName={activeFileName}

@@ -22,6 +22,24 @@
   force = true
 
 [[redirects]]
+  from = "/api/finance/bank-feeds/webhook"
+  to = "/.netlify/functions/bank-feeds-webhook"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/finance/bank-feeds/*"
+  to = "/.netlify/functions/bank-feeds/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/finance/*"
+  to = "/.netlify/functions/finance/:splat"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200

@@ -25,7 +25,7 @@ export default function CoverLetterDocument({
   return (
     <div
       className={`rounded-xl overflow-hidden shadow-2xl border border-white/10 flex flex-col sm:flex-row ${
-        compact ? '' : 'min-h-[820px]'
+        compact ? '' : 'sm:min-h-[820px]'
       }`}
       style={{ backgroundColor: sidebarColor, ...(docFontFamily ? { fontFamily: docFontFamily } : {}) }}
     >
@@ -167,8 +167,8 @@ export default function CoverLetterDocument({
         <div
           className={`flex-1 bg-white ${
             compact
-              ? 'sm:rounded-tl-[34px] px-6 sm:px-8 py-7 text-[13px] leading-relaxed'
-              : 'sm:rounded-tl-[40px] px-7 sm:px-10 py-9 text-[13.5px] leading-[1.7]'
+              ? 'sm:rounded-tl-[34px] px-5 sm:px-8 py-6 sm:py-7 text-[13px] leading-relaxed'
+              : 'sm:rounded-tl-[40px] px-5 sm:px-10 py-6 sm:py-9 text-[13.5px] leading-[1.7]'
           } text-[#4b5563] flex flex-col transition-all ${
             activeSection === 'body' ? 'ring-2 ring-inset ring-cyan-400/50' : ''
           }`}

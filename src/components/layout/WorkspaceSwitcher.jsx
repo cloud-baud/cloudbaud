@@ -3,11 +3,24 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { Briefcase, Check, ChevronDown, Home, Plus } from 'lucide-react';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
-import { notifyNavUpdated } from '@/shared/lib/synolicPrimitives';
 
 function initialFor(name) {
   const s = String(name || '').trim();
   return (s[0] || 'C').toUpperCase();
+}
+
+function formatRoleBadge(role) {
+  const r = String(role || '').trim().toLowerCase();
+  if (!r) return '';
+  if (r === 'app_admin' || r === 'app_owner') return 'App Admin';
+  if (r === 'client_admin') return 'Client Admin';
+  if (r === 'sys_admin' || r === 'sysadmin') return 'Sys Admin';
+  if (r === 'recruiter') return 'Recruiter';
+  return r
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
 }
 
 export default function WorkspaceSwitcher({
@@ -16,6 +29,7 @@ export default function WorkspaceSwitcher({
   appName = 'CloudBaud',
   variant = 'sidebar',
   fallbackRoles = [],
+  activeRoles = [],
 }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -38,6 +52,13 @@ export default function WorkspaceSwitcher({
   const isEffectiveAdmin = effectiveRoles.some((r) => ADMIN_ROLES.has(r));
   const isRecruiterView =
     effectiveRoles.includes('recruiter') || (!user && location.pathname.startsWith('/apply'));
+  const scopedRoles = Array.isArray(activeRoles)
+    ? activeRoles.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+  const primaryRole = viewAs?.role
+    ? String(viewAs.role).trim().toLowerCase()
+    : scopedRoles[0] || effectiveRoles[0] || '';
+  const roleBadgeLabel = formatRoleBadge(primaryRole);
 
   useEffect(() => {
     let alive = true;
@@ -52,7 +73,7 @@ export default function WorkspaceSwitcher({
     return () => {
       alive = false;
     };
-  }, [activeWorkspace, open, viewAs?.role, viewAs?.workspace, user?.id]);
+  }, [user?.id, viewAs?.role, viewAs?.workspace]);
 
   useEffect(() => {
     const onDocClick = (e) => {
@@ -98,11 +119,9 @@ export default function WorkspaceSwitcher({
     if (!slug) {
       navigate('/collaboration');
       if (viewAs?.role) stopViewAs();
-      setTimeout(() => notifyNavUpdated(), 0);
       return;
     }
     navigate(`/collaboration/${slug}`);
-    setTimeout(() => notifyNavUpdated(), 0);
   };
 
   if (collapsed) {
@@ -112,8 +131,8 @@ export default function WorkspaceSwitcher({
           type="button"
           onClick={() => selectWorkspace(null)}
           title={`Workspace: ${currentLabel} (click for Home)`}
-          className="w-7 h-7 rounded-md font-semibold text-xs flex items-center justify-center cursor-pointer"
-          style={{ background: 'var(--accent)', color: 'var(--accent-fg, #ffffff)' }}
+          className="w-7 h-7 rounded-md font-semibold flex items-center justify-center cursor-pointer"
+          style={{ fontSize: 'var(--font-l3-size, 13px)', background: 'var(--accent)', color: 'var(--accent-fg, #ffffff)' }}
         >
           {initialFor(currentLabel)}
         </button>
@@ -134,10 +153,10 @@ export default function WorkspaceSwitcher({
         onClick={() => setOpen((v) => !v)}
         aria-haspopup="listbox"
         aria-expanded={open}
-        title={`Workspace: ${currentLabel}`}
+        title={roleBadgeLabel ? `Workspace: ${currentLabel} (${roleBadgeLabel})` : `Workspace: ${currentLabel}`}
         className={
           isTopbar
-            ? 'h-7 max-w-[180px] px-2 rounded-md border flex items-center gap-1.5 text-left cursor-pointer transition-colors'
+            ? 'h-7 max-w-[260px] px-2 rounded-md border flex items-center gap-1.5 text-left cursor-pointer transition-colors'
             : 'w-full px-2 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left cursor-pointer transition-colors'
         }
         style={
@@ -157,16 +176,31 @@ export default function WorkspaceSwitcher({
           <span
             className={
               isTopbar
-                ? 'w-4 h-4 rounded font-semibold text-[10px] flex items-center justify-center shrink-0'
-                : 'w-6 h-6 rounded-md font-semibold text-xs flex items-center justify-center shrink-0'
+                ? 'w-4 h-4 rounded font-semibold flex items-center justify-center shrink-0'
+                : 'w-6 h-6 rounded-md font-semibold flex items-center justify-center shrink-0'
             }
-            style={{ background: 'var(--accent)', color: 'var(--accent-fg, #ffffff)' }}
+            style={{ fontSize: 'var(--font-meta-size, 10px)', background: 'var(--accent)', color: 'var(--accent-fg, #ffffff)' }}
           >
             {initialFor(currentLabel)}
           </span>
-          <span className={isTopbar ? 'text-xs font-medium truncate hidden md:inline' : 'text-xs font-semibold truncate'}>
+          <span
+            className={isTopbar ? 'font-medium truncate hidden md:inline' : 'font-semibold truncate'}
+            style={{ fontSize: 'var(--font-l3-size, 13px)' }}
+          >
             {currentLabel}
           </span>
+          {isTopbar && roleBadgeLabel && (
+            <span
+              className="hidden xl:inline-flex items-center px-1.5 py-0.5 rounded font-mono font-medium shrink-0"
+              style={{
+                fontSize: 'var(--font-meta-size, 10px)',
+                background: 'var(--accent-soft)',
+                color: 'var(--accent)',
+              }}
+            >
+              {roleBadgeLabel}
+            </span>
+          )}
         </span>
         <ChevronDown className={`w-3.5 h-3.5 shrink-0 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
@@ -177,17 +211,26 @@ export default function WorkspaceSwitcher({
           aria-label="Switch workspace"
           className={
             isTopbar
-              ? 'absolute right-0 top-full mt-1.5 w-60 rounded-lg border shadow-lg z-50 overflow-hidden text-xs'
-              : 'absolute left-2.5 right-2.5 top-full mt-1 rounded-lg border shadow-lg z-50 overflow-hidden text-xs'
+              ? 'absolute right-0 top-full mt-1.5 w-60 rounded-lg border shadow-lg z-50 overflow-hidden'
+              : 'absolute left-2.5 right-2.5 top-full mt-1 rounded-lg border shadow-lg z-50 overflow-hidden'
           }
           style={{
+            fontSize: 'var(--font-l4-size, 12px)',
             background: 'var(--bg-surface)',
             borderColor: 'var(--border)',
             color: 'var(--text-primary)',
           }}
         >
-          <div className="px-2.5 py-1.5 border-b font-medium" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
-            Switch workspace
+          <div className="px-2.5 py-1.5 border-b font-medium flex items-center justify-between gap-2" style={{ fontSize: 'var(--font-meta-size, 10px)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
+            <span>Switch workspace</span>
+            {roleBadgeLabel && (
+              <span
+                className="px-1.5 py-0.5 rounded font-mono font-medium"
+                style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+              >
+                {roleBadgeLabel}
+              </span>
+            )}
           </div>
 
           <div className="py-1 max-h-64 overflow-y-auto">
@@ -224,8 +267,8 @@ export default function WorkspaceSwitcher({
                 >
                   <span className="flex items-center gap-2 min-w-0">
                     <span
-                      className="w-4 h-4 rounded text-[10px] font-semibold flex items-center justify-center shrink-0"
-                      style={{ background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
+                      className="w-4 h-4 rounded font-semibold flex items-center justify-center shrink-0"
+                      style={{ fontSize: 'var(--font-meta-size, 10px)', background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }}
                     >
                       {initialFor(w.name || w.slug)}
                     </span>
@@ -239,8 +282,8 @@ export default function WorkspaceSwitcher({
             {jobWorkspaces.length > 0 && (
               <>
                 <div
-                  className="px-2.5 pt-2 pb-1 mt-1 border-t text-[10px] font-semibold uppercase tracking-wider"
-                  style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                  className="px-2.5 pt-2 pb-1 mt-1 border-t font-semibold"
+                  style={{ fontSize: 'var(--font-meta-size, 10px)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
                 >
                   Job Workspaces
                 </div>

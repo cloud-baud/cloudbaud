@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -444,6 +445,14 @@ export default function WorkspaceFinanceDashboard() {
               </button>
             );
           })}
+
+          <Link
+            to={activeWorkspaceSlug ? `/collaboration/${activeWorkspaceSlug}/finance/expenses` : '/collaboration/finance/expenses'}
+            className="h-7 px-2.5 rounded border text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
+          >
+            <span>Indian Expenses (BharatBooks)</span>
+          </Link>
 
           <button
             type="button"

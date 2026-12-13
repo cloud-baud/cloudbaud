@@ -1,7 +1,9 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { HelmetProvider } from 'react-helmet-async'
-import { BrowserRouter, Routes, Route, NavLink, Link, useLocation } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, NavLink, Link, useLocation, useNavigate } from 'react-router-dom'
+import { PlaidOAuthCallback } from 'synolic.core/finance'
+import { supabaseHub } from '@/shared/lib/supabase'
 import '@/index.css'
 import FinanceApp from './FinanceApp'
 import InvitePage from './pages/InvitePage'
@@ -76,6 +78,22 @@ const AppLayout = () => {
 
 import { FontSizeProvider } from '@/shared/contexts/FontSizeContext';
 
+function StandalonePlaidOAuthPage() {
+  const navigate = useNavigate();
+  return (
+    <PlaidOAuthCallback
+      endpoint="/api/finance/bank-feeds"
+      getAuthHeaders={async () => {
+        const { data } = await supabaseHub.auth.getSession();
+        const token = data?.session?.access_token || '';
+        return token ? { Authorization: `Bearer ${token}` } : {};
+      }}
+      returnTo="/finance/accounting/bank"
+      onNavigate={(path) => navigate(path, { replace: true })}
+    />
+  );
+}
+
 const root = createRoot(document.getElementById('root'))
 root.render(
   <StrictMode>
@@ -85,6 +103,7 @@ root.render(
           <Routes>
             <Route path="/invite/:token" element={<InvitePage />} />
             <Route path="/finance/invite/:token" element={<InvitePage />} />
+            <Route path="/plaid/oauth" element={<StandalonePlaidOAuthPage />} />
             <Route path="/finance/*" element={<AppLayout />} />
             <Route path="/*" element={<AppLayout />} />
           </Routes>

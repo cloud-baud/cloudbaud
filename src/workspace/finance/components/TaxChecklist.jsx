@@ -271,7 +271,10 @@ export default function TaxChecklist({
     });
 
     // Ensure newly added or dynamically switched years hydrate from localStorage
+    const [confirmingReset, setConfirmingReset] = useState(false);
+
     useEffect(() => {
+        setConfirmingReset(false);
         setCheckedStateByYear((prev) => {
             if (prev[activeYear] !== undefined) return prev;
             try {
@@ -369,15 +372,14 @@ export default function TaxChecklist({
     };
 
     const resetCurrentYear = () => {
-        if (window.confirm(`Reset annual checklist progress for tax year ${activeYear}? (Permanent profile items will NOT be reset)`)) {
-            setCheckedStateByYear(prev => ({
-                ...prev,
-                [activeYear]: {}
-            }));
-            try {
-                localStorage.removeItem(`tax_checklist_${activeYear}`);
-            } catch {}
-        }
+        setCheckedStateByYear(prev => ({
+            ...prev,
+            [activeYear]: {}
+        }));
+        try {
+            localStorage.removeItem(`tax_checklist_${activeYear}`);
+        } catch {}
+        setConfirmingReset(false);
     };
 
     // Calculate permanent items count
@@ -527,15 +529,35 @@ export default function TaxChecklist({
                         </button>
                     </div>
 
-                    <button
-                        type="button"
-                        onClick={resetCurrentYear}
-                        title={`Reset ${activeYear} annual checked items`}
-                        className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 text-white/40 hover:text-red-400 text-[10px] flex items-center gap-1 transition"
-                    >
-                        <RotateCcw className="size-2.5" />
-                        <span className="hidden sm:inline">Reset</span>
-                    </button>
+                    {confirmingReset ? (
+                        <div className="flex items-center gap-1 bg-red-950/60 border border-red-500/40 rounded px-1.5 py-0.5 text-[10px]">
+                            <span className="text-red-200 whitespace-nowrap">Reset {activeYear}?</span>
+                            <button
+                                type="button"
+                                onClick={resetCurrentYear}
+                                className="px-1.5 py-0.2 rounded bg-red-600 hover:bg-red-500 text-white font-semibold transition"
+                            >
+                                Confirm
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setConfirmingReset(false)}
+                                className="px-1.5 py-0.2 rounded bg-white/10 hover:bg-white/20 text-white/80 transition"
+                            >
+                                Cancel
+                            </button>
+                        </div>
+                    ) : (
+                        <button
+                            type="button"
+                            onClick={() => setConfirmingReset(true)}
+                            title={`Reset ${activeYear} annual checked items`}
+                            className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/10 text-white/40 hover:text-red-400 text-[10px] flex items-center gap-1 transition"
+                        >
+                            <RotateCcw className="size-2.5" />
+                            <span className="hidden sm:inline">Reset</span>
+                        </button>
+                    )}
 
                     <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
                         progressPercent === 100 

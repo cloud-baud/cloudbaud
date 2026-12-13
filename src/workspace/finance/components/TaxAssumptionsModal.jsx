@@ -16,6 +16,7 @@ import {
 import {
   DEFAULT_TAX_ASSUMPTIONS,
   getAssumptionsForYear,
+  hydrateTaxAssumptionsFromSpoke,
   loadTaxAssumptions,
   saveTaxAssumptions
 } from '../data/taxAssumptions';
@@ -26,14 +27,24 @@ export default function TaxAssumptionsModal({ isOpen, onClose, activeYear = 2022
   const [matrix, setMatrix] = useState(() => loadTaxAssumptions());
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [saveSuccessMessage, setSaveSuccessMessage] = useState('');
+  const [confirmingReset, setConfirmingReset] = useState(false);
   const { activePersona } = useViewAs();
 
   useEffect(() => {
-    if (isOpen) {
-      setMatrix(loadTaxAssumptions());
-      setHasUnsavedChanges(false);
-      setSaveSuccessMessage('');
-    }
+    if (!isOpen) return;
+    let cancelled = false;
+    setMatrix(loadTaxAssumptions());
+    setHasUnsavedChanges(false);
+    setSaveSuccessMessage('');
+    setConfirmingReset(false);
+    hydrateTaxAssumptionsFromSpoke().then((merged) => {
+      if (!cancelled && merged) {
+        setMatrix(merged);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -75,11 +86,10 @@ export default function TaxAssumptionsModal({ isOpen, onClose, activeYear = 2022
     }, 4000);
   };
 
-  const handleResetDefaults = () => {
-    if (window.confirm('Reset all assumption rates to official Bank of Canada and IRS benchmarks?')) {
-      setMatrix({ ...DEFAULT_TAX_ASSUMPTIONS });
-      setHasUnsavedChanges(true);
-    }
+  const handleConfirmResetDefaults = () => {
+    setMatrix({ ...DEFAULT_TAX_ASSUMPTIONS });
+    setHasUnsavedChanges(true);
+    setConfirmingReset(false);
   };
 
   return (
@@ -265,13 +275,34 @@ export default function TaxAssumptionsModal({ isOpen, onClose, activeYear = 2022
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              onClick={handleResetDefaults}
-              className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-white/70 hover:text-white border border-white/10 text-xs font-semibold flex items-center gap-1.5 transition"
-            >
-              <RotateCcw className="size-3.5" />
-              <span>Reset to Benchmarks</span>
-            </button>
+            {confirmingReset ? (
+              <div className="flex items-center gap-1.5 bg-red-950/60 border border-red-500/40 rounded-lg px-2.5 py-1">
+                <span className="text-xs text-red-200">Reset all rates to defaults?</span>
+                <button
+                  type="button"
+                  onClick={handleConfirmResetDefaults}
+                  className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-xs font-semibold transition"
+                >
+                  Confirm Reset
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingReset(false)}
+                  className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white/80 text-xs transition"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmingReset(true)}
+                className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-white/70 hover:text-white border border-white/10 text-xs font-semibold flex items-center gap-1.5 transition"
+              >
+                <RotateCcw className="size-3.5" />
+                <span>Reset to Benchmarks</span>
+              </button>
+            )}
 
             <button
               onClick={handleSave}

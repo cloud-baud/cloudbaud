@@ -1,3 +1,5 @@
+import { getTaxAssumptionsMatrix, saveTaxAssumptionsMatrix } from '../api/taxService';
+
 /**
  * Tax Assumptions & Macroeconomic Parameters (2017-2025)
  * Bank of Canada FX, IRS Treasury Rates, Standard Mileage, Home Office Business %
@@ -109,6 +111,32 @@ export function saveTaxAssumptions(matrix) {
     window.dispatchEvent(new CustomEvent('tax-assumptions-updated', { detail: matrix }));
   } catch (err) {
     console.error('Failed to save tax assumptions:', err);
+  }
+  saveTaxAssumptionsMatrix(matrix).catch((err) => {
+    console.debug('Spoke assumptions sync skipped:', err);
+  });
+}
+
+export async function hydrateTaxAssumptionsFromSpoke() {
+  const localCached = loadTaxAssumptions();
+  try {
+    const remoteMatrix = await getTaxAssumptionsMatrix();
+    if (!remoteMatrix || typeof remoteMatrix !== 'object') {
+      return localCached;
+    }
+    const merged = { ...DEFAULT_TAX_ASSUMPTIONS, ...localCached, ...remoteMatrix };
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+    } catch {
+      // Ignore storage quota errors
+    }
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('tax-assumptions-updated', { detail: merged }));
+    }
+    return merged;
+  } catch (err) {
+    console.debug('Failed to hydrate tax assumptions from Spoke:', err);
+    return localCached;
   }
 }
 

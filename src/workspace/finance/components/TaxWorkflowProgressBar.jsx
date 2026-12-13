@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useViewAs } from '../ViewAsContext';
 import { DEFAULT_TAX_YEARS } from '../api/taxYearsService';
+import { getTaxYearLifecycle, saveTaxYearLifecycle } from '../api/taxService';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // WORKFLOW STAGES — 8 Steps of the Tax Filing Lifecycle
@@ -19,11 +20,11 @@ const STAGES = [
     deadline: 'Feb 1',
     owner: 'Jishnu + Deepika',
     checklist: [
-      { id: 'w2', label: 'W-2 from all employers uploaded', done: true },
-      { id: '1099b', label: '1099-B Fidelity ••9414 uploaded', done: true },
+      { id: 'w2', label: 'W-2 from all employers uploaded', done: false },
+      { id: '1099b', label: '1099-B Fidelity ••9414 uploaded', done: false },
       { id: '1099div', label: '1099-DIV uploaded', done: false },
       { id: 'schc', label: 'Schedule C business expense ledger', done: false },
-      { id: '1098', label: '1098 Mortgage Interest', done: true },
+      { id: '1098', label: '1098 Mortgage Interest', done: false },
       { id: 'proptax', label: 'Property tax statements (all 4 properties)', done: false },
     ]
   },
@@ -35,10 +36,10 @@ const STAGES = [
     deadline: 'Feb 15',
     owner: 'CloudBot / AI',
     checklist: [
-      { id: 'parse_w2', label: 'W-2 Box 1 & Box 2 parsed', done: true },
-      { id: 'parse_1099b', label: '1099-B cost basis extracted', done: true },
+      { id: 'parse_w2', label: 'W-2 Box 1 & Box 2 parsed', done: false },
+      { id: 'parse_1099b', label: '1099-B cost basis extracted', done: false },
       { id: 'parse_schc', label: 'Schedule C totals auto-populated', done: false },
-      { id: 'parse_mort', label: 'Mortgage interest auto-populated', done: true },
+      { id: 'parse_mort', label: 'Mortgage interest auto-populated', done: false },
     ]
   },
   {
@@ -49,7 +50,7 @@ const STAGES = [
     deadline: 'Mar 1',
     owner: 'Jishnu',
     checklist: [
-      { id: 'f1040_1a', label: '1040 Line 1a – W2 wages verified', done: true },
+      { id: 'f1040_1a', label: '1040 Line 1a – W2 wages verified', done: false },
       { id: 'f1040_7', label: '1040 Line 7 – Cap gains confirmed', done: false },
       { id: 'fschc_net', label: 'Sched C net profit/loss confirmed', done: false },
       { id: 'fschd', label: 'Schedule D reconciled with 1099-B', done: false },
@@ -123,12 +124,9 @@ const STAGES = [
   },
 ];
 
-// Which stage index is currently "active"
-const ACTIVE_STAGE = 3; // 0-indexed → CPA Audit
-
-function getStageStatus(index) {
-  if (index < ACTIVE_STAGE) return 'done';
-  if (index === ACTIVE_STAGE) return 'active';
+function getStageStatus(index, activeStage) {
+  if (index < activeStage) return 'done';
+  if (index === activeStage) return 'active';
   return 'upcoming';
 }
 
@@ -138,10 +136,69 @@ function getStageStatus(index) {
 export default function TaxWorkflowProgressBar({ year = 2020, years = DEFAULT_TAX_YEARS, onYearChange, onOpenDocCollection }) {
   const [openStageId, setOpenStageId] = useState(null);
   const [showPeopleDropdown, setShowPeopleDropdown] = useState(false);
+  const [activeStage, setActiveStage] = useState(0);
+  const [checklistState, setChecklistState] = useState({});
   const flyoutRef = useRef(null);
 
   const { personas, activePersona, setViewAs } = useViewAs();
-  const overallPct = Math.round((ACTIVE_STAGE / (STAGES.length - 1)) * 100);
+  const overallPct = Math.round((activeStage / (STAGES.length - 1)) * 100);
+
+  // Hydrate per-year lifecycle stage & checklist from localStorage cache + Spoke saas.entities
+  useEffect(() => {
+    let cancelled = false;
+    const cacheKey = `cloudbaud_tax_lifecycle_${year}`;
+    let cached = null;
+    try {
+      const raw = localStorage.getItem(cacheKey);
+      if (raw) cached = JSON.parse(raw);
+    } catch {
+      cached = null;
+    }
+    setActiveStage(Number.isFinite(Number(cached?.activeStage)) ? Number(cached.activeStage) : 0);
+    setChecklistState(cached?.checklist && typeof cached.checklist === 'object' ? cached.checklist : {});
+
+    getTaxYearLifecycle(year).then((remote) => {
+      if (cancelled || !remote) return;
+      const nextStage = Number.isFinite(Number(remote.activeStage)) ? Number(remote.activeStage) : 0;
+      const nextChecklist = remote.checklist && typeof remote.checklist === 'object' ? remote.checklist : {};
+      setActiveStage(nextStage);
+      setChecklistState(nextChecklist);
+      try {
+        localStorage.setItem(cacheKey, JSON.stringify({ activeStage: nextStage, checklist: nextChecklist }));
+      } catch {
+        // Ignore storage quota errors
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [year]);
+
+  const persistLifecycle = (nextStage, nextChecklist) => {
+    const cacheKey = `cloudbaud_tax_lifecycle_${year}`;
+    try {
+      localStorage.setItem(cacheKey, JSON.stringify({ activeStage: nextStage, checklist: nextChecklist }));
+    } catch {
+      // Ignore storage quota errors
+    }
+    saveTaxYearLifecycle(year, { activeStage: nextStage, checklist: nextChecklist }).catch((err) => {
+      console.debug('Spoke lifecycle sync skipped:', err);
+    });
+  };
+
+  const handleToggleChecklistItem = (itemId) => {
+    setChecklistState((prev) => {
+      const nextChecklist = { ...prev, [itemId]: !prev[itemId] };
+      persistLifecycle(activeStage, nextChecklist);
+      return nextChecklist;
+    });
+  };
+
+  const handleSetActiveStage = (stageIndex) => {
+    setActiveStage(stageIndex);
+    persistLifecycle(stageIndex, checklistState);
+  };
 
   // Close flyouts on outside click
   useEffect(() => {
@@ -185,10 +242,10 @@ export default function TaxWorkflowProgressBar({ year = 2020, years = DEFAULT_TA
 
         {/* Stages */}
         {STAGES.map((stage, i) => {
-          const status = getStageStatus(i);
+          const status = getStageStatus(i, activeStage);
           const Icon = stage.icon;
           const isOpen = openStageId === stage.id;
-          const checkDone = stage.checklist.filter(c => c.done).length;
+          const checkDone = stage.checklist.filter(c => Boolean(checklistState[c.id])).length;
           const checkTotal = stage.checklist.length;
           const isDue = status === 'active';
           const isPast = status === 'done';
@@ -356,8 +413,9 @@ export default function TaxWorkflowProgressBar({ year = 2020, years = DEFAULT_TA
       {openStageId && (() => {
         const stage = STAGES.find(s => s.id === openStageId);
         if (!stage) return null;
-        const status = getStageStatus(STAGES.indexOf(stage));
-        const doneCount = stage.checklist.filter(c => c.done).length;
+        const stageIndex = STAGES.indexOf(stage);
+        const status = getStageStatus(stageIndex, activeStage);
+        const doneCount = stage.checklist.filter(c => Boolean(checklistState[c.id])).length;
 
         return (
           <div className="absolute top-full left-0 right-0 z-50 bg-[#0d1525] border border-white/15 shadow-2xl shadow-black/60">
@@ -391,6 +449,15 @@ export default function TaxWorkflowProgressBar({ year = 2020, years = DEFAULT_TA
                 <div className="text-[11px] text-white/50">
                   {doneCount}/{stage.checklist.length} done
                 </div>
+                {stageIndex !== activeStage && (
+                  <button
+                    type="button"
+                    onClick={() => handleSetActiveStage(stageIndex)}
+                    className="px-2.5 py-1 rounded bg-blue-600/30 hover:bg-blue-600 text-blue-200 hover:text-white border border-blue-500/40 text-[11px] font-semibold transition cursor-pointer"
+                  >
+                    Set as Active Stage
+                  </button>
+                )}
                 <button
                   onClick={() => setOpenStageId(null)}
                   className="p-1 rounded hover:bg-white/10 text-white/40 hover:text-white transition"
@@ -402,27 +469,32 @@ export default function TaxWorkflowProgressBar({ year = 2020, years = DEFAULT_TA
 
             {/* Checklist Items */}
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-0 divide-x divide-y divide-white/5">
-              {stage.checklist.map((item) => (
-                <div
-                  key={item.id}
-                  className={`flex items-start gap-2.5 px-4 py-3 transition ${
-                    item.done ? 'opacity-60' : 'hover:bg-white/[0.03]'
-                  }`}
-                >
-                  <div className={`mt-0.5 size-4 rounded border flex items-center justify-center shrink-0 ${
-                    item.done
-                      ? 'bg-emerald-500/20 border-emerald-500/50'
-                      : 'border-white/20 bg-white/5'
-                  }`}>
-                    {item.done && <CheckCircle2 className="size-3 text-emerald-400" />}
-                  </div>
-                  <span className={`text-[12px] leading-snug ${
-                    item.done ? 'line-through text-white/30' : 'text-white/80'
-                  }`}>
-                    {item.label}
-                  </span>
-                </div>
-              ))}
+              {stage.checklist.map((item) => {
+                const isChecked = Boolean(checklistState[item.id]);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleToggleChecklistItem(item.id)}
+                    className={`flex items-start gap-2.5 px-4 py-3 text-left transition cursor-pointer ${
+                      isChecked ? 'opacity-65' : 'hover:bg-white/[0.03]'
+                    }`}
+                  >
+                    <div className={`mt-0.5 size-4 rounded border flex items-center justify-center shrink-0 ${
+                      isChecked
+                        ? 'bg-emerald-500/20 border-emerald-500/50'
+                        : 'border-white/20 bg-white/5'
+                    }`}>
+                      {isChecked && <CheckCircle2 className="size-3 text-emerald-400" />}
+                    </div>
+                    <span className={`text-[12px] leading-snug ${
+                      isChecked ? 'line-through text-white/30' : 'text-white/80'
+                    }`}>
+                      {item.label}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
 
             {/* Mini progress bar & action button in flyout */}

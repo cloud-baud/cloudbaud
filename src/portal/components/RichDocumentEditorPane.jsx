@@ -490,7 +490,7 @@ export default function RichDocumentEditorPane({
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
               <span
-                className="px-2 py-1 font-mono border-x min-w-[44px] text-center"
+                className="px-2 py-1 font-mono border-x min-w-11 text-center"
                 style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               >
                 {zoom}%
@@ -913,7 +913,8 @@ export default function RichDocumentEditorPane({
                     suppressContentEditableWarning
                     onInput={handleWordInput}
                     data-placeholder="Type or paste formatted job description content here, or click Upload JD..."
-                    className="jd-rich-doc min-h-[460px] text-sm focus:outline-none empty:before:content-[attr(data-placeholder)] empty:before:opacity-50"
+                    className="jd-rich-doc text-sm focus:outline-none empty:before:content-[attr(data-placeholder)] empty:before:opacity-50"
+                    style={{ minHeight: '460px' }}
                   />
                 ) : htmlState ? (
                   <div
@@ -960,8 +961,9 @@ export default function RichDocumentEditorPane({
                     value={mdState}
                     onChange={(e) => handleMarkdownChange(e.target.value)}
                     placeholder="# Role Title&#10;&#10;## Responsibilities&#10;- Design enterprise AI architectures..."
-                    className="w-full min-h-[520px] rounded-lg border p-4 font-mono text-xs leading-relaxed focus:outline-none resize-y"
+                    className="w-full rounded-lg border p-4 font-mono text-xs leading-relaxed focus:outline-none resize-y"
                     style={{
+                      minHeight: '520px',
                       background: 'var(--bg-secondary)',
                       borderColor: 'var(--border)',
                       color: 'var(--text-primary)',
@@ -990,8 +992,9 @@ export default function RichDocumentEditorPane({
                     value={htmlState}
                     onChange={(e) => handleHtmlChange(e.target.value)}
                     placeholder="<h1>Role Title</h1>&#10;<p>Paste or edit sanitized HTML...</p>"
-                    className="w-full min-h-[520px] rounded-lg border p-4 font-mono text-xs leading-relaxed focus:outline-none resize-y"
+                    className="w-full rounded-lg border p-4 font-mono text-xs leading-relaxed focus:outline-none resize-y"
                     style={{
+                      minHeight: '520px',
                       background: 'var(--bg-secondary)',
                       borderColor: 'var(--border)',
                       color: 'var(--text-primary)',
@@ -1023,8 +1026,9 @@ export default function RichDocumentEditorPane({
                     value={textState}
                     onChange={(e) => handlePlainTextChange(e.target.value)}
                     placeholder="Paste or edit plain text job description..."
-                    className="w-full min-h-[520px] rounded-lg border p-4 font-mono text-xs leading-relaxed focus:outline-none resize-y"
+                    className="w-full rounded-lg border p-4 font-mono text-xs leading-relaxed focus:outline-none resize-y"
                     style={{
+                      minHeight: '520px',
                       background: 'var(--bg-secondary)',
                       borderColor: 'var(--border)',
                       color: 'var(--text-primary)',

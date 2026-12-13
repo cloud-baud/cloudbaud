@@ -17,6 +17,7 @@ import {
 import {
   NAV_UPDATED_EVENT,
   createEntity,
+  detectWorkspaceFromPath,
   formatUbiDisplay,
   readEntities,
   readNavContext,
@@ -229,12 +230,14 @@ export default function SynolicSectionView() {
   const [editSavedMsg, setEditSavedMsg] = useState('');
   const [copiedEditError, setCopiedEditError] = useState(false);
 
+  const activeWorkspaceSlug = detectWorkspaceFromPath(location.pathname);
+
   useEffect(() => {
     let active = true;
     const loadNav = async () => {
       setNavLoading(true);
       try {
-        const ctx = await readNavContext();
+        const ctx = await readNavContext({ workspaceSlug: activeWorkspaceSlug });
         if (active) setNavItems(ctx.items || []);
       } finally {
         if (active) setNavLoading(false);
@@ -246,7 +249,7 @@ export default function SynolicSectionView() {
       active = false;
       window.removeEventListener(NAV_UPDATED_EVENT, loadNav);
     };
-  }, []);
+  }, [activeWorkspaceSlug]);
 
   const currentPath = normalizePath(location.pathname);
 
@@ -564,7 +567,7 @@ export default function SynolicSectionView() {
 
   // Normalize workspace-prefixed & friendly-slug URLs (e.g. /collaboration/sc-bootcamp/curriculum/backlog/sprints)
   const wsPrefixMatch = currentPath.match(/^\/collaboration\/([a-z0-9][a-z0-9_-]{1,63})(\/.*)?$/i);
-  const RESERVED_SEGMENTS = new Set(['engineering', 'curriculum', 'finance', 'sales-marketing', 'operations', 'settings', 'inbox', 'directory', 'people', 'teams', 'consulting', 'sites']);
+  const RESERVED_SEGMENTS = new Set(['home', 'calendar', 'engineering', 'curriculum', 'finance', 'sales-marketing', 'operations', 'settings', 'inbox', 'directory', 'people', 'teams', 'consulting', 'sites']);
   const urlWorkspaceSlug =
     wsPrefixMatch && !RESERVED_SEGMENTS.has(wsPrefixMatch[1].toLowerCase())
       ? wsPrefixMatch[1].toLowerCase()
@@ -577,12 +580,21 @@ export default function SynolicSectionView() {
     canonicalSubPath.startsWith('/collaboration/engineering/backlog/') ||
     canonicalSubPath === '/collaboration/operations/backlog' ||
     canonicalSubPath.startsWith('/collaboration/operations/backlog/') ||
+    canonicalSubPath === '/collaboration/home/tasks' ||
+    canonicalSubPath === '/collaboration/tasks' ||
+    String(activeNode?.nav_key || '') === 'l3_home_tasks' ||
     String(activeNode?.nav_key || '') === 'app_backlog' ||
     String(activeNode?.nav_key || '').startsWith('l3_backlog_') ||
     String(activeNode?.nav_key || '').startsWith('l4_backlog_');
 
   if (isEngineeringBacklog) {
-    return <BacklogWorkspace pathname={currentPath} activeNode={activeNode} />;
+    return (
+      <BacklogWorkspace
+        pathname={currentPath}
+        activeNode={activeNode}
+        workspaceSlug={urlWorkspaceSlug || viewAs?.workspace || null}
+      />
+    );
   }
 
   // SC Education (Contract C6951) tailored workspaces ONLY when an SC workspace (sc-*) is active in URL or View As

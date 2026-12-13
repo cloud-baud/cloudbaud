@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
+import { getViewAsHeaders } from '@/shared/lib/viewAs';
 import { supabase } from '@/shared/lib/supabase';
 
 function iconForNavKey(navKey, label) {
@@ -86,7 +87,10 @@ export default function HomeL3Rail({
     const fetchWorkspaceMembers = async () => {
       if (!activeWorkspace) return [];
       try {
-        const headers = {};
+        const headers = {
+          'X-Synolic-Workspace': activeWorkspace,
+          ...getViewAsHeaders(),
+        };
         if (user) {
           const { data } = await supabase.auth.getSession();
           const token = data?.session?.access_token;
@@ -94,7 +98,7 @@ export default function HomeL3Rail({
         }
         const res = await fetch(
           `/api/entities?kind=workspace_members&workspace=${encodeURIComponent(activeWorkspace)}`,
-          { headers, credentials: 'omit' }
+          { headers, credentials: 'omit', cache: 'no-store' }
         );
         if (!res.ok) return [];
         const json = await res.json();
@@ -263,8 +267,9 @@ export default function HomeL3Rail({
             <button
               type="button"
               onClick={() => setShowCreateMenu((v) => !v)}
-              className="flex-1 h-9 px-3 rounded-lg font-semibold text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+              className="flex-1 h-9 px-3 rounded-lg font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
               style={{
+                fontSize: 'var(--font-l3-size, 13px)',
                 background: 'var(--accent)',
                 color: 'var(--accent-fg, #ffffff)',
               }}
@@ -278,8 +283,9 @@ export default function HomeL3Rail({
         {/* Inline Quick-Create Menu (zero modals) */}
         {!isRecruiterView && showCreateMenu && (
           <div
-            className="rounded-lg border p-1.5 space-y-1 text-xs"
+            className="rounded-lg border p-1.5 space-y-1"
             style={{
+              fontSize: 'var(--font-l3-size, 13px)',
               borderColor: 'color-mix(in srgb, currentColor 16%, transparent)',
               background: 'color-mix(in srgb, currentColor 6%, transparent)',
             }}
@@ -313,7 +319,7 @@ export default function HomeL3Rail({
           <div className="space-y-1">
             <div
               className="px-1.5 pb-1 font-semibold"
-              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
+              style={{ fontSize: 'var(--font-meta-size, 10px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
             >
               Overview
             </div>
@@ -327,7 +333,7 @@ export default function HomeL3Rail({
                   className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
                   style={
                     active
-                      ? { fontSize: 'var(--font-l3-size, 13px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
+                      ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
                       : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
                   }
                 >
@@ -344,7 +350,7 @@ export default function HomeL3Rail({
           <div className="space-y-1 pt-1">
             <div
               className="px-1.5 pb-1 font-semibold"
-              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
+              style={{ fontSize: 'var(--font-meta-size, 10px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
             >
               {homeL3Shortcuts.find((s) => s.section)?.section ||
                 (isRecruiterView ? 'Application' : 'Workspace')}
@@ -359,7 +365,7 @@ export default function HomeL3Rail({
                   className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
                   style={
                     active
-                      ? { fontSize: 'var(--font-l3-size, 13px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
+                      ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
                       : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
                   }
                 >
@@ -383,7 +389,7 @@ export default function HomeL3Rail({
         <div className="space-y-1">
           <div
             className="px-1.5 pb-1 font-semibold"
-            style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
+            style={{ fontSize: 'var(--font-meta-size, 10px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
           >
             {isRecruiterView ? 'Workspace' : 'Favorites'}
           </div>
@@ -408,12 +414,14 @@ export default function HomeL3Rail({
                   className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
                   style={
                     activeWorkspace === w.slug
-                      ? { fontSize: 'var(--font-l3-size, 13px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
+                      ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
                       : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
                   }
                 >
                   <Users className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{w.name || w.slug}</span>
+                  <span className="truncate">
+                    {activeWorkspace === w.slug && w.l3_label ? w.l3_label : (w.name || w.slug)}
+                  </span>
                 </Link>
               ))}
           {(workspaces.filter((w) => w.workspace_kind === 'job_application').length > 0
@@ -431,7 +439,7 @@ export default function HomeL3Rail({
                   className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
                   style={
                     active
-                      ? { fontSize: 'var(--font-l3-size, 13px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
+                      ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
                       : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
                   }
                 >
@@ -446,24 +454,24 @@ export default function HomeL3Rail({
           <div className="space-y-1.5 pt-1">
             <div
               className="px-1.5 pb-1 font-semibold"
-              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
+              style={{ fontSize: 'var(--font-meta-size, 10px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
             >
               Contact Details
             </div>
             <a
               href="mailto:jish.nath@cloudbaud.com"
-              className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
-              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
+              className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium hover:opacity-90"
+              style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
             >
-              <Mail className="w-3.5 h-3.5 shrink-0" />
+              <Mail className="w-4 h-4 shrink-0" />
               <span className="truncate">jish.nath@cloudbaud.com</span>
             </a>
             <a
               href="tel:+14257492101"
-              className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
-              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
+              className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium hover:opacity-90"
+              style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
             >
-              <Phone className="w-3.5 h-3.5 shrink-0" />
+              <Phone className="w-4 h-4 shrink-0" />
               <span className="truncate">+1 (425) 749-2101</span>
             </a>
             {(() => {
@@ -483,14 +491,14 @@ export default function HomeL3Rail({
                   {linkedinHref ? (
                     <Link
                       to={linkedinHref}
-                      className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
+                      className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium hover:opacity-90"
                       style={
                         linkedinActive
-                          ? { fontSize: 'var(--font-l4-size, 12px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
-                          : { fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }
+                          ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
+                          : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
                       }
                     >
-                      <Linkedin className="w-3.5 h-3.5 shrink-0" />
+                      <Linkedin className="w-4 h-4 shrink-0" />
                       <span className="truncate">linkedin.com/in/jishnunath</span>
                     </Link>
                   ) : (
@@ -498,24 +506,24 @@ export default function HomeL3Rail({
                       href="https://www.linkedin.com/in/jishnunath"
                       target="_blank"
                       rel="noreferrer"
-                      className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
-                      style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
+                      className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium hover:opacity-90"
+                      style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
                     >
-                      <Linkedin className="w-3.5 h-3.5 shrink-0" />
+                      <Linkedin className="w-4 h-4 shrink-0" />
                       <span className="truncate">linkedin.com/in/jishnunath</span>
                     </a>
                   )}
                   {githubHref ? (
                     <Link
                       to={githubHref}
-                      className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
+                      className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium hover:opacity-90"
                       style={
                         githubActive
-                          ? { fontSize: 'var(--font-l4-size, 12px)', background: 'var(--accent-soft)', color: 'var(--accent)' }
-                          : { fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }
+                          ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
+                          : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
                       }
                     >
-                      <Github className="w-3.5 h-3.5 shrink-0" />
+                      <Github className="w-4 h-4 shrink-0" />
                       <span className="truncate">github.com/jishnunath</span>
                     </Link>
                   ) : (
@@ -523,10 +531,10 @@ export default function HomeL3Rail({
                       href="https://github.com/jishnunath"
                       target="_blank"
                       rel="noreferrer"
-                      className="flex items-center gap-2 px-2 py-1 rounded-md font-medium hover:opacity-90"
-                      style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 78%, transparent)' }}
+                      className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium hover:opacity-90"
+                      style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
                     >
-                      <Github className="w-3.5 h-3.5 shrink-0" />
+                      <Github className="w-4 h-4 shrink-0" />
                       <span className="truncate">github.com/jishnunath</span>
                     </a>
                   )}
@@ -534,10 +542,10 @@ export default function HomeL3Rail({
               );
             })()}
             <div
-              className="flex items-center gap-2 px-2 py-1 rounded-md font-medium"
-              style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 65%, transparent)' }}
+              className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
+              style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 65%, transparent)' }}
             >
-              <MapPin className="w-3.5 h-3.5 shrink-0" />
+              <MapPin className="w-4 h-4 shrink-0" />
               <span className="truncate">Bellevue, WA (US Citizen)</span>
             </div>
           </div>
@@ -547,12 +555,13 @@ export default function HomeL3Rail({
         <div className="space-y-1 pt-1">
           <div
             className="px-1.5 pb-1 font-semibold flex items-center justify-between gap-2"
-            style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
+            style={{ fontSize: 'var(--font-meta-size, 10px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
           >
             <span>People</span>
             <span
-              className="px-1.5 py-0.5 rounded text-[10px] font-mono"
+              className="px-1.5 py-0.5 rounded font-mono"
               style={{
+                fontSize: 'var(--font-meta-size, 10px)',
                 background: 'color-mix(in srgb, currentColor 10%, transparent)',
                 color: 'color-mix(in srgb, currentColor 70%, transparent)',
               }}
@@ -562,8 +571,8 @@ export default function HomeL3Rail({
           </div>
           {displayPeople.length === 0 ? (
             <div
-              className="px-2 py-1 text-xs"
-              style={{ color: 'color-mix(in srgb, currentColor 55%, transparent)' }}
+              className="px-2 py-1"
+              style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 55%, transparent)' }}
             >
               No workspace collaborators yet
             </div>
@@ -575,8 +584,9 @@ export default function HomeL3Rail({
               const rowContent = (
                 <>
                   <span
-                    className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-semibold shrink-0"
+                    className="w-6 h-6 rounded-full flex items-center justify-center font-semibold shrink-0"
                     style={{
+                      fontSize: 'var(--font-meta-size, 10px)',
                       background: 'color-mix(in srgb, currentColor 16%, transparent)',
                       color: 'color-mix(in srgb, currentColor 90%, transparent)',
                     }}
@@ -586,8 +596,9 @@ export default function HomeL3Rail({
                   <span className="truncate flex-1 min-w-0">{label}</span>
                   {badgeLabel && (
                     <span
-                      className="px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0"
+                      className="px-1.5 py-0.5 rounded font-medium shrink-0"
                       style={{
+                        fontSize: 'var(--font-meta-size, 10px)',
                         background:
                           badge === 'invited'
                             ? 'var(--accent-soft)'
@@ -607,8 +618,8 @@ export default function HomeL3Rail({
                 <div
                   key={p.id}
                   title={p.email ? `${label} (${p.email})` : label}
-                  className="flex items-center gap-2 px-2 py-1 rounded-md font-medium"
-                  style={{ fontSize: 'var(--font-l4-size, 12px)', color: 'color-mix(in srgb, currentColor 80%, transparent)' }}
+                  className="flex items-center gap-2 px-2 py-1.5 rounded-md font-medium"
+                  style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
                 >
                   {rowContent}
                 </div>

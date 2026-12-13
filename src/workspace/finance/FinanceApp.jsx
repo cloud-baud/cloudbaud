@@ -1,25 +1,28 @@
 import React from 'react';
-import { Routes, Route } from 'react-router-dom';
+import { Routes, Route, useParams } from 'react-router-dom';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import FinanceThreePane from './FinanceThreePane';
+import FinanceHomePage from './FinanceHomePage';
 import WorkspaceFinanceDashboard from './WorkspaceFinanceDashboard';
 import TaxDashboard from './TaxDashboard';
 import Accounting from './Accounting';
 import Bookkeeping from './Bookkeeping';
 import BharatBooksFinanceView from './BharatBooksFinanceView';
 import InvitePage from './pages/InvitePage';
-import SynolicSectionView from '../collaboration/SynolicSectionView';
 
 const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
 
 // Relative routes: mounted at /collaboration/finance/* in the portal
 // (and at /finance/* on the standalone finance host).
 export default function FinanceApp() {
-  const { effectiveRoles } = useAuth();
+  const { workspaceSlug } = useParams();
+  const { effectiveRoles, viewAs } = useAuth();
   const isEffectiveAdmin = (effectiveRoles || []).some((r) =>
     ADMIN_ROLES.has(String(r || '').toLowerCase())
   );
-  const DefaultFinanceView = isEffectiveAdmin ? FinanceThreePane : WorkspaceFinanceDashboard;
+  const activeWorkspace = String(workspaceSlug || viewAs?.workspace || '').toLowerCase();
+  const isScWorkspace = activeWorkspace.startsWith('sc-');
+  const DefaultFinanceView = isScWorkspace ? WorkspaceFinanceDashboard : FinanceHomePage;
 
   return (
     <Routes>
@@ -28,7 +31,17 @@ export default function FinanceApp() {
       <Route path="billing" element={<WorkspaceFinanceDashboard />} />
       <Route path="billing/*" element={<WorkspaceFinanceDashboard />} />
       <Route path="subscriptions/*" element={<WorkspaceFinanceDashboard />} />
-      <Route path="taxes" element={isEffectiveAdmin ? <FinanceThreePane /> : <WorkspaceFinanceDashboard />} />
+      <Route
+        path="taxes"
+        element={isScWorkspace && !isEffectiveAdmin ? <WorkspaceFinanceDashboard /> : <FinanceThreePane />}
+      />
+      <Route
+        path="taxes/*"
+        element={isScWorkspace && !isEffectiveAdmin ? <WorkspaceFinanceDashboard /> : <FinanceThreePane />}
+      />
+      <Route path="expenses" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" />} />
+      <Route path="expenses/*" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" />} />
+      <Route path="india-expenses/*" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" />} />
       <Route path="accounting" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="chart" />} />
       <Route path="accounting/:area" element={<BharatBooksFinanceView defaultModule="accounting" />} />
       <Route path="accounting/:area/:filter" element={<BharatBooksFinanceView defaultModule="accounting" />} />

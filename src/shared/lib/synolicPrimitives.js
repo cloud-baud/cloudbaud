@@ -1,9 +1,22 @@
 import { supabaseHub } from './supabase';
 import { APP_SLUG, APP_DOMAIN } from './appConfig';
 import { getViewAsHeaders } from './viewAs';
+export {
+  MOBILE_SHELL_SCREEN_SLUG,
+  DEFAULT_MOBILE_SHELL_SPEC,
+  extractMobileShellSpecFromEntity,
+  resolveMobileShellSpec,
+} from 'synolic.core/blueprints';
 
 export const NAV_UPDATED_EVENT = 'synolic:nav_updated';
 export const L4_COUNTS_EVENT = 'synolic:l4_counts';
+export const WSR_LIST_UPDATED_EVENT = 'synolic:wsr_list_updated';
+
+export function notifyWsrListUpdated(detail = {}) {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(WSR_LIST_UPDATED_EVENT, { detail }));
+  }
+}
 export const TOPBAR_BRAND_SCREEN_SLUG = 'component-topbar-brand';
 export const DEFAULT_TOPBAR_SEARCH_SPEC = {
   widthPx: 220,
@@ -49,7 +62,46 @@ export function extractTopbarSearchSpec(screen) {
   };
 }
 
+const NAV_CACHE_TTL_MS = 45_000;
+const NAV_CACHE_MAX = 60;
+const SESSION_META_TTL_MS = 5 * 60_000;
+const navContextCache = new Map();
+const inflightNavRequests = new Map();
+let navCacheGeneration = 0;
+let avatarPolicyCache = null;
+let inflightAvatarPolicy = null;
+let appBrandingCache = null;
+let inflightAppBranding = null;
+let navListenersAttached = false;
+
+export function invalidateNavCache() {
+  navCacheGeneration += 1;
+  navContextCache.clear();
+}
+
+function invalidateAllPrimitivesCache() {
+  invalidateNavCache();
+  avatarPolicyCache = null;
+  appBrandingCache = null;
+}
+
+function ensureNavCacheListeners() {
+  if (navListenersAttached || typeof window === 'undefined') return;
+  navListenersAttached = true;
+  window.addEventListener('synolic:primitives-updated', invalidateAllPrimitivesCache);
+  if (typeof supabaseHub?.auth?.onAuthStateChange === 'function') {
+    supabaseHub.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT' || event === 'USER_UPDATED') {
+        invalidateAllPrimitivesCache();
+      }
+    });
+  }
+}
+
+ensureNavCacheListeners();
+
 export function notifyNavUpdated() {
+  invalidateNavCache();
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(NAV_UPDATED_EVENT));
   }
@@ -99,6 +151,7 @@ export function computeNavHref(row, byNavKey, workspaceSlug = null) {
 
   const landing = String(data.landing_page || data.href || '').trim();
   if (landing) {
+    if (/^https?:\/\//i.test(landing)) return landing;
     if (landing === '/') return base;
     if (landing === '/settings' || landing.startsWith('/settings/')) return landing;
     if (landing === '/apply' || landing.startsWith('/apply/')) return landing;
@@ -259,6 +312,7 @@ function normalizeNavRows(rows, { pin = true, workspaceSlug = null } = {}) {
       const level = Number(data.level ?? 1);
       const rank = Number(data.rank ?? data.sort_order ?? 100);
       const navKey = String(data.nav_key || row.slug || '');
+      const href = computeNavHref(row, byNavKey, workspaceSlug);
       return {
         id: row.id,
         nav_key: navKey,
@@ -273,7 +327,9 @@ function normalizeNavRows(rows, { pin = true, workspaceSlug = null } = {}) {
         icon: data.icon || null,
         roles: Array.isArray(data.roles) ? data.roles : [],
         landing_page: data.landing_page ? String(data.landing_page) : null,
-        href: computeNavHref(row, byNavKey, workspaceSlug),
+        href,
+        is_external: Boolean(data.open_in_new_tab || data.external_url || /^https?:\/\//i.test(href)),
+        pin_in_l2_all_domains: Boolean(data.pin_in_l2_all_domains),
         is_placeholder: Boolean(data.is_placeholder),
         data,
       };
@@ -289,7 +345,7 @@ async function getBearerToken() {
 }
 
 const RESERVED_COLLAB_SEGMENTS = new Set([
-  'engineering', 'curriculum', 'finance', 'sales-marketing', 'operations',
+  'home', 'engineering', 'curriculum', 'finance', 'sales-marketing', 'operations',
   'settings', 'inbox', 'calendar', 'directory', 'people', 'teams', 'consulting', 'sites',
 ]);
 
@@ -306,40 +362,105 @@ export function detectWorkspaceFromPath(pathname) {
 /**
  * Reads role-filtered canonical nav_item primitives from Spoke saas.entities via /api/nav.
  */
-export async function readNavContext({ includeAll = false, workspaceSlug = null } = {}) {
+export async function readNavContext({ includeAll = false, workspaceSlug = null, forceRefresh = false } = {}) {
   const token = await getBearerToken();
   if (!token) {
-    return { items: [], user: null, source: 'unauthenticated' };
+    return { items: [], user: null, source: 'unauthenticated', topbarScreen: null, mobileShellScreen: null };
   }
 
   const urlWs = includeAll ? null : (workspaceSlug || detectWorkspaceFromPath());
   const qs = includeAll ? '?includeAll=1' : '';
-  const res = await fetch(`/api/nav${qs}`, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      ...(includeAll ? {} : getViewAsHeaders()),
-      ...(urlWs ? { 'X-Synolic-Workspace': urlWs } : {}),
-    },
-    credentials: 'omit',
-    cache: 'no-store',
-  });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok || json?.ok === false) {
-    console.warn('[synolicPrimitives] Failed to load /api/nav:', json?.error || `HTTP ${res.status}`);
-    return { items: [], user: json?.user || null, source: json?.source || 'error', error: json?.error };
+  const viewAsHeaders = includeAll ? {} : getViewAsHeaders();
+  const viewAsKey = Object.keys(viewAsHeaders)
+    .sort()
+    .map((k) => `${k.toLowerCase()}=${String(viewAsHeaders[k] ?? '')}`)
+    .join('&');
+  const tokenFp = `${token.length}:${token.slice(-16)}`;
+  const cacheKey = `${includeAll ? 'all' : 'scoped'}|${urlWs || ''}|${viewAsKey}|${tokenFp}`;
+
+  if (!forceRefresh) {
+    const cached = navContextCache.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
+      return { ...cached.value, items: [...cached.value.items] };
+    }
+    if (cached) navContextCache.delete(cacheKey);
+
+    const inflight = inflightNavRequests.get(cacheKey);
+    if (inflight) {
+      const ctx = await inflight;
+      return { ...ctx, items: [...ctx.items] };
+    }
   }
 
-  const activeWorkspace = !includeAll ? (json.activeWorkspace || json.viewAs?.workspace || urlWs || null) : null;
-  return {
-    // Admin editor (includeAll) sees only real stored rows; the live shell always gets pinned nodes.
-    items: normalizeNavRows(json.items, { pin: !includeAll, workspaceSlug: activeWorkspace }),
-    user: json.user || null,
-    viewAs: json.viewAs || null,
-    activeWorkspace,
-    workspaceTargetRole: json.workspaceTargetRole || null,
-    topbarScreen: json.topbarScreen || null,
-    source: json.source || 'saas.entities',
-  };
+  const startGen = navCacheGeneration;
+  const reqPromise = (async () => {
+    const res = await fetch(`/api/nav${qs}`, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        ...viewAsHeaders,
+        ...(urlWs ? { 'X-Synolic-Workspace': urlWs } : {}),
+      },
+      credentials: 'omit',
+      cache: 'no-store',
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json?.ok === false) {
+      console.warn('[synolicPrimitives] Failed to load /api/nav:', json?.error || `HTTP ${res.status}`);
+      return {
+        items: [],
+        user: json?.user || null,
+        source: json?.source || 'error',
+        status: res.status,
+        code: json?.code || null,
+        error: json?.error || `HTTP ${res.status}`,
+        navMode: json?.navMode || 'inherit',
+        navAppSlug: json?.navAppSlug || null,
+        topbarScreen: null,
+        mobileShellScreen: null,
+      };
+    }
+
+    const activeWorkspace = !includeAll ? (json.activeWorkspace || json.viewAs?.workspace || urlWs || null) : null;
+    const result = {
+      // Admin editor (includeAll) sees only real stored rows; the live shell always gets pinned nodes.
+      items: normalizeNavRows(json.items, { pin: !includeAll, workspaceSlug: activeWorkspace }),
+      user: json.user || null,
+      viewAs: json.viewAs || null,
+      activeWorkspace,
+      workspaceTargetRole: json.workspaceTargetRole || null,
+      topbarScreen: json.topbarScreen || null,
+      mobileShellScreen: json.mobileShellScreen || null,
+      source: json.source || 'saas.entities',
+      status: res.status,
+      code: null,
+      navMode: json.navMode || 'inherit',
+      navAppSlug: json.navAppSlug || null,
+    };
+
+    if (startGen === navCacheGeneration) {
+      const now = Date.now();
+      if (navContextCache.size >= NAV_CACHE_MAX) {
+        for (const [k, v] of navContextCache.entries()) {
+          if (now >= v.expiresAt) navContextCache.delete(k);
+        }
+        while (navContextCache.size >= NAV_CACHE_MAX) {
+          const oldestKey = navContextCache.keys().next().value;
+          if (oldestKey === undefined) break;
+          navContextCache.delete(oldestKey);
+        }
+      }
+      navContextCache.set(cacheKey, { value: result, expiresAt: now + NAV_CACHE_TTL_MS });
+    }
+    return result;
+  })().finally(() => {
+    if (inflightNavRequests.get(cacheKey) === reqPromise) {
+      inflightNavRequests.delete(cacheKey);
+    }
+  });
+
+  inflightNavRequests.set(cacheKey, reqPromise);
+  const ctx = await reqPromise;
+  return { ...ctx, items: [...ctx.items] };
 }
 
 /**
@@ -385,51 +506,88 @@ export async function readMappedConfigRows(sourceSchema, sourceTable) {
 /**
  * Reads the avatar menu policy (shell.avatar_menu) from Hub udm.policies.
  */
-export async function readAvatarMenuPolicy() {
+export async function readAvatarMenuPolicy({ forceRefresh = false } = {}) {
+  if (!forceRefresh && avatarPolicyCache && Date.now() < avatarPolicyCache.expiresAt) {
+    return { items: [...avatarPolicyCache.value.items] };
+  }
+  if (!forceRefresh && inflightAvatarPolicy) {
+    const res = await inflightAvatarPolicy;
+    return { items: [...res.items] };
+  }
+
   const fallback = [
     { key: 'settings', label: 'Settings', order: 10, action: 'open_settings' },
     { key: 'portal', label: 'Back to Portal', order: 20, action: 'go_portal' },
     { key: 'sign_out', label: 'Sign out', order: 30, action: 'sign_out' },
   ];
-  const { data, error } = await supabaseHub
-    .schema('udm')
-    .from('policies')
-    .select('rule')
-    .eq('app_slug', APP_SLUG)
-    .eq('policy_type', 'shell.avatar_menu')
-    .eq('is_active', true)
-    .limit(1)
-    .maybeSingle();
 
-  if (error || !data?.rule?.items) {
-    return { items: fallback };
-  }
-  const items = Array.isArray(data.rule.items) ? [...data.rule.items] : fallback;
-  items.sort((a, b) => Number(a.order ?? 99) - Number(b.order ?? 99));
-  return { items };
+  const reqPromise = (async () => {
+    const { data, error } = await supabaseHub
+      .schema('udm')
+      .from('policies')
+      .select('rule')
+      .eq('app_slug', APP_SLUG)
+      .eq('policy_type', 'shell.avatar_menu')
+      .eq('is_active', true)
+      .limit(1)
+      .maybeSingle();
+
+    if (error || !data?.rule?.items) {
+      return { items: fallback };
+    }
+    const items = Array.isArray(data.rule.items) ? [...data.rule.items] : fallback;
+    items.sort((a, b) => Number(a.order ?? 99) - Number(b.order ?? 99));
+    const val = { items };
+    avatarPolicyCache = { value: val, expiresAt: Date.now() + SESSION_META_TTL_MS };
+    return val;
+  })().finally(() => {
+    if (inflightAvatarPolicy === reqPromise) inflightAvatarPolicy = null;
+  });
+
+  inflightAvatarPolicy = reqPromise;
+  const val = await reqPromise;
+  return { items: [...val.items] };
 }
 
 /**
  * Reads app branding metadata from Hub udm.entities (entity_type = 'app').
  */
-export async function readAppBranding() {
-  const { data, error } = await supabaseHub
-    .schema('udm')
-    .from('entities')
-    .select('name, data')
-    .eq('app_slug', APP_SLUG)
-    .eq('entity_type', 'app')
-    .eq('slug', APP_SLUG)
-    .limit(1)
-    .maybeSingle();
-
-  if (error || !data) {
-    return { name: 'CloudBaud', domain: APP_DOMAIN };
+export async function readAppBranding({ forceRefresh = false } = {}) {
+  if (!forceRefresh && appBrandingCache && Date.now() < appBrandingCache.expiresAt) {
+    return { ...appBrandingCache.value };
   }
-  return {
-    name: data.name || 'CloudBaud',
-    domain: data.data?.domain || APP_DOMAIN,
-  };
+  if (!forceRefresh && inflightAppBranding) {
+    const res = await inflightAppBranding;
+    return { ...res };
+  }
+
+  const reqPromise = (async () => {
+    const { data, error } = await supabaseHub
+      .schema('udm')
+      .from('entities')
+      .select('name, data')
+      .eq('app_slug', APP_SLUG)
+      .eq('entity_type', 'app')
+      .eq('slug', APP_SLUG)
+      .limit(1)
+      .maybeSingle();
+
+    if (error || !data) {
+      return { name: 'CloudBaud', domain: APP_DOMAIN };
+    }
+    const val = {
+      name: data.name || 'CloudBaud',
+      domain: data.data?.domain || APP_DOMAIN,
+    };
+    appBrandingCache = { value: val, expiresAt: Date.now() + SESSION_META_TTL_MS };
+    return val;
+  })().finally(() => {
+    if (inflightAppBranding === reqPromise) inflightAppBranding = null;
+  });
+
+  inflightAppBranding = reqPromise;
+  const val = await reqPromise;
+  return { ...val };
 }
 
 /**
@@ -451,6 +609,13 @@ export async function upsertNavItem({
   const token = await getBearerToken();
   if (!token) throw new Error('Hub session required to modify navigation.');
 
+  const resolvedLanding = String(landing_page ?? href ?? '').trim();
+  if (!resolvedLanding || !/^(\/|https?:\/\/)/i.test(resolvedLanding)) {
+    throw new Error(
+      'Landing page is required for every menu item and must start with "/" or "http(s)://" (Policy: nav.every_item_requires_landing_page).'
+    );
+  }
+
   const res = await fetch('/api/nav', {
     method: 'POST',
     credentials: 'omit',
@@ -463,7 +628,7 @@ export async function upsertNavItem({
       nav_key,
       label,
       slug,
-      landing_page: landing_page ?? href ?? null,
+      landing_page: resolvedLanding,
       level,
       parent_id: parent_id || null,
       rank: rank ?? sort_order,
@@ -619,7 +784,7 @@ export async function createEntity({ entity_type, slug, name, status, data }) {
   if (!res.ok || json?.ok === false) {
     return { ok: false, item: null, error: json?.error || `HTTP ${res.status}` };
   }
-  return { ok: true, item: json.item || null };
+  return { ok: true, item: json.item || null, sdpSync: json.sdpSync || null };
 }
 
 /**
@@ -648,5 +813,105 @@ export async function updateEntity(id, { entity_type, name, data }) {
   if (!res.ok || json?.ok === false) {
     return { ok: false, item: null, error: json?.error || `HTTP ${res.status}` };
   }
-  return { ok: true, item: json.item || null };
+  return { ok: true, item: json.item || null, sdpSync: json.sdpSync || null };
+}
+
+/**
+ * Reads aggregated tasks from across all workspaces/sites and SDP parent disclosures
+ * (strictly scoped when workspaceSlug is supplied).
+ */
+export async function readAggregatedBacklog({ workspaceSlug = null, limit = 1000 } = {}) {
+  const token = await getBearerToken();
+  if (!token) {
+    return {
+      ok: false,
+      scope: workspaceSlug ? 'workspace' : 'parent_aggregated',
+      workspace: workspaceSlug || null,
+      items: [],
+      workspaces: [],
+      summary: null,
+      error: 'Hub session required to read aggregated backlog.',
+    };
+  }
+  const qs = new URLSearchParams({
+    kind: 'aggregated_backlog',
+    limit: String(limit),
+  });
+  if (workspaceSlug) qs.set('workspace', String(workspaceSlug).trim().toLowerCase());
+  const res = await fetch(`/api/entities?${qs.toString()}`, {
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...getViewAsHeaders(),
+      ...(workspaceSlug ? { 'X-Synolic-Workspace': String(workspaceSlug).trim().toLowerCase() } : {}),
+    },
+    credentials: 'omit',
+    cache: 'no-store',
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || json?.ok === false) {
+    return {
+      ok: false,
+      scope: workspaceSlug ? 'workspace' : 'parent_aggregated',
+      workspace: workspaceSlug || null,
+      items: [],
+      workspaces: [],
+      summary: null,
+      error: json?.error || `HTTP ${res.status}`,
+    };
+  }
+  return {
+    ok: true,
+    scope: json.scope || (workspaceSlug ? 'workspace' : 'parent_aggregated'),
+    workspace: json.workspace || workspaceSlug || null,
+    items: Array.isArray(json.items) ? json.items : [],
+    workspaces: Array.isArray(json.workspaces) ? json.workspaces : [],
+    summary: json.summary || null,
+  };
+}
+
+/**
+ * Reads SDP backlog federation status and task sync counters.
+ */
+export async function readBacklogFederationStatus() {
+  const token = await getBearerToken();
+  if (!token) {
+    return { ok: false, error: 'Hub session required to read SDP federation status.' };
+  }
+  const res = await fetch('/api/backlog-federation', {
+    headers: { Authorization: `Bearer ${token}` },
+    credentials: 'omit',
+    cache: 'no-store',
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || json?.ok === false) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return json;
+}
+
+/**
+ * Triggers SDP backlog synchronization (bubble pending tasks up to SDP and pull cbdc-owned tasks down).
+ */
+export async function triggerSdpBacklogSync({ action = 'sync_now', task = null } = {}) {
+  const token = await getBearerToken();
+  if (!token) {
+    return { ok: false, error: 'Hub session required to sync SDP backlog.' };
+  }
+  const res = await fetch('/api/backlog-federation', {
+    method: 'POST',
+    credentials: 'omit',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      action,
+      ...(task ? { task } : {}),
+    }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || json?.ok === false) {
+    return { ok: false, error: json?.error || `HTTP ${res.status}` };
+  }
+  return json;
 }

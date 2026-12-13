@@ -1,11 +1,46 @@
 // Server-side /api/nav endpoint for CloudBaud (Netlify Functions v2 + Vite dev middleware)
-// Policies: nav.source_is_primitives, security.api_routes_hub_auth_required,
-// security.sysadmin_no_business_data, preserve_existing_content, events.immutable_append_only.
+// Policies: nav.source_is_primitives, nav.every_item_requires_landing_page, security.api_routes_hub_auth_required,
+// security.sysadmin_no_business_data, preserve_existing_content, events.immutable_append_only,
+// perf.workspace_switch_and_api_hydration.
+
+import crypto from 'crypto';
 
 const APP_SLUG = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
 const APP_DOMAIN = String(process.env.APP_DOMAIN || process.env.VITE_APP_DOMAIN || 'cloudbaud.com').trim().toLowerCase();
 const ENTITY_TYPE = 'nav_item';
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HUB_CALLER_CACHE_TTL_MS = 45_000;
+const HUB_CALLER_CACHE_MAX = 200;
+const NAV_META_CACHE_TTL_MS = 45_000;
+const hubCallerCache = new Map();
+const workspaceConfigCache = new Map();
+const targetAppRoleCache = new Map();
+const roleL1TemplateCache = new Map();
+
+function getCachedEntry(map, key) {
+  const entry = map.get(key);
+  if (!entry) return undefined;
+  if (Date.now() >= entry.expiresAt) {
+    map.delete(key);
+    return undefined;
+  }
+  return entry.value;
+}
+
+function setCachedEntry(map, key, value, ttlMs, maxEntries = HUB_CALLER_CACHE_MAX) {
+  const now = Date.now();
+  if (map.size >= maxEntries) {
+    for (const [k, v] of map.entries()) {
+      if (now >= v.expiresAt) map.delete(k);
+    }
+    while (map.size >= maxEntries) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, { value, expiresAt: now + ttlMs });
+}
 
 function kindForNavLevel(level) {
   switch (Number(level)) {
@@ -58,16 +93,37 @@ function spokeHeaders(spokeKey, write = false) {
   };
 }
 
-async function verifyHubCaller(headers, cfg) {
+function extractBearerToken(headers) {
   const auth = getHeader(headers, 'authorization');
-  const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+  return auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+}
+
+async function verifyHubCaller(headers, cfg) {
+  const token = extractBearerToken(headers);
   if (!token) {
     return { ok: false, status: 401, error: 'Hub JWT Bearer token required.' };
   }
 
-  const userRes = await fetch(`${cfg.hubUrl}/auth/v1/user`, {
-    headers: { apikey: cfg.hubKey, Authorization: `Bearer ${token}` },
-  });
+  const cacheKey = crypto.createHash('sha256').update(`${token}|${APP_SLUG}|${APP_DOMAIN}`).digest('hex');
+  const cached = getCachedEntry(hubCallerCache, cacheKey);
+  if (cached) return cached;
+
+  const [userRes, rpcRes] = await Promise.all([
+    fetch(`${cfg.hubUrl}/auth/v1/user`, {
+      headers: { apikey: cfg.hubKey, Authorization: `Bearer ${token}` },
+    }),
+    fetch(`${cfg.hubUrl}/rest/v1/rpc/current_roles`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.hubKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Profile': 'udm',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_app_slug: APP_SLUG }),
+    }).catch(() => null),
+  ]);
+
   if (!userRes.ok) {
     return { ok: false, status: 401, error: `Invalid or expired Hub session (HTTP ${userRes.status}).` };
   }
@@ -78,25 +134,15 @@ async function verifyHubCaller(headers, cfg) {
   }
 
   let roles = [];
-  try {
-    const rpcRes = await fetch(`${cfg.hubUrl}/rest/v1/rpc/current_roles`, {
-      method: 'POST',
-      headers: {
-        apikey: cfg.hubKey,
-        Authorization: `Bearer ${token}`,
-        'Content-Profile': 'udm',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ p_app_slug: APP_SLUG }),
-    });
-    if (rpcRes.ok) {
+  if (rpcRes && rpcRes.ok) {
+    try {
       const parsed = await rpcRes.json();
       if (Array.isArray(parsed)) {
         roles = parsed.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean);
       }
+    } catch {
+      // Fall back below only if RPC returned nothing.
     }
-  } catch {
-    // Fall back below only if RPC returned nothing.
   }
 
   if (roles.length === 0) {
@@ -107,7 +153,9 @@ async function verifyHubCaller(headers, cfg) {
     }
   }
 
-  return { ok: true, email, userId: user.id || null, roles };
+  const caller = { ok: true, email, userId: user.id || null, roles };
+  setCachedEntry(hubCallerCache, cacheKey, caller, HUB_CALLER_CACHE_TTL_MS);
+  return caller;
 }
 
 function sortNavRows(rows) {
@@ -134,16 +182,13 @@ function expandRoleAliases(callerRoles) {
   );
   if (roleSet.has('app_owner')) roleSet.add('app_admin');
   if (roleSet.has('app_admin')) roleSet.add('app_owner');
-  if (roleSet.has('client_admin')) {
-    roleSet.add('app_owner');
-    roleSet.add('app_admin');
-  }
   if (roleSet.has('sysadmin')) roleSet.add('sys_admin');
   if (roleSet.has('sys_admin')) roleSet.add('sysadmin');
   return roleSet;
 }
 
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+const APP_ADMIN_ROLE_SET = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
 const ADMIN_ROLE_SET = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
 
 async function resolveOwnedWorkspaces(cfg, caller) {
@@ -190,11 +235,130 @@ async function resolveOwnedWorkspaces(cfg, caller) {
   }
 }
 
-async function resolveViewAs(headers, cfg, caller) {
+async function fetchTargetAppRoles(cfg, token, targetAppSlug) {
+  const cleanApp = String(targetAppSlug || '').trim().toLowerCase();
+  if (!token || !cleanApp || !SLUG_RE.test(cleanApp)) return [];
+  const cacheKey = crypto.createHash('sha256').update(`${token}|${cleanApp}`).digest('hex');
+  const cached = getCachedEntry(targetAppRoleCache, cacheKey);
+  if (cached !== undefined) return cached;
+  try {
+    const rpcRes = await fetch(`${cfg.hubUrl}/rest/v1/rpc/current_roles`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.hubKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Profile': 'udm',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_app_slug: cleanApp }),
+    });
+    if (!rpcRes.ok) return [];
+    const parsed = await rpcRes.json().catch(() => null);
+    const roles = Array.isArray(parsed)
+      ? [...new Set(parsed.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean))]
+      : [];
+    // Zero fallback: never infer app_admin/sys_admin for a target app when Hub returns [].
+    setCachedEntry(targetAppRoleCache, cacheKey, roles, NAV_META_CACHE_TTL_MS);
+    return roles;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchWorkspaceMembership(cfg, caller, workspaceSlug) {
+  const empty = { isMember: false, access: null, roles: [] };
+  const wsSlug = String(workspaceSlug || '').trim().toLowerCase();
+  if (!wsSlug || (!caller?.email && !caller?.userId)) return empty;
+  try {
+    const [acctRes, wsRes] = await Promise.all([
+      fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(APP_SLUG)}&entity_type=eq.account&is_active=eq.true&select=id,slug,data`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      ),
+      fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(APP_SLUG)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&select=id,slug&limit=1`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      ),
+    ]);
+    if (!acctRes.ok || !wsRes.ok) return empty;
+    const accounts = (await acctRes.json()) || [];
+    const acct = accounts.find(
+      (a) =>
+        String(a?.data?.email || '').trim().toLowerCase() === caller.email ||
+        (caller.userId && String(a?.data?.user_id || '') === String(caller.userId))
+    );
+    const workspaces = (await wsRes.json()) || [];
+    const ws = workspaces?.[0] || null;
+    if (!acct?.id || !ws?.id) return empty;
+
+    const relRes = await fetch(
+      `${cfg.spokeUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(APP_SLUG)}&from_entity_id=eq.${encodeURIComponent(acct.id)}&to_entity_id=eq.${encodeURIComponent(ws.id)}&relationship_type=eq.member_of&is_active=eq.true&select=id,metadata`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    );
+    if (!relRes.ok) return empty;
+    const rels = (await relRes.json()) || [];
+    if (!Array.isArray(rels) || rels.length === 0) return empty;
+
+    let access = null;
+    const roleList = [];
+    for (const r of rels) {
+      const meta = r?.metadata && typeof r.metadata === 'object' ? r.metadata : {};
+      const edgeAccess = String(meta.access || 'member').trim().toLowerCase();
+      if (access !== 'owner') access = edgeAccess;
+      if (typeof meta.role === 'string') {
+        const clean = meta.role.trim().toLowerCase();
+        if (clean && SLUG_RE.test(clean)) roleList.push(clean);
+      }
+      if (Array.isArray(meta.roles)) {
+        for (const item of meta.roles) {
+          const clean = String(item || '').trim().toLowerCase();
+          if (clean && SLUG_RE.test(clean)) roleList.push(clean);
+        }
+      }
+    }
+    // Zero inference from access='owner': only explicit metadata.role / metadata.roles grants roles.
+    return {
+      isMember: true,
+      access: access || 'member',
+      roles: [...new Set(roleList)],
+    };
+  } catch {
+    return empty;
+  }
+}
+
+async function resolveViewAs(headers, cfg, caller, { isolatedContext = null } = {}) {
   const rawRole = String(getHeader(headers, 'x-synolic-view-as-role') || '').trim().toLowerCase();
   const rawWorkspace = String(getHeader(headers, 'x-synolic-view-as-workspace') || '').trim().toLowerCase();
   if (!rawRole || !SLUG_RE.test(rawRole)) return null;
   const workspace = rawWorkspace && SLUG_RE.test(rawWorkspace) ? rawWorkspace : null;
+
+  if (isolatedContext) {
+    const { activeWorkspace, isolatedRoles, isTargetAdmin, memberAccess } = isolatedContext;
+    if (isTargetAdmin && (!workspace || workspace === activeWorkspace)) {
+      return {
+        active: true,
+        role: rawRole,
+        workspace: workspace || activeWorkspace,
+        realRoles: isolatedRoles,
+        scope: 'admin',
+      };
+    }
+    if (
+      memberAccess === 'owner' &&
+      !ADMIN_ROLE_SET.has(rawRole) &&
+      (!workspace || workspace === activeWorkspace)
+    ) {
+      return {
+        active: true,
+        role: rawRole,
+        workspace: workspace || activeWorkspace,
+        realRoles: isolatedRoles,
+        scope: 'workspace_owner',
+      };
+    }
+    return null;
+  }
 
   const realSet = expandRoleAliases(caller.roles);
   const realIsAdmin = realSet.has('app_admin') || realSet.has('sys_admin');
@@ -211,6 +375,9 @@ async function resolveViewAs(headers, cfg, caller) {
 
 async function fetchRoleL1Template(cfg, roleSlug) {
   if (!roleSlug) return null;
+  const cacheKey = `${APP_SLUG}|${String(roleSlug).trim().toLowerCase()}`;
+  const cached = getCachedEntry(roleL1TemplateCache, cacheKey);
+  if (cached !== undefined) return cached;
   try {
     const policyType = `role_l1_template::${roleSlug}`;
     const res = await fetch(
@@ -226,17 +393,28 @@ async function fetchRoleL1Template(cfg, roleSlug) {
     if (!res.ok) return null;
     const rows = await res.json();
     const rule = rows?.[0]?.rule;
-    if (!rule || typeof rule !== 'object') return null;
+    if (!rule || typeof rule !== 'object') {
+      setCachedEntry(roleL1TemplateCache, cacheKey, null, NAV_META_CACHE_TTL_MS);
+      return null;
+    }
     const list = rule.l1_nav_keys || rule.l1_slugs || rule.allowed_l1 || rule.l1 || null;
-    if (!Array.isArray(list) || list.length === 0) return null;
-    return new Set(list.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean));
+    if (!Array.isArray(list) || list.length === 0) {
+      setCachedEntry(roleL1TemplateCache, cacheKey, null, NAV_META_CACHE_TTL_MS);
+      return null;
+    }
+    const allowlist = new Set(list.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean));
+    setCachedEntry(roleL1TemplateCache, cacheKey, allowlist, NAV_META_CACHE_TTL_MS);
+    return allowlist;
   } catch {
     return null;
   }
 }
 
-async function fetchWorkspaceTargetRole(cfg, workspaceSlug) {
+async function fetchWorkspaceConfig(cfg, workspaceSlug) {
   if (!workspaceSlug) return null;
+  const wsKey = `${APP_SLUG}|${String(workspaceSlug).trim().toLowerCase()}`;
+  const cached = getCachedEntry(workspaceConfigCache, wsKey);
+  if (cached !== undefined) return cached;
   try {
     const res = await fetch(
       `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(APP_SLUG)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(workspaceSlug)}&is_active=eq.true&select=data&limit=1`,
@@ -245,11 +423,24 @@ async function fetchWorkspaceTargetRole(cfg, workspaceSlug) {
     if (!res.ok) return null;
     const rows = await res.json();
     const data = rows?.[0]?.data;
-    if (!data || typeof data !== 'object') return null;
+    if (!data || typeof data !== 'object') {
+      setCachedEntry(workspaceConfigCache, wsKey, null, NAV_META_CACHE_TTL_MS);
+      return null;
+    }
     const explicit = String(data.target_role || data.required_role || '').trim().toLowerCase();
-    if (explicit && SLUG_RE.test(explicit)) return explicit;
-    if (String(data.workspace_kind || '').trim().toLowerCase() === 'job_application') return 'recruiter';
-    return null;
+    let targetRole = null;
+    if (explicit && SLUG_RE.test(explicit)) {
+      targetRole = explicit;
+    } else if (String(data.workspace_kind || '').trim().toLowerCase() === 'job_application') {
+      targetRole = 'recruiter';
+    }
+    const rawNavMode = String(data.nav_mode || '').trim().toLowerCase();
+    const navMode = rawNavMode === 'isolated' || rawNavMode === 'app_owned' ? 'isolated' : 'inherit';
+    const rawTargetApp = String(data.target_app_slug || '').trim().toLowerCase();
+    const targetAppSlug = rawTargetApp && SLUG_RE.test(rawTargetApp) ? rawTargetApp : null;
+    const resolved = { targetRole, navMode, targetAppSlug };
+    setCachedEntry(workspaceConfigCache, wsKey, resolved, NAV_META_CACHE_TTL_MS);
+    return resolved;
   } catch {
     return null;
   }
@@ -289,6 +480,9 @@ function filterRowsByRoleAndAncestors(sortedRows, callerRoles, { l1Allowlist = n
         continue;
       }
     }
+
+    // Optional Home-only nav item: only visible on CloudBaud Home (hidden inside any client/recruiter workspace)
+    if (d.home_only === true && workspaceSlug) continue;
 
     // Optional Hub role_l1_template::<role> policy gate for Level 1 items
     if (level === 1 && l1Allowlist && navKey !== 'hub_home' && navKey !== 'hub_settings') {
@@ -427,34 +621,139 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
     const callerRoleSet = expandRoleAliases(caller.roles);
     const isAdmin = callerRoleSet.has('app_admin') || callerRoleSet.has('sys_admin');
     const includeAll = (includeAllParam === '1' || includeAllParam === 'true') && isAdmin;
-    const viewAs = includeAll ? null : await resolveViewAs(headers, cfg, caller);
+
+    // Kick off independent Spoke screen queries (topbar + mobile shell) while resolving active workspace config and roles.
+    const screenPromise = fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${APP_SLUG}&entity_type=eq.screen&slug=in.(component-topbar-brand,component-mobile-shell)&is_active=eq.true&select=slug,data&limit=2`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    );
+
     const rawHeaderWs = String(getHeader(headers, 'x-synolic-workspace') || '').trim().toLowerCase();
-    const activeWorkspace = includeAll
+    const rawViewAsWs = String(getHeader(headers, 'x-synolic-view-as-workspace') || '').trim().toLowerCase();
+    const candidateWs = includeAll
       ? null
-      : viewAs?.workspace || (rawHeaderWs && SLUG_RE.test(rawHeaderWs) ? rawHeaderWs : null);
-    const workspaceTargetRole =
-      !includeAll && activeWorkspace ? await fetchWorkspaceTargetRole(cfg, activeWorkspace) : null;
+      : (rawHeaderWs && SLUG_RE.test(rawHeaderWs) ? rawHeaderWs : null) ||
+        (rawViewAsWs && SLUG_RE.test(rawViewAsWs) ? rawViewAsWs : null);
+
+    const initialWsConfig =
+      !includeAll && candidateWs ? await fetchWorkspaceConfig(cfg, candidateWs) : null;
+
+    let viewAs = null;
+    let activeWorkspace = candidateWs;
+    let workspaceConfig = initialWsConfig;
+    let isolatedRoles = null;
+
+    if (!includeAll && initialWsConfig?.navMode === 'isolated') {
+      const targetAppSlug = initialWsConfig.targetAppSlug || activeWorkspace;
+      const token = extractBearerToken(headers);
+      const [targetAppRoles, wsMembership] = await Promise.all([
+        fetchTargetAppRoles(cfg, token, targetAppSlug),
+        fetchWorkspaceMembership(cfg, caller, activeWorkspace),
+      ]);
+      isolatedRoles = [...new Set([...targetAppRoles, ...(wsMembership?.roles || [])])];
+      if (isolatedRoles.length === 0) {
+        return {
+          status: 403,
+          body: {
+            ok: false,
+            code: 'workspace_access_denied',
+            error: `Access denied: no role granted for workspace "${activeWorkspace}" (${targetAppSlug}).`,
+            source: 'saas.entities',
+            app_slug: APP_SLUG,
+            navMode: 'isolated',
+            navAppSlug: targetAppSlug,
+            activeWorkspace,
+            user: { email: caller.email, roles: [], realRoles: [] },
+            items: [],
+          },
+        };
+      }
+      const isolatedRoleSet = expandRoleAliases(isolatedRoles);
+      const isTargetAdmin = isolatedRoleSet.has('app_admin') || isolatedRoleSet.has('sys_admin');
+      viewAs = await resolveViewAs(headers, cfg, caller, {
+        isolatedContext: {
+          activeWorkspace,
+          isolatedRoles,
+          isTargetAdmin,
+          memberAccess: wsMembership?.access || null,
+        },
+      });
+    } else if (!includeAll) {
+      viewAs = await resolveViewAs(headers, cfg, caller);
+      const resolvedWs = viewAs?.workspace || (rawHeaderWs && SLUG_RE.test(rawHeaderWs) ? rawHeaderWs : null);
+      if (resolvedWs !== activeWorkspace) {
+        activeWorkspace = resolvedWs;
+        workspaceConfig = activeWorkspace ? await fetchWorkspaceConfig(cfg, activeWorkspace) : null;
+        if (workspaceConfig?.navMode === 'isolated') {
+          const targetAppSlug = workspaceConfig.targetAppSlug || activeWorkspace;
+          const token = extractBearerToken(headers);
+          const [targetAppRoles, wsMembership] = await Promise.all([
+            fetchTargetAppRoles(cfg, token, targetAppSlug),
+            fetchWorkspaceMembership(cfg, caller, activeWorkspace),
+          ]);
+          isolatedRoles = [...new Set([...targetAppRoles, ...(wsMembership?.roles || [])])];
+          if (isolatedRoles.length === 0) {
+            return {
+              status: 403,
+              body: {
+                ok: false,
+                code: 'workspace_access_denied',
+                error: `Access denied: no role granted for workspace "${activeWorkspace}" (${targetAppSlug}).`,
+                source: 'saas.entities',
+                app_slug: APP_SLUG,
+                navMode: 'isolated',
+                navAppSlug: targetAppSlug,
+                activeWorkspace,
+                user: { email: caller.email, roles: [], realRoles: [] },
+                items: [],
+              },
+            };
+          }
+          const isolatedRoleSet = expandRoleAliases(isolatedRoles);
+          const isTargetAdmin = isolatedRoleSet.has('app_admin') || isolatedRoleSet.has('sys_admin');
+          viewAs = await resolveViewAs(headers, cfg, caller, {
+            isolatedContext: {
+              activeWorkspace,
+              isolatedRoles,
+              isTargetAdmin,
+              memberAccess: wsMembership?.access || null,
+            },
+          });
+        }
+      }
+    }
+
+    const workspaceTargetRole = workspaceConfig?.targetRole || null;
+    const navMode = workspaceConfig?.navMode || 'inherit';
+    const navAppSlug =
+      !includeAll && navMode === 'isolated'
+        ? (workspaceConfig?.targetAppSlug || activeWorkspace)
+        : APP_SLUG;
+
+    const navItemsPromise = fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(navAppSlug)}&entity_type=eq.${ENTITY_TYPE}&is_active=eq.true&select=id,slug,name,parent_id,status,is_active,data`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    );
+    const baseRealRoles = navMode === 'isolated' && Array.isArray(isolatedRoles) ? isolatedRoles : caller.roles;
     // Even when logged in as app_owner / app_admin, viewing a workspace with a target role
     // (e.g. a recruiter workspace) must show ONLY the nav tree for that target role.
     const effectiveRoles = viewAs?.role
       ? [viewAs.role]
       : workspaceTargetRole
         ? [workspaceTargetRole]
-        : caller.roles;
+        : baseRealRoles;
     const primaryRole = effectiveRoles[0] || null;
     const effectiveRoleSet = expandRoleAliases(effectiveRoles);
-    const effectiveIsAdmin = effectiveRoleSet.has('app_admin') || effectiveRoleSet.has('sys_admin');
+    const skipL1Template =
+      APP_ADMIN_ROLE_SET.has(primaryRole || '') ||
+      effectiveRoleSet.has('app_admin') ||
+      effectiveRoleSet.has('sys_admin') ||
+      effectiveRoleSet.has('client_admin');
 
     const [res, screenRes, l1Allowlist] = await Promise.all([
-      fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}&is_active=eq.true&select=id,slug,name,parent_id,status,is_active,data`,
-        { headers: spokeHeaders(cfg.spokeKey, false) }
-      ),
-      fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${APP_SLUG}&entity_type=eq.screen&slug=eq.component-topbar-brand&is_active=eq.true&select=data&limit=1`,
-        { headers: spokeHeaders(cfg.spokeKey, false) }
-      ),
-      !includeAll && !effectiveIsAdmin && primaryRole
+      navItemsPromise,
+      screenPromise,
+      !includeAll && !skipL1Template && primaryRole
         ? fetchRoleL1Template(cfg, primaryRole)
         : Promise.resolve(null),
     ]);
@@ -464,7 +763,11 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
     }
     const rows = await res.json();
     const screenRows = screenRes.ok ? await screenRes.json().catch(() => []) : [];
-    const topbarScreen = Array.isArray(screenRows) ? screenRows[0]?.data || null : null;
+    const screenList = Array.isArray(screenRows) ? screenRows : [];
+    const topbarScreen =
+      screenList.find((r) => r?.slug === 'component-topbar-brand')?.data || null;
+    const mobileShellScreen =
+      screenList.find((r) => r?.slug === 'component-mobile-shell')?.data || null;
     const sorted = sortNavRows(Array.isArray(rows) ? rows : []);
     const items = includeAll
       ? sorted
@@ -479,7 +782,9 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
         ok: true,
         source: 'saas.entities',
         app_slug: APP_SLUG,
-        user: { email: caller.email, roles: effectiveRoles, realRoles: caller.roles },
+        navMode,
+        navAppSlug,
+        user: { email: caller.email, roles: effectiveRoles, realRoles: baseRealRoles },
         viewAs,
         activeWorkspace,
         workspaceTargetRole,
@@ -487,6 +792,7 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
         count: items.length,
         items,
         topbarScreen,
+        mobileShellScreen,
       },
     };
   }
@@ -529,7 +835,19 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
         ? '/'
         : rawSlug.replace(/[^a-z0-9-_]+/g, '-').replace(/^-+|-+$/g, '') || `nav-${Date.now()}`;
     const navKey = String(input.nav_key || (input.id ? '' : `nav_${routeSlug.replace(/[^a-z0-9]+/g, '_')}_${Date.now()}`)).trim();
-    const landingPage = input.landing_page ? String(input.landing_page).trim() : input.href ? String(input.href).trim() : null;
+    const landingPage = input.landing_page ? String(input.landing_page).trim() : input.href ? String(input.href).trim() : '';
+    if (!landingPage || !/^(\/|https?:\/\/)/i.test(landingPage)) {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          code: 'landing_page_required',
+          policy: 'nav.every_item_requires_landing_page',
+          error:
+            'landing_page is required for every menu item (must start with "/" or "http(s)://"). Landing pages may be shared/repeated across items, but never left blank.',
+        },
+      };
+    }
     const roles =
       Array.isArray(input.roles) && input.roles.length > 0
         ? input.roles.map((r) => String(r).trim().toLowerCase()).filter(Boolean)

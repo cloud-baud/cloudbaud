@@ -1,0 +1,591 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>CloudBaud — Mobile Device Preview</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #070b14;
+      --panel: #0f1624;
+      --panel-2: #161f33;
+      --border: rgba(148, 163, 184, 0.18);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-bg: rgba(56, 189, 248, 0.15);
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: radial-gradient(circle at 50% -10%, #111c33 0%, #070b14 60%);
+      color: var(--text);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    .toolbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 16px;
+      background: rgba(7, 11, 20, 0.9);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+    }
+
+    .toolbar-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      color: var(--text);
+      margin-right: 6px;
+    }
+
+    .brand-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--accent);
+      box-shadow: 0 0 10px var(--accent);
+    }
+
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--panel);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.15s ease;
+    }
+
+    .btn:hover {
+      color: var(--text);
+      border-color: rgba(148, 163, 184, 0.35);
+      background: var(--panel-2);
+    }
+
+    .btn.active {
+      color: var(--accent);
+      background: var(--accent-bg);
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+
+    .divider {
+      width: 1px;
+      height: 20px;
+      background: var(--border);
+    }
+
+    .stage {
+      padding: 16px 16px 24px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: flex-start;
+      gap: 20px;
+    }
+
+    .phone-slot {
+      position: relative;
+      flex-shrink: 0;
+    }
+
+    .phone-card {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      transform-origin: top left;
+    }
+
+    .phone-bar {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 8px;
+      border-radius: 10px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+    }
+
+    .phone-select,
+    .phone-input {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 11px;
+      padding: 4px 7px;
+      outline: none;
+    }
+
+    .phone-select {
+      font-weight: 600;
+      max-width: 150px;
+    }
+
+    .phone-input {
+      flex: 1;
+      min-width: 90px;
+      font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+
+    .phone-select:focus,
+    .phone-input:focus {
+      border-color: var(--accent);
+    }
+
+    .icon-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      border-radius: 6px;
+      width: 26px;
+      height: 26px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      font-size: 13px;
+      flex-shrink: 0;
+    }
+
+    .icon-btn:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .bezel {
+      position: relative;
+      padding: 10px;
+      border-radius: 34px;
+      background: linear-gradient(145deg, #1f2937, #0b0f19);
+      border: 2px solid #2b364a;
+      box-shadow:
+        0 24px 55px rgba(0, 0, 0, 0.65),
+        inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+      overflow: hidden;
+    }
+
+    .bezel.iphone {
+      border-radius: 42px;
+      border-color: #334155;
+    }
+
+    .bezel.iphone .screen-wrap {
+      border-radius: 32px;
+    }
+
+    .punch-hole {
+      position: absolute;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 10px;
+      height: 10px;
+      border-radius: 999px;
+      background: #020617;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      z-index: 5;
+      pointer-events: none;
+    }
+
+    .bezel.iphone .punch-hole {
+      top: 15px;
+      width: 72px;
+      height: 18px;
+      background: #000000;
+      border-color: rgba(148, 163, 184, 0.2);
+    }
+
+    .bezel.landscape .punch-hole {
+      top: 50%;
+      left: 16px;
+      transform: translateY(-50%);
+    }
+
+    .bezel.iphone.landscape .punch-hole {
+      left: 15px;
+      width: 18px;
+      height: 72px;
+    }
+
+    .screen-wrap {
+      border-radius: 24px;
+      overflow: hidden;
+      background: #020617;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .phone-frame {
+      display: block;
+      border: 0;
+      background: #020617;
+    }
+
+    .dims-label {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+    }
+  </style>
+</head>
+<body>
+  <header class="toolbar" id="toolbar">
+    <div class="toolbar-group">
+      <div class="brand">
+        <span class="brand-dot"></span>
+        <span>Mobile Device Preview</span>
+      </div>
+      <div id="presetButtons" class="toolbar-group">
+        <button type="button" class="btn active" data-preset="s24">Galaxy S24 (360×800)</button>
+        <button type="button" class="btn" data-preset="s24u">Galaxy S24 Ultra (412×915)</button>
+        <button type="button" class="btn" data-preset="iphone16">iPhone 16 (390×844)</button>
+        <button type="button" class="btn" data-preset="iphone16pm">iPhone 16 Pro Max (430×932)</button>
+      </div>
+      <button type="button" class="btn" id="rotateBtn">Rotate</button>
+    </div>
+
+    <div class="toolbar-group">
+      <button type="button" class="btn active" data-mode="3">3 Phones</button>
+      <button type="button" class="btn" data-mode="1">Single Phone</button>
+      <span class="divider"></span>
+      <button type="button" class="btn active" id="autoFitBtn">Auto-Fit</button>
+      <span class="dims-label" id="stageScaleLabel">Fit 100%</span>
+      <button type="button" class="btn" id="reloadAllBtn">↻ Reload</button>
+    </div>
+  </header>
+
+  <main class="stage" id="stage"></main>
+
+  <script>
+    const ROUTE_OPTIONS = [
+      { label: 'Portal Home', path: '/' },
+      { label: 'Login', path: '/login' },
+      { label: 'Recruiter / Workspace', path: '/apply/wtw-ai-architect' },
+      { label: 'Collaboration Home', path: '/collaboration' },
+      { label: 'Unified Inbox', path: '/collaboration/inbox' },
+      { label: 'AI Engineering', path: '/ai-engineering' },
+      { label: 'Settings', path: '/settings' },
+    ];
+
+    const PRESETS = {
+      s24: { name: 'Galaxy S24', w: 360, h: 800, kind: 'samsung' },
+      s24u: { name: 'Galaxy S24 Ultra', w: 412, h: 915, kind: 'samsung' },
+      iphone16: { name: 'iPhone 16', w: 390, h: 844, kind: 'iphone' },
+      iphone16pm: { name: 'iPhone 16 Pro Max', w: 430, h: 932, kind: 'iphone' },
+    };
+
+    const state = {
+      preset: 's24',
+      landscape: false,
+      count: 3,
+      autoFit: true,
+      routes: ['/', '/login', '/apply/wtw-ai-architect'],
+    };
+
+    const toolbar = document.getElementById('toolbar');
+    const stage = document.getElementById('stage');
+    const stageScaleLabel = document.getElementById('stageScaleLabel');
+
+    function currentDims() {
+      const p = PRESETS[state.preset] || PRESETS.s24;
+      return state.landscape
+        ? { w: p.h, h: p.w, name: p.name, kind: p.kind }
+        : { w: p.w, h: p.h, name: p.name, kind: p.kind };
+    }
+
+    function normalizePath(raw) {
+      const val = String(raw || '').trim();
+      if (!val) return '/';
+      return val.startsWith('/') ? val : '/' + val;
+    }
+
+    function applyStageFit() {
+      const slots = Array.from(stage.querySelectorAll('.phone-slot'));
+      if (slots.length === 0) return;
+
+      if (!state.autoFit) {
+        for (const slot of slots) {
+          slot.style.width = '';
+          slot.style.height = '';
+          const card = slot.firstElementChild;
+          if (card) card.style.transform = '';
+        }
+        stageScaleLabel.textContent = '100%';
+        return;
+      }
+
+      const gap = 20;
+      const availW = Math.max(240, window.innerWidth - 36);
+      const availH = Math.max(240, window.innerHeight - (toolbar?.offsetHeight || 52) - 44);
+      const firstCard = slots[0].firstElementChild;
+      const cardW = firstCard?.offsetWidth || 384;
+      const cardH = firstCard?.offsetHeight || 890;
+
+      const candidateCols = slots.length === 1 ? [1] : [3, 2, 1];
+      let bestScale = 0.25;
+
+      for (const cols of candidateCols) {
+        const rows = Math.ceil(slots.length / cols);
+        const totalW = cols * cardW + (cols - 1) * gap;
+        const totalH = rows * cardH + (rows - 1) * gap;
+        const s = Math.min(1, availW / totalW, availH / totalH);
+        if (s > bestScale) bestScale = s;
+      }
+
+      const fitScale = bestScale >= 0.995 ? 1 : Math.max(0.25, bestScale);
+
+      for (const slot of slots) {
+        const card = slot.firstElementChild;
+        if (!card) continue;
+        const w = card.offsetWidth || cardW;
+        const h = card.offsetHeight || cardH;
+        if (fitScale < 0.995) {
+          slot.style.width = `${Math.floor(w * fitScale)}px`;
+          slot.style.height = `${Math.floor(h * fitScale)}px`;
+          card.style.transform = `scale(${fitScale})`;
+        } else {
+          slot.style.width = '';
+          slot.style.height = '';
+          card.style.transform = '';
+        }
+      }
+
+      stageScaleLabel.textContent = `Fit ${Math.round(fitScale * 100)}%`;
+    }
+
+    function render() {
+      const dims = currentDims();
+      stage.innerHTML = '';
+
+      for (let i = 0; i < state.count; i++) {
+        const currentPath = state.routes[i] || '/';
+
+        const slot = document.createElement('div');
+        slot.className = 'phone-slot';
+
+        const card = document.createElement('section');
+        card.className = 'phone-card';
+        card.style.width = `${dims.w + 24}px`;
+
+        const bar = document.createElement('div');
+        bar.className = 'phone-bar';
+
+        const select = document.createElement('select');
+        select.className = 'phone-select';
+        select.setAttribute('aria-label', `Phone ${i + 1} preset route`);
+        for (const opt of ROUTE_OPTIONS) {
+          const o = document.createElement('option');
+          o.value = opt.path;
+          o.textContent = opt.label;
+          if (opt.path === currentPath) o.selected = true;
+          select.appendChild(o);
+        }
+        if (!ROUTE_OPTIONS.some((o) => o.path === currentPath)) {
+          const customOpt = document.createElement('option');
+          customOpt.value = currentPath;
+          customOpt.textContent = 'Custom';
+          customOpt.selected = true;
+          select.appendChild(customOpt);
+        }
+
+        const input = document.createElement('input');
+        input.type = 'text';
+        input.className = 'phone-input';
+        input.value = currentPath;
+        input.setAttribute('aria-label', `Phone ${i + 1} path`);
+
+        const reloadBtn = document.createElement('button');
+        reloadBtn.type = 'button';
+        reloadBtn.className = 'icon-btn';
+        reloadBtn.title = 'Reload screen';
+        reloadBtn.textContent = '↻';
+
+        bar.appendChild(select);
+        bar.appendChild(input);
+        bar.appendChild(reloadBtn);
+
+        const bezel = document.createElement('div');
+        bezel.className = `bezel ${dims.kind}${state.landscape ? ' landscape' : ''}`;
+
+        const hole = document.createElement('div');
+        hole.className = 'punch-hole';
+
+        const screenWrap = document.createElement('div');
+        screenWrap.className = 'screen-wrap';
+
+        const iframe = document.createElement('iframe');
+        iframe.className = 'phone-frame';
+        iframe.src = currentPath;
+        iframe.title = `${dims.name} — ${currentPath}`;
+        iframe.style.width = `${dims.w}px`;
+        iframe.style.height = `${dims.h}px`;
+
+        const meta = document.createElement('div');
+        meta.className = 'dims-label';
+        meta.textContent = `${dims.name} · ${dims.w}×${dims.h}`;
+
+        const navigateFrame = (nextPath) => {
+          const clean = normalizePath(nextPath);
+          state.routes[i] = clean;
+          input.value = clean;
+          iframe.src = clean;
+          iframe.title = `${dims.name} — ${clean}`;
+        };
+
+        select.addEventListener('change', () => navigateFrame(select.value));
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') navigateFrame(input.value);
+        });
+        input.addEventListener('blur', () => {
+          const clean = normalizePath(input.value);
+          if (clean !== state.routes[i]) navigateFrame(clean);
+        });
+        reloadBtn.addEventListener('click', () => {
+          iframe.src = state.routes[i];
+        });
+
+        screenWrap.appendChild(iframe);
+        bezel.appendChild(hole);
+        bezel.appendChild(screenWrap);
+
+        card.appendChild(bar);
+        card.appendChild(bezel);
+        card.appendChild(meta);
+        slot.appendChild(card);
+        stage.appendChild(slot);
+      }
+
+      requestAnimationFrame(applyStageFit);
+    }
+
+    function bindPresetButtons() {
+      document.querySelectorAll('[data-preset]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.preset = btn.getAttribute('data-preset');
+          document.querySelectorAll('[data-preset]').forEach((b) => b.classList.toggle('active', b === btn));
+          render();
+        });
+      });
+    }
+
+    function renderPresetButtons() {
+      const container = document.getElementById('presetButtons');
+      if (!container) return;
+      container.innerHTML = '';
+      for (const [id, p] of Object.entries(PRESETS)) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `btn${state.preset === id ? ' active' : ''}`;
+        btn.setAttribute('data-preset', id);
+        btn.textContent = `${p.name} (${p.w}×${p.h})`;
+        container.appendChild(btn);
+      }
+      bindPresetButtons();
+    }
+
+    async function hydratePresetsFromScreenEntity() {
+      try {
+        const res = await fetch('/api/entities?entity_type=screen&slug=component-mobile-shell&publicRead=1&limit=1', {
+          credentials: 'omit',
+          cache: 'no-store',
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        const item = Array.isArray(json?.items) ? json.items[0] : null;
+        const rawPresets = item?.devicePresets || item?.device_presets || item?.data?.devicePresets || item?.data?.device_presets;
+        if (!Array.isArray(rawPresets) || rawPresets.length === 0) return;
+        const nextPresets = {};
+        for (const p of rawPresets) {
+          if (!p || !p.id || !p.name) continue;
+          const w = Number(p.widthPx ?? p.width_px);
+          const h = Number(p.heightPx ?? p.height_px);
+          if (!Number.isFinite(w) || !Number.isFinite(h)) continue;
+          nextPresets[String(p.id)] = {
+            name: String(p.name),
+            w: Math.round(w),
+            h: Math.round(h),
+            kind: p.kind === 'iphone' ? 'iphone' : 'samsung',
+          };
+        }
+        const keys = Object.keys(nextPresets);
+        if (keys.length === 0) return;
+        for (const k of Object.keys(PRESETS)) delete PRESETS[k];
+        Object.assign(PRESETS, nextPresets);
+        if (!PRESETS[state.preset]) state.preset = keys[0];
+        renderPresetButtons();
+        render();
+      } catch {}
+    }
+
+    bindPresetButtons();
+
+    document.querySelectorAll('[data-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.count = Number(btn.getAttribute('data-mode')) || 3;
+        document.querySelectorAll('[data-mode]').forEach((b) => b.classList.toggle('active', b === btn));
+        render();
+      });
+    });
+
+    document.getElementById('rotateBtn').addEventListener('click', (e) => {
+      state.landscape = !state.landscape;
+      e.currentTarget.classList.toggle('active', state.landscape);
+      render();
+    });
+
+    document.getElementById('autoFitBtn').addEventListener('click', (e) => {
+      state.autoFit = !state.autoFit;
+      e.currentTarget.classList.toggle('active', state.autoFit);
+      applyStageFit();
+    });
+
+    document.getElementById('reloadAllBtn').addEventListener('click', () => {
+      document.querySelectorAll('iframe.phone-frame').forEach((f, idx) => {
+        f.src = state.routes[idx] || '/';
+      });
+    });
+
+    window.addEventListener('resize', () => requestAnimationFrame(applyStageFit));
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(() => requestAnimationFrame(applyStageFit)).observe(toolbar);
+    }
+
+    render();
+    void hydratePresetsFromScreenEntity();
+  </script>
+</body>
+</html>

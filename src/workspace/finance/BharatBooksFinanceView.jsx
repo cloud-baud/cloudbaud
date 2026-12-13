@@ -13,6 +13,15 @@ export default function BharatBooksFinanceView({ defaultModule = 'accounting', d
     effectiveRoles.includes('sys_admin') &&
     !effectiveRoles.includes('app_admin');
 
+  const getHeaders = useMemo(
+    () => async () => {
+      const { data } = await supabaseHub.auth.getSession();
+      const token = data?.session?.access_token || '';
+      return token ? { Authorization: `Bearer ${token}` } : {};
+    },
+    [],
+  );
+
   const repository = useMemo(
     () =>
       createRestProxyFinanceRepository({
@@ -20,17 +29,13 @@ export default function BharatBooksFinanceView({ defaultModule = 'accounting', d
         appSlug: 'cloudbaud',
         workspaceId: workspaceSlug || 'cloudbaud-main',
         companyDefaults: {
-          name: 'CloudBaud Finance Books',
+          name: 'CloudBaud India Books & Expenses',
           state: 'Maharashtra',
           stateCode: '27',
         },
-        getHeaders: async () => {
-          const { data } = await supabaseHub.auth.getSession();
-          const token = data?.session?.access_token || '';
-          return token ? { Authorization: `Bearer ${token}` } : {};
-        },
+        getHeaders,
       }),
-    [workspaceSlug],
+    [workspaceSlug, getHeaders],
   );
 
   const basePath = workspaceSlug
@@ -46,6 +51,8 @@ export default function BharatBooksFinanceView({ defaultModule = 'accounting', d
       areaSlug={area || defaultArea}
       filterSlug={filter}
       readOnly={isSysAdminOnly}
+      bankFeedEndpoint="/api/finance/bank-feeds"
+      getBankFeedHeaders={getHeaders}
       onNavigate={(m, a) => navigate(`${basePath}/${m}/${a}`)}
     />
   );

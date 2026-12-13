@@ -265,7 +265,8 @@ export async function handleRecruiterChatRequest({ method = 'GET', url = '', hea
   const cfg = resolveEnv(env);
   const parsedUrl = new URL(url || '/api/ai/recruiter-chat', `https://${APP_DOMAIN}`);
   const appSlug = String(body?.appSlug || parsedUrl.searchParams.get('appSlug') || APP_SLUG).trim().toLowerCase() || APP_SLUG;
-  const roleSlug = String(body?.roleSlug || parsedUrl.searchParams.get('roleSlug') || '').trim().toLowerCase();
+  const rawRoleSlug = String(body?.roleSlug || parsedUrl.searchParams.get('roleSlug') || '').trim().toLowerCase();
+  const roleSlug = rawRoleSlug.split('?')[0].trim();
 
   const config = await loadAppAiConfig(cfg, appSlug);
   const defaultBotName = config.capabilities.chat.botName || resolveDefaultBotName(appSlug, { domain: APP_DOMAIN });

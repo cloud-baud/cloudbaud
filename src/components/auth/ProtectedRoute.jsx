@@ -15,13 +15,7 @@ const ProtectedRoute = () => {
         );
     }
 
-    const isDev = import.meta.env.DEV;
-    // NEW: Check if user explicitly signed out
-    // Why: In DEV, `!user && !isDev` was false, so it let you in with no user after Sign Out.
-    // We now also block if signed-out flag exists, forcing /login even in DEV.
-    const hasSignedOut = localStorage.getItem('cb_has_signed_out') === '1';
-
-    if (!user && (!isDev || hasSignedOut)) {
+    if (!user) {
         return <Navigate to="/login" replace />;
     }
 

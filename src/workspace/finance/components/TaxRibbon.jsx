@@ -44,12 +44,12 @@ const YEAR_DOCUMENTS = {
     },
     2022: {
         docs: [
-            { id: 'w2', short: 'W-2 Jishnu/Deepika', label: 'W-2 Wages ($95k)', status: 'empty', file: null },
-            { id: '1099nec', short: '1099-NEC ($351k)', label: 'CloudBaud LLC Consulting', status: 'empty', file: null },
+            { id: 'w2', short: 'W-2 (Deepika)', label: 'Form W-2 (Deepika)', status: 'empty', file: null },
+            { id: '1099nec', short: '1099-NEC Consulting', label: 'CloudBaud LLC Consulting', status: 'empty', file: null },
             { id: '1098_wr', short: '1098 Woodridge', label: 'Form 1098 Mortgage Interest', status: 'empty', file: null },
             { id: 'proptax_wr', short: 'Prop Tax Woodridge', label: 'King County Tax Statement', status: 'empty', file: null },
-            { id: 'rental_oc', short: 'Rental Olympic Ct', label: 'CAD 17,520 Lease + CAD Expenses', status: 'empty', file: null },
-            { id: 'rental_cc', short: 'Rental Cherry Crest', label: '$26,760 Lease + HOA ($5,012)', status: 'empty', file: null },
+            { id: 'rental_oc', short: 'Rental Olympic Ct', label: 'Olympic Court Lease + Expenses (CAD)', status: 'empty', file: null },
+            { id: 'rental_cc', short: 'Rental Cherry Crest', label: 'Cherry Crest Lease + HOA Statement', status: 'empty', file: null },
         ]
     },
     2021: {
@@ -106,7 +106,6 @@ export { DOC_BASE, YEAR_DOCUMENTS };
 export default function TaxRibbon({
     activeYear = 2022,
     years = DEFAULT_TAX_YEARS,
-    viewMode = 'three_pane',
     activeSheet = 'googlesheet',
     onActiveSheetChange,
     onYearChange,
@@ -114,7 +113,6 @@ export default function TaxRibbon({
     isAddingYear = false,
     onDocPreview,
     onSave,
-    onOpenReturn,
     onUpload,
     isDocsCollapsed = false,
     setIsDocsCollapsed,
@@ -122,10 +120,10 @@ export default function TaxRibbon({
     setIsFormCollapsed,
     activeConnectedNode,
     setActiveConnectedNode,
-    hoveredConnectedNode,
     setHoveredConnectedNode,
     entries = [],
     accounts = [],
+    docs = [],
     googleSheetUrl = TAX_SHEET_URL,
     googleDriveFolderUrl = TAX_DRIVE_FOLDER_URL,
     activeFileName = '',
@@ -213,8 +211,30 @@ export default function TaxRibbon({
     };
 
     const yearDocs = YEAR_DOCUMENTS[activeYear] || { docs: [] };
-    const tracked = yearDocs.docs?.filter(d => d.status === 'tracked') || [];
-    const empty = yearDocs.docs?.filter(d => d.status !== 'tracked') || [];
+    const liveTracked = (docs || [])
+        .filter((d) => d && d.doc_type !== 'RETURN' && (d.file_path || d.storage_path || d.hasFile))
+        .map((d) => {
+            const fileName = d.file_name || d.filename || d.name || 'Document';
+            const base = String(fileName).replace(/\.[^.]+$/, '');
+            const short = base.length > 18 ? `${base.slice(0, 16)}…` : base;
+            return {
+                id: d.id || fileName,
+                short,
+                label: fileName,
+                status: 'tracked',
+                file: fileName,
+                docObj: d,
+            };
+        });
+    const trackedNames = new Set(liveTracked.map((d) => String(d.label).toLowerCase()));
+    const staticTracked = liveTracked.length === 0
+        ? (yearDocs.docs?.filter((d) => d.status === 'tracked') || [])
+        : [];
+    const tracked = liveTracked.length > 0 ? liveTracked : staticTracked;
+    const empty = (yearDocs.docs || []).filter(
+        (d) => d.status !== 'tracked' && !trackedNames.has(String(d.label || d.file || '').toLowerCase())
+    );
+    const mergedChips = [...tracked, ...empty];
 
     const renderChip = (doc) => (
         <button
@@ -224,11 +244,13 @@ export default function TaxRibbon({
                 doc.status === 'tracked'
                     ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/20"
                     : "bg-amber-500/10 border-amber-500/30 text-amber-300 hover:bg-amber-500/20",
-                doc.file ? "cursor-pointer" : "cursor-pointer opacity-80"
+                (doc.file || doc.docObj) ? "cursor-pointer" : "cursor-pointer opacity-80"
             )}
             title={`${doc.label}${doc.file ? ` — Click to view ${doc.file}` : ' — Needs Upload'}`}
             onClick={() => {
-                if (doc.file) {
+                if (doc.docObj) {
+                    onDocPreview?.(doc.docObj);
+                } else if (doc.file) {
                     onDocPreview?.(`${DOC_BASE}/${activeYear}/${doc.file}`);
                 }
             }}
@@ -704,8 +726,8 @@ export default function TaxRibbon({
 
                         {/* Quick Document Chips */}
                         <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
-                            {yearDocs.docs?.length > 0 ? (
-                                yearDocs.docs.map(renderChip)
+                            {mergedChips.length > 0 ? (
+                                mergedChips.map(renderChip)
                             ) : (
                                 <span className="text-[11px] text-white/40 italic">
                                     Use the Master Checklist or upload docs directly for {activeYear}

@@ -5,7 +5,7 @@ import { Button } from '@/shared/ui/button';
 import SEO from '@/components/common/SEO';
 import { technicalCapabilities } from '@/workspace/data/capabilities';
 import FabricDemo from '@/workspace/sales/FabricDemo';
-import FinOpsDashboard from '@/workspace/FinOpsDashboard';
+import FinOpsDashboard from '@/workspace/finance/FinOpsDashboard';
 import FabricDiscoveryWizard from '@/components/discovery/FabricDiscoveryWizard';
 import GenericDiscoveryWizard from '@/components/discovery/GenericDiscoveryWizard';
 import { getAssessmentComponent } from '@/components/assessments/index.jsx';

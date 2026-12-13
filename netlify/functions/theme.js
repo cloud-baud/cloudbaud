@@ -3,6 +3,7 @@
 // security.api_routes_hub_auth_required, idempotency_must_be_synolic_level, events.immutable_append_only.
 
 import crypto from 'crypto';
+import { sanitizeThemeConfig } from '../../src/shared/lib/sanitizeMenuTypography.js';
 
 const APP_SLUG = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
 const APP_DOMAIN = String(process.env.APP_DOMAIN || process.env.VITE_APP_DOMAIN || 'cloudbaud.com').trim().toLowerCase();
@@ -48,6 +49,10 @@ function spokeHeaders(spokeKey, write = false) {
   };
 }
 
+const HUB_CALLER_CACHE_TTL_MS = 45_000;
+const HUB_CALLER_CACHE_MAX = 200;
+const hubCallerCache = new Map();
+
 async function verifyHubCaller(headers, cfg) {
   const auth = getHeader(headers, 'authorization');
   const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
@@ -55,9 +60,30 @@ async function verifyHubCaller(headers, cfg) {
     return { ok: false, status: 401, error: 'Hub JWT Bearer token required.' };
   }
 
-  const userRes = await fetch(`${cfg.hubUrl}/auth/v1/user`, {
-    headers: { apikey: cfg.hubKey, Authorization: `Bearer ${token}` },
-  });
+  const cacheKey = sha256Hex(`${token}|${APP_SLUG}|${APP_DOMAIN}`);
+  const now = Date.now();
+  const cached = hubCallerCache.get(cacheKey);
+  if (cached && now < cached.expiresAt) {
+    return cached.value;
+  }
+  if (cached) hubCallerCache.delete(cacheKey);
+
+  const [userRes, rpcRes] = await Promise.all([
+    fetch(`${cfg.hubUrl}/auth/v1/user`, {
+      headers: { apikey: cfg.hubKey, Authorization: `Bearer ${token}` },
+    }),
+    fetch(`${cfg.hubUrl}/rest/v1/rpc/current_roles`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.hubKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Profile': 'udm',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_app_slug: APP_SLUG }),
+    }).catch(() => null),
+  ]);
+
   if (!userRes.ok) {
     return { ok: false, status: 401, error: `Invalid or expired Hub session (HTTP ${userRes.status}).` };
   }
@@ -68,31 +94,33 @@ async function verifyHubCaller(headers, cfg) {
   }
 
   let roles = [];
-  try {
-    const rpcRes = await fetch(`${cfg.hubUrl}/rest/v1/rpc/current_roles`, {
-      method: 'POST',
-      headers: {
-        apikey: cfg.hubKey,
-        Authorization: `Bearer ${token}`,
-        'Content-Profile': 'udm',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ p_app_slug: APP_SLUG }),
-    });
-    if (rpcRes.ok) {
+  if (rpcRes && rpcRes.ok) {
+    try {
       const parsed = await rpcRes.json();
       if (Array.isArray(parsed)) {
         roles = parsed.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean);
       }
-    }
-  } catch {}
+    } catch {}
+  }
 
   if (roles.length === 0) {
     if (email === `admin@${APP_DOMAIN}`) roles = ['app_admin'];
     else if (email === 'admin@synolic.tech') roles = ['sys_admin'];
   }
 
-  return { ok: true, email, userId: user.id || null, roles };
+  const caller = { ok: true, email, userId: user.id || null, roles };
+  if (hubCallerCache.size >= HUB_CALLER_CACHE_MAX) {
+    for (const [k, v] of hubCallerCache.entries()) {
+      if (now >= v.expiresAt) hubCallerCache.delete(k);
+    }
+    while (hubCallerCache.size >= HUB_CALLER_CACHE_MAX) {
+      const oldestKey = hubCallerCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      hubCallerCache.delete(oldestKey);
+    }
+  }
+  hubCallerCache.set(cacheKey, { value: caller, expiresAt: now + HUB_CALLER_CACHE_TTL_MS });
+  return caller;
 }
 
 function sha256Hex(raw) {
@@ -131,7 +159,7 @@ export async function handleThemeRequest({ method, headers, body, env = process.
       body: {
         ok: true,
         row,
-        config: row?.data ?? null,
+        config: row?.data ? sanitizeThemeConfig(row.data) : null,
         meta: {
           entityId: row?.id,
           updatedAt: row?.updated_at ?? null,
@@ -142,10 +170,11 @@ export async function handleThemeRequest({ method, headers, body, env = process.
   }
 
   // POST: Upsert theme_config in saas.entities, settings.theme.all_roles in saas.policies, and log in saas.events
-  const config = body?.config && typeof body.config === 'object' ? body.config : null;
-  if (!config) {
+  const rawConfig = body?.config && typeof body.config === 'object' ? body.config : null;
+  if (!rawConfig) {
     return { status: 400, body: { ok: false, error: 'Request body must contain a config object.' } };
   }
+  const config = sanitizeThemeConfig(rawConfig);
 
   const nowIso = new Date().toISOString();
   const signature = JSON.stringify({

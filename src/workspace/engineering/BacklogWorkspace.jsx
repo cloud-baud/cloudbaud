@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
+  ArrowUpRight,
   Bug,
+  Building2,
   Calendar,
   Check,
   Copy,
   Flag,
+  Globe,
   Layers,
   ListChecks,
   Plus,
@@ -14,13 +17,45 @@ import {
 } from 'lucide-react';
 import {
   createEntity,
+  detectWorkspaceFromPath,
+  readAggregatedBacklog,
+  readBacklogFederationStatus,
   readEntities,
+  triggerSdpBacklogSync,
   updateEntity,
 } from '@/shared/lib/synolicPrimitives';
 import SprintKanbanBoard from './SprintKanbanBoard';
 
 const WORK_ITEM_TYPES = ['Story', 'Task', 'Bug', 'Chore'];
 const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
+const TASK_ENTITY_TYPES = new Set([
+  'work_item',
+  'backlog_item',
+  'task',
+  'c6951_sprint_item',
+  'c6951_compliance_item',
+  'c6951_logistics_item',
+  'compliance_item',
+  'marketing_item',
+]);
+
+function buildStatusPatch(item, nextStatus) {
+  const patch = { item_status: nextStatus };
+  const entityType = String(item?.entity_type || '');
+  if (entityType.startsWith('c6951_') || 'status' in (item?.data || {})) {
+    patch.status = nextStatus === 'ready' ? 'open' : nextStatus;
+  }
+  return patch;
+}
+
+function sdpSyncLabel(row) {
+  const origin = row?.data?.origin_layer || row?.data?.federation?.origin;
+  if (origin === 'sdp_disclosed') return 'From SDP';
+  const syncStatus = row?.data?.federation?.sdp_sync_status;
+  if (syncStatus === 'synced') return 'SDP Synced';
+  if (syncStatus === 'failed') return 'SDP Retry';
+  return 'SDP Queued';
+}
 const WORK_ITEM_STATUSES = [
   { value: 'ready', label: 'Ready' },
   { value: 'in_progress', label: 'In Progress' },
@@ -128,7 +163,12 @@ function DetailRow({ label, value }) {
   );
 }
 
-export default function BacklogWorkspace({ pathname, activeNode }) {
+export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug = null }) {
+  const effectiveWorkspaceSlug = useMemo(
+    () => (workspaceSlug ? String(workspaceSlug).trim().toLowerCase() : detectWorkspaceFromPath(pathname)),
+    [workspaceSlug, pathname]
+  );
+
   const { section, filter } = useMemo(
     () => resolveBacklogRoute(pathname, activeNode),
     [pathname, activeNode]
@@ -138,6 +178,13 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
   const [sprints, setSprints] = useState([]);
   const [epics, setEpics] = useState([]);
   const [milestones, setMilestones] = useState([]);
+  const [workspaces, setWorkspaces] = useState([]);
+  const [aggSummary, setAggSummary] = useState(null);
+  const [federationStatus, setFederationStatus] = useState(null);
+  const [syncingSdp, setSyncingSdp] = useState(false);
+  const [originFilter, setOriginFilter] = useState('all');
+  const [appFilter, setAppFilter] = useState('all');
+  const [wsFilter, setWsFilter] = useState('all');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [selectedId, setSelectedId] = useState(null);
@@ -155,16 +202,18 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
   );
 
   const handleKanbanMoveItem = async (item, nextStatus) => {
+    const patch = buildStatusPatch(item, nextStatus);
     setWorkItems((prev) =>
       prev.map((w) =>
         w.id === item.id
-          ? { ...w, status: nextStatus, data: { ...(w.data || {}), item_status: nextStatus } }
+          ? { ...w, status: nextStatus, data: { ...(w.data || {}), ...patch } }
           : w
       )
     );
-    const res = await updateEntity(item.id, 'work_item', {
-      status: nextStatus,
-      data: { ...(item.data || {}), item_status: nextStatus },
+    const res = await updateEntity(item.id, {
+      entity_type: item.entity_type || 'work_item',
+      name: item.name,
+      data: patch,
     });
     if (!res?.ok) {
       setLoadError(res?.error || 'Failed to move card');
@@ -173,6 +222,7 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
   };
 
   const handleKanbanCreateItem = async ({ title, item_type, priority, item_status, assignee, sprint_slug }) => {
+    const targetWs = effectiveWorkspaceSlug || null;
     const res = await createEntity({
       entity_type: 'work_item',
       name: title,
@@ -185,6 +235,9 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
         item_status,
         assignee,
         sprint_slug,
+        ...(targetWs ? { workspace_slug: targetWs, source_workspace_slug: targetWs } : {}),
+        source_app_slug: 'cloudbaud',
+        app_owner: 'cbdc',
       },
     });
     if (!res?.ok) {
@@ -206,8 +259,17 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
     epic_slug: '',
     story_points: '',
     assignee: 'jish.nath@cloudbaud.com',
+    workspace_slug: effectiveWorkspaceSlug || '',
+    app_owner: 'cbdc',
     description: '',
   });
+
+  useEffect(() => {
+    setItemForm((f) => ({
+      ...f,
+      workspace_slug: effectiveWorkspaceSlug || '',
+    }));
+  }, [effectiveWorkspaceSlug]);
 
   const [sprintForm, setSprintForm] = useState({
     name: '',
@@ -230,26 +292,30 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
     setLoading(true);
     setLoadError('');
     try {
-      const [wRes, sRes, eRes, mRes] = await Promise.all([
-        readEntities('work_item'),
+      const [aggRes, sRes, eRes, mRes, fedRes] = await Promise.all([
+        readAggregatedBacklog({ workspaceSlug: effectiveWorkspaceSlug }),
         readEntities('sprint'),
         readEntities('epic'),
         readEntities('milestone'),
+        effectiveWorkspaceSlug ? Promise.resolve(null) : readBacklogFederationStatus(),
       ]);
       const errs = [];
-      if (!wRes.ok) errs.push(`work_item: ${wRes.error}`);
+      if (!aggRes.ok) errs.push(`aggregated_backlog: ${aggRes.error}`);
       if (!sRes.ok) errs.push(`sprint: ${sRes.error}`);
       if (!eRes.ok) errs.push(`epic: ${eRes.error}`);
       if (!mRes.ok) errs.push(`milestone: ${mRes.error}`);
       if (errs.length > 0) setLoadError(errs.join(' | '));
-      setWorkItems(wRes.items || []);
+      setWorkItems(aggRes.items || []);
+      setWorkspaces(aggRes.workspaces || []);
+      setAggSummary(aggRes.summary || null);
       setSprints(sRes.items || []);
       setEpics(eRes.items || []);
       setMilestones(mRes.items || []);
+      setFederationStatus(fedRes?.ok ? fedRes : null);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [effectiveWorkspaceSlug]);
 
   useEffect(() => {
     void loadAll();
@@ -266,9 +332,45 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
     return [...epics, ...milestones];
   }, [epics, milestones]);
 
+  const availableApps = useMemo(() => {
+    const map = new Map();
+    for (const w of workItems) {
+      const slug = String(w.data?.source_app_slug || 'cloudbaud').toLowerCase();
+      if (!map.has(slug)) {
+        map.set(slug, w.data?.source_app_name || slug);
+      }
+    }
+    return [...map.entries()].map(([slug, name]) => ({ slug, name }));
+  }, [workItems]);
+
+  const availableWorkspaces = useMemo(() => {
+    const map = new Map();
+    for (const ws of workspaces) {
+      map.set(ws.slug, ws.name || ws.slug);
+    }
+    for (const w of workItems) {
+      const slug = w.data?.source_workspace_slug;
+      if (slug && !map.has(slug)) {
+        map.set(slug, w.data?.source_workspace_name || slug);
+      }
+    }
+    return [...map.entries()].map(([slug, name]) => ({ slug, name }));
+  }, [workspaces, workItems]);
+
   const visibleRows = useMemo(() => {
+    const matchesFederationFilters = (w) => {
+      if (effectiveWorkspaceSlug) return true;
+      const d = w.data || {};
+      const origin = d.origin_layer || 'local';
+      if (originFilter !== 'all' && origin !== originFilter) return false;
+      if (appFilter !== 'all' && String(d.source_app_slug || 'cloudbaud').toLowerCase() !== appFilter) return false;
+      if (wsFilter !== 'all' && String(d.source_workspace_slug || '') !== wsFilter) return false;
+      return true;
+    };
+
     if (section === 'items') {
       return workItems.filter((w) => {
+        if (!matchesFederationFilters(w)) return false;
         const st = String(w.data?.item_status || w.status || 'ready').toLowerCase();
         if (filter === 'ready') return st === 'ready';
         if (filter === 'in-progress') return st === 'in_progress' || st === 'in-progress';
@@ -279,6 +381,7 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
     }
     if (section === 'bugs') {
       return workItems.filter((w) => {
+        if (!matchesFederationFilters(w)) return false;
         if (String(w.data?.item_type || '').toLowerCase() !== 'bug') return false;
         const st = String(w.data?.item_status || w.status || 'ready').toLowerCase();
         const prio = String(w.data?.priority || '').toUpperCase();
@@ -310,7 +413,7 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
       if (filter === 'active') return st !== 'completed' && st !== 'done';
       return true;
     });
-  }, [section, filter, workItems, sprints, combinedEpicsAndMilestones]);
+  }, [section, filter, workItems, sprints, combinedEpicsAndMilestones, effectiveWorkspaceSlug, originFilter, appFilter, wsFilter]);
 
   useEffect(() => {
     if (visibleRows.length === 0) {
@@ -340,6 +443,8 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
           setSaveError('Title is required.');
           return;
         }
+        const targetWorkspaceSlug = effectiveWorkspaceSlug || String(itemForm.workspace_slug || '').trim().toLowerCase() || null;
+        const targetAppOwner = String(itemForm.app_owner || 'cbdc').trim().toLowerCase() || 'cbdc';
         res = await createEntity({
           entity_type: 'work_item',
           name: title,
@@ -355,6 +460,11 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
             story_points: itemForm.story_points ? Number(itemForm.story_points) : null,
             assignee: String(itemForm.assignee || '').trim() || null,
             description: String(itemForm.description || '').trim() || null,
+            source_app_slug: 'cloudbaud',
+            app_owner: targetAppOwner,
+            ...(targetWorkspaceSlug
+              ? { workspace_slug: targetWorkspaceSlug, source_workspace_slug: targetWorkspaceSlug }
+              : {}),
           },
         });
       } else if (section === 'sprints') {
@@ -405,12 +515,44 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
       await loadAll();
       if (res.item?.id) setSelectedId(res.item.id);
       setShowCreateForm(false);
-      setSavedBanner('Saved to saas.entities');
+      const syncMsg =
+        res.sdpSync?.status === 'synced'
+          ? 'Saved & bubbled to SDP'
+          : res.sdpSync?.status === 'pending_sdp_config'
+            ? 'Saved & queued for SDP'
+            : 'Saved to saas.entities';
+      setSavedBanner(syncMsg);
       setItemForm((f) => ({ ...f, title: '', description: '', story_points: '' }));
       setSprintForm((f) => ({ ...f, name: '', goal: '' }));
       setEpicForm((f) => ({ ...f, title: '', description: '' }));
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSyncSdp = async () => {
+    if (syncingSdp) return;
+    setSyncingSdp(true);
+    setSaveError('');
+    setSavedBanner('');
+    try {
+      const res = await triggerSdpBacklogSync({ action: 'sync_now' });
+      if (!res?.ok) {
+        setSaveError(res?.error || 'SDP backlog sync failed.');
+        return;
+      }
+      await loadAll();
+      if (!res.sdp?.configured) {
+        setSavedBanner(
+          `SDP Queued (${res.bubbled?.pendingSdpConfig ?? 0} tasks ready · configure SDP_BACKLOG_API_URL or SDP_SUPABASE_SPOKE_URL)`
+        );
+      } else {
+        const pushed = res.bubbled?.synced ?? 0;
+        const disclosed = (res.pulled?.created ?? 0) + (res.pulled?.updated ?? 0);
+        setSavedBanner(`SDP Synced: ${pushed} bubbled up · ${disclosed} disclosed from SDP`);
+      }
+    } finally {
+      setSyncingSdp(false);
     }
   };
 
@@ -429,17 +571,31 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
         return;
       }
       await loadAll();
-      setSavedBanner('Saved to saas.entities');
+      setSavedBanner(
+        res.sdpSync?.status === 'synced'
+          ? 'Updated & synced to SDP'
+          : 'Saved to saas.entities'
+      );
     } finally {
       setSaving(false);
     }
   };
 
   const sectionMeta = {
-    items: { label: 'Work Items', icon: ListChecks, cta: 'New Work Item', entityLabel: 'work_item' },
+    items: {
+      label: 'Work Items',
+      icon: ListChecks,
+      cta: 'New Work Item',
+      entityLabel: effectiveWorkspaceSlug ? 'work_item (workspace scoped)' : 'aggregated tasks + SDP (app_owner: cbdc)',
+    },
     sprints: { label: 'Sprints', icon: Calendar, cta: 'Create Sprint', entityLabel: 'sprint' },
     epics: { label: 'Epics & Milestones', icon: Flag, cta: 'New Epic', entityLabel: 'epic, milestone' },
-    bugs: { label: 'Bugs & Issues', icon: Bug, cta: 'Log Bug', entityLabel: 'work_item (Bug)' },
+    bugs: {
+      label: 'Bugs & Issues',
+      icon: Bug,
+      cta: 'Log Bug',
+      entityLabel: effectiveWorkspaceSlug ? 'work_item (Bug · scoped)' : 'aggregated bugs + SDP',
+    },
   }[section];
 
   const SectionIcon = sectionMeta.icon;
@@ -495,6 +651,23 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
             <Plus className="w-3 h-3" />
             <span>{sectionMeta.cta}</span>
           </button>
+          {!effectiveWorkspaceSlug && (
+            <button
+              type="button"
+              onClick={() => void handleSyncSdp()}
+              disabled={syncingSdp}
+              className="px-2 py-1 rounded border text-xs flex items-center gap-1 cursor-pointer hover:opacity-85"
+              style={{
+                borderColor: 'var(--border)',
+                background: federationStatus?.sdp?.configured ? 'var(--accent-soft)' : 'var(--bg-secondary)',
+                color: federationStatus?.sdp?.configured ? 'var(--accent)' : 'var(--text-primary)',
+              }}
+              title="Bubble pending tasks to SDP central backlog and disclose app_owner=cbdc tasks"
+            >
+              <ArrowUpRight className={`w-3 h-3 ${syncingSdp ? 'animate-pulse' : ''}`} />
+              <span>{syncingSdp ? 'Syncing SDP...' : 'Sync SDP'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void loadAll()}
@@ -511,6 +684,89 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
           </button>
         </div>
       </div>
+
+      {/* Aggregation & SDP Federation Bar */}
+      {(section === 'items' || section === 'bugs') && (
+        <div
+          className="px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
+          style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              className="px-2 py-0.5 rounded font-mono inline-flex items-center gap-1"
+              style={{ background: 'var(--bg-surface)', color: 'var(--accent)' }}
+            >
+              {effectiveWorkspaceSlug ? <Building2 className="w-3 h-3" /> : <Globe className="w-3 h-3" />}
+              <span>
+                {effectiveWorkspaceSlug
+                  ? `Workspace Scope: ${effectiveWorkspaceSlug} · Auto-bubbles to SDP`
+                  : 'CloudBaud Parent Backlog · All Workspaces, Sites & SDP (app_owner: cbdc)'}
+              </span>
+            </span>
+
+            {!effectiveWorkspaceSlug && (
+              <>
+                {[
+                  { key: 'all', label: `All (${aggSummary?.total ?? workItems.length})` },
+                  { key: 'local', label: `Root (${aggSummary?.local ?? 0})` },
+                  { key: 'workspace', label: `Workspaces & Sites (${aggSummary?.workspace ?? 0})` },
+                  { key: 'sdp_disclosed', label: `SDP Disclosed (${aggSummary?.sdpDisclosed ?? 0})` },
+                ].map((tab) => {
+                  const active = originFilter === tab.key;
+                  return (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setOriginFilter(tab.key)}
+                      className="px-2 py-0.5 rounded border text-xs cursor-pointer"
+                      style={{
+                        borderColor: active ? 'var(--accent)' : 'var(--border)',
+                        background: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                        color: active ? 'var(--accent)' : 'var(--text-muted)',
+                      }}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </>
+            )}
+          </div>
+
+          {!effectiveWorkspaceSlug && (
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={appFilter}
+                onChange={(e) => setAppFilter(e.target.value)}
+                aria-label="Filter by source app"
+                className="px-2 py-0.5 rounded border text-xs"
+                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                <option value="all">All Apps</option>
+                {availableApps.map((a) => (
+                  <option key={a.slug} value={a.slug}>
+                    App: {a.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={wsFilter}
+                onChange={(e) => setWsFilter(e.target.value)}
+                aria-label="Filter by workspace or site"
+                className="px-2 py-0.5 rounded border text-xs"
+                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+              >
+                <option value="all">All Workspaces / Sites</option>
+                {availableWorkspaces.map((w) => (
+                  <option key={w.slug} value={w.slug}>
+                    WS: {w.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
+      )}
 
       {(loadError || saveError) && (
         <div className="px-4 pt-3 shrink-0 space-y-2">
@@ -656,6 +912,38 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
                   value={itemForm.story_points}
                   onChange={(e) => setItemForm((f) => ({ ...f, story_points: e.target.value }))}
                   placeholder="3"
+                  className="w-full px-2 py-1 rounded border text-xs font-mono"
+                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                />
+              </label>
+              <label className="space-y-1">
+                <span className="block" style={{ color: 'var(--text-muted)' }}>
+                  Workspace / Site
+                </span>
+                <select
+                  value={effectiveWorkspaceSlug || itemForm.workspace_slug}
+                  disabled={Boolean(effectiveWorkspaceSlug)}
+                  onChange={(e) => setItemForm((f) => ({ ...f, workspace_slug: e.target.value }))}
+                  className="w-full px-2 py-1 rounded border text-xs"
+                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                >
+                  <option value="">CloudBaud Root (Global)</option>
+                  {availableWorkspaces.map((ws) => (
+                    <option key={ws.slug} value={ws.slug}>
+                      {ws.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="space-y-1">
+                <span className="block" style={{ color: 'var(--text-muted)' }}>
+                  App Owner (cbdc = Parent Disclosure)
+                </span>
+                <input
+                  type="text"
+                  value={itemForm.app_owner}
+                  onChange={(e) => setItemForm((f) => ({ ...f, app_owner: e.target.value }))}
+                  placeholder="cbdc"
                   className="w-full px-2 py-1 rounded border text-xs font-mono"
                   style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                 />
@@ -924,13 +1212,20 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
                             .filter(Boolean)
                             .join(' · ');
                 const statusText =
-                  row.entity_type === 'work_item'
+                  TASK_ENTITY_TYPES.has(row.entity_type)
                     ? rd.item_status || row.status
                     : row.entity_type === 'sprint'
                       ? rd.sprint_status || row.status
                       : row.entity_type === 'epic'
                         ? rd.epic_status || row.status
                         : row.status;
+                const isTaskRow = TASK_ENTITY_TYPES.has(row.entity_type);
+                const originBadge =
+                  isTaskRow && rd.origin_layer === 'sdp_disclosed'
+                    ? `SDP · ${rd.source_app_slug || 'child'}`
+                    : isTaskRow && rd.source_workspace_slug
+                      ? `ws: ${rd.source_workspace_name || rd.source_workspace_slug}`
+                      : null;
 
                 return (
                   <button
@@ -963,6 +1258,22 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
+                      {originBadge && (
+                        <span
+                          className="px-1.5 py-0.5 rounded font-mono"
+                          style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                        >
+                          {originBadge}
+                        </span>
+                      )}
+                      {isTaskRow && (
+                        <span
+                          className="px-1.5 py-0.5 rounded font-mono"
+                          style={{ background: 'var(--bg-secondary)', color: 'var(--text-muted)' }}
+                        >
+                          {sdpSyncLabel(row)}
+                        </span>
+                      )}
                       {rd.story_points !== undefined && rd.story_points !== null && (
                         <span className="font-mono" style={{ color: 'var(--text-muted)' }}>
                           {rd.story_points} pts
@@ -1012,7 +1323,7 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
             </div>
 
             <div className="p-3 flex-1 overflow-auto space-y-3 text-xs">
-              {selectedRow.entity_type === 'work_item' && (
+              {TASK_ENTITY_TYPES.has(selectedRow.entity_type) && (
                 <>
                   <div className="grid grid-cols-2 gap-2">
                     <label className="space-y-1">
@@ -1022,7 +1333,7 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
                       <select
                         value={selectedRow.data?.item_status || 'ready'}
                         disabled={saving}
-                        onChange={(e) => void handleQuickPatch(selectedRow, { item_status: e.target.value })}
+                        onChange={(e) => void handleQuickPatch(selectedRow, buildStatusPatch(selectedRow, e.target.value))}
                         className="w-full px-2 py-1 rounded border text-xs"
                         style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                       >
@@ -1059,6 +1370,23 @@ export default function BacklogWorkspace({ pathname, activeNode }) {
                     <DetailRow label="Story Points" value={selectedRow.data?.story_points} />
                     <DetailRow label="Assignee" value={selectedRow.data?.assignee} />
                     <DetailRow label="Description" value={selectedRow.data?.description} />
+                    <DetailRow
+                      label="Source App"
+                      value={
+                        selectedRow.data?.source_app_domain
+                          ? `${selectedRow.data?.source_app_name || selectedRow.data?.source_app_slug} (${selectedRow.data.source_app_domain})`
+                          : selectedRow.data?.source_app_name || selectedRow.data?.source_app_slug
+                      }
+                    />
+                    <DetailRow
+                      label="Workspace / Site"
+                      value={selectedRow.data?.source_workspace_name || selectedRow.data?.source_workspace_slug || 'CloudBaud Root'}
+                    />
+                    <DetailRow label="App Owner" value={selectedRow.data?.app_owner || 'cbdc'} />
+                    <DetailRow label="Origin Layer" value={selectedRow.data?.origin_layer} />
+                    <DetailRow label="Entity Type" value={selectedRow.data?.source_entity_type || selectedRow.entity_type} />
+                    <DetailRow label="SDP Sync" value={sdpSyncLabel(selectedRow)} />
+                    <DetailRow label="Canonical Key" value={selectedRow.data?.canonical_task_key} />
                   </div>
                 </>
               )}

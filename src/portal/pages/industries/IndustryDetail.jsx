@@ -34,9 +34,14 @@ const IndustryDetail = () => {
     const [error, setError] = useState(false);
 
     useEffect(() => {
+        let cancelled = false;
+        setLoading(true);
+        setError(false);
+
         const fetchIndustry = async () => {
             try {
                 const data = await getIndustryBySlug(slug);
+                if (cancelled) return;
 
                 if (data) {
                     // Flatten content for easier access
@@ -51,14 +56,26 @@ const IndustryDetail = () => {
                     setError(true);
                 }
             } catch (err) {
+                if (cancelled) return;
                 console.error('Error fetching industry:', err);
                 setError(true);
             } finally {
-                setLoading(false);
+                if (!cancelled) {
+                    setLoading(false);
+                }
             }
         };
 
-        if (slug) fetchIndustry();
+        if (slug) {
+            fetchIndustry();
+        } else {
+            setLoading(false);
+            setError(true);
+        }
+
+        return () => {
+            cancelled = true;
+        };
     }, [slug]);
 
     if (loading) {
@@ -138,7 +155,7 @@ const IndustryDetail = () => {
                                 <ul className="space-y-4">
                                     {industry.challenges.map((challenge, index) => (
                                         <li key={index} className="flex items-start gap-3">
-                                            <div className="w-2 h-2 bg-brand-magenta rounded-full mt-2 flex-shrink-0" />
+                                            <div className="w-2 h-2 bg-brand-magenta rounded-full mt-2 shrink-0" />
                                             <span className="text-gray-600 dark:text-gray-300">{challenge}</span>
                                         </li>
                                     ))}
@@ -156,7 +173,7 @@ const IndustryDetail = () => {
                         <div className="text-center mb-16">
                             <h2 className="text-4xl font-bold mb-4 text-gray-900 dark:text-white">
                                 Our{' '}
-                                <span className="bg-gradient-to-r from-brand-blue to-brand-aqua bg-clip-text text-transparent">
+                                <span className="bg-linear-to-r from-brand-blue to-brand-aqua bg-clip-text text-transparent">
                                     Solutions
                                 </span>
                             </h2>
@@ -192,7 +209,7 @@ const IndustryDetail = () => {
                         <div className="text-center mb-12">
                             <h2 className="text-4xl font-bold mb-4 text-gray-900 dark:text-white">
                                 Technology{' '}
-                                <span className="bg-gradient-to-r from-brand-blue to-brand-aqua bg-clip-text text-transparent">
+                                <span className="bg-linear-to-r from-brand-blue to-brand-aqua bg-clip-text text-transparent">
                                     Stack
                                 </span>
                             </h2>
@@ -222,7 +239,7 @@ const IndustryDetail = () => {
                         <div className="text-center mb-12">
                             <h2 className="text-4xl font-bold mb-4 text-gray-900 dark:text-white">
                                 Success{' '}
-                                <span className="bg-gradient-to-r from-brand-blue to-brand-aqua bg-clip-text text-transparent">
+                                <span className="bg-linear-to-r from-brand-blue to-brand-aqua bg-clip-text text-transparent">
                                     Story
                                 </span>
                             </h2>
@@ -281,7 +298,7 @@ const IndustryDetail = () => {
                 <div className="max-w-4xl mx-auto text-center">
                     <h2 className="text-4xl md:text-5xl font-bold mb-6 text-gray-900 dark:text-white">
                         Ready to{' '}
-                        <span className="bg-gradient-to-r from-brand-blue to-brand-aqua bg-clip-text text-transparent">
+                        <span className="bg-linear-to-r from-brand-blue to-brand-aqua bg-clip-text text-transparent">
                             get started
                         </span>
                         ?

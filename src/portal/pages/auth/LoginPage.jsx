@@ -1,6 +1,7 @@
 import React, { useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LoginScreen, LOGIN_SCREEN_HUB_POLICY_TYPE } from 'synolic.core/auth';
+import { AutoFitSection } from 'synolic.core/blueprints';
 import { supabaseHub } from '@/shared/lib/supabase';
 
 const CLOUDBAUD_LOGIN_SPEC = {
@@ -118,14 +119,22 @@ export default function LoginPage() {
   }, []);
 
   return (
-    <LoginScreen
-      spec={CLOUDBAUD_LOGIN_SPEC}
-      loadSpec={loadSpec}
-      onSendMagicLink={handleSendMagicLink}
-      onVerifyOtp={handleVerifyOtp}
-      onSignInWithPassword={handleSignInWithPassword}
-      onOAuthSignIn={handleOAuthSignIn}
-      onNavigatePortal={(href) => navigate(href)}
-    />
+    <div
+      className="min-h-dvh w-full flex items-center justify-center overflow-x-hidden"
+      style={{ backgroundColor: 'var(--bg-primary)', color: 'var(--text-primary)' }}
+    >
+      <AutoFitSection fitHeight topOffsetPx={16} minScale={0.5} className="w-full">
+        <LoginScreen
+          className="!min-h-0 !py-4"
+          spec={CLOUDBAUD_LOGIN_SPEC}
+          loadSpec={loadSpec}
+          onSendMagicLink={handleSendMagicLink}
+          onVerifyOtp={handleVerifyOtp}
+          onSignInWithPassword={handleSignInWithPassword}
+          onOAuthSignIn={handleOAuthSignIn}
+          onNavigatePortal={(href) => navigate(href)}
+        />
+      </AutoFitSection>
+    </div>
   );
 }

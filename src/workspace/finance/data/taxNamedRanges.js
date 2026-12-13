@@ -339,6 +339,84 @@ export const CONNECTED_TAX_NODES = {
     form1040FullLine: 'Line 5b — State and local real estate taxes (Woodridge / King County)',
     amount2022: 7271.09,
     description: 'King County property taxes for primary residence on Schedule A.'
+  },
+  interest_dividends: {
+    id: 'interest_dividends',
+    title: 'Interest & Dividends (Sch B)',
+    shortLabel: 'Interest & Div (G7 ↔ 2.6 ↔ Sch B)',
+    accountName: '1099-DIV/INT',
+    excelRowIndex: 7,
+    cellCoord2022: 'G7',
+    yearCoords: {
+      2025: 'D7',
+      2024: 'E7',
+      2023: 'F7',
+      2022: 'G7',
+      2021: 'H7',
+      2020: 'I7',
+      2019: 'J7',
+      2018: 'K7',
+      2017: 'L7'
+    },
+    checklistId: '1099_int_div',
+    checklistNum: '2.6',
+    checklistSectionId: 'income',
+    form1040FormId: 'schedule_b',
+    form1040LineLabel: 'Line 2b / 3b',
+    form1040FullLine: 'Schedule B / Form 1040 Lines 2b & 3b — Interest and Ordinary Dividends',
+    description: '1099-INT and 1099-DIV taxable interest and dividends flowing through Schedule B to Form 1040 Lines 2b & 3b.'
+  },
+  capital_gains: {
+    id: 'capital_gains',
+    title: 'Capital Gains (Sch D / 8949)',
+    shortLabel: 'Cap Gains (G8 ↔ 5.1 ↔ Sch D)',
+    accountName: '1099-B',
+    excelRowIndex: 8,
+    cellCoord2022: 'G8',
+    yearCoords: {
+      2025: 'D8',
+      2024: 'E8',
+      2023: 'F8',
+      2022: 'G8',
+      2021: 'H8',
+      2020: 'I8',
+      2019: 'J8',
+      2018: 'K8',
+      2017: 'L8'
+    },
+    checklistId: '1099_b_brokerage',
+    checklistNum: '5.1',
+    checklistSectionId: 'investments',
+    form1040FormId: 'schedule_d',
+    form1040LineLabel: 'Schedule D',
+    form1040FullLine: 'Schedule D / Form 8949 — Capital Gains & Losses and Loss Carryforward',
+    description: '1099-B brokerage sales and capital loss carryforwards reconciled on Form 8949 and Schedule D.'
+  },
+  rental_income: {
+    id: 'rental_income',
+    title: 'Rental Properties (Sch E)',
+    shortLabel: 'Rentals (G9 ↔ 3B.1 ↔ Sch E)',
+    accountName: 'Rental Cherry Crest',
+    excelRowIndex: 9,
+    cellCoord2022: 'G9',
+    yearCoords: {
+      2025: 'D9',
+      2024: 'E9',
+      2023: 'F9',
+      2022: 'G9',
+      2021: 'H9',
+      2020: 'I9',
+      2019: 'J9',
+      2018: 'K9',
+      2017: 'L9'
+    },
+    checklistId: 'cc_lease_rent',
+    checklistNum: '3B.1',
+    checklistSectionId: 'rentals_cherry_crest',
+    form1040FormId: 'schedule_e',
+    form1040LineLabel: 'Schedule E',
+    form1040FullLine: 'Schedule E / Form 8582 — Multi-Property Rental Income & Passive Loss Limits',
+    description: 'Cherry Crest, Olympic Court (CAD), and Woodridge rental schedules mapped to Schedule E and Schedule 1 Line 5.'
   }
 };
 

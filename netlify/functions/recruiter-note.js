@@ -1,9 +1,12 @@
+// Server-side /api/recruiter-note endpoint for CloudBaud
+// Policies: workspace.strict_boundary_isolation
 import { getStore } from '@netlify/blobs';
 import crypto from 'crypto';
 
 const RESEND_API = 'https://api.resend.com/emails';
 const NOTIFY_TO = 'jish.nath@cloudbaud.com';
 const FROM_ADDR = 'CloudBaud Recruiter Workspace <team@cloudbaud.com>';
+const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -37,11 +40,14 @@ export default async (req) => {
     return jsonResponse({ ok: true, id: 'ignored' }, 200);
   }
 
-  const roleSlug = String(payload.roleSlug || 'wtw-ai-architect').trim().slice(0, 80);
-  const roleTitle = String(payload.roleTitle || 'AI Architect — WTW').trim().slice(0, 140);
+  const roleSlug = String(payload.roleSlug || '').trim().toLowerCase().slice(0, 80);
+  if (!roleSlug || !SLUG_RE.test(roleSlug)) {
+    return jsonResponse({ ok: false, error: 'Valid roleSlug workspace identifier is required.' }, 400);
+  }
+  const roleTitle = String(payload.roleTitle || roleSlug).trim().slice(0, 140);
   const name = String(payload.name || '').trim().slice(0, 120);
   const email = String(payload.email || '').trim().slice(0, 160);
-  const company = String(payload.company || 'WTW').trim().slice(0, 120);
+  const company = String(payload.company || '').trim().slice(0, 120);
   const topic = String(payload.topic || 'General Question').trim().slice(0, 100);
   const preferredTime = String(payload.preferredTime || '').trim().slice(0, 200);
   const message = String(payload.message || '').trim().slice(0, 4000);

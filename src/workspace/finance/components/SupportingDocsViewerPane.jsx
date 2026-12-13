@@ -21,7 +21,7 @@ import {
   Link2
 } from 'lucide-react';
 import SpreadsheetPreview from './SpreadsheetPreview';
-import { uploadTaxDocument } from '../api/taxService';
+import { uploadTaxDocument, resolveTaxDocumentUrl } from '../api/taxService';
 import TaxChecklist from './TaxChecklist';
 import { saveTaxDocumentBlob, resolveDocumentUrl } from '../utils/taxDocumentStorage';
 import { CONNECTED_TAX_NODES } from '../data/taxNamedRanges';
@@ -33,56 +33,55 @@ import { TAX_DRIVE_FOLDER_URL } from '@/shared/lib/appConfig';
 // ─────────────────────────────────────────────────────────────────────────────
 export const TAX_DOCUMENTS_BY_YEAR = {
   2024: [
-    { id: 'doc_2024_w2', name: 'Dolly W2 2024.pdf', category: 'W2 Wages', payer: 'Dolly Inc.', amount: 84200.00, withholding: 12450.00, type: 'PDF', status: 'verified', hasFile: true, pages: 1 },
-    { id: 'doc_2024_1099nec', name: 'Sankara Jish Nath 1099 Year 24.docx', category: 'CloudBaud LLC', payer: 'Sankara LLC', amount: 12300.00, type: 'DOCX', status: 'verified', hasFile: true, pages: 2 },
-    { id: 'doc_2024_cb', name: 'CloudBaud LLC 2024 P&L', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', amount: 153952.00, type: 'PDF', status: 'needs_upload', hasFile: false },
-    { id: 'doc_2024_fidelity', name: 'Fidelity 9414 1099-B', category: '1099-B', payer: 'Fidelity Brokerage', amount: 18402.11, dividends: 2430.15, type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2024_w2', name: 'Form W-2 Wages (2024)', category: 'W2 Wages', payer: 'Employer', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2024_1099nec', name: '1099-NEC Consulting (2024)', category: 'CloudBaud LLC', payer: 'Client 1099', type: 'DOCX', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2024_cb', name: 'CloudBaud LLC 2024 P&L', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2024_fidelity', name: 'Fidelity 9414 1099-B', category: '1099-B', payer: 'Fidelity Brokerage', type: 'PDF', status: 'needs_upload', hasFile: false },
   ],
   2023: [
-    { id: 'doc_2023_w2', name: 'Deepika W2 2023.pdf', category: 'W2 Wages', payer: 'Bellevue School District 405', amount: 59110.59, withholding: 8005.09, type: 'PDF', status: 'verified', hasFile: true, pages: 1 },
-    { id: 'doc_2023_cb', name: 'CloudBaud LLC 2023 P&L', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', amount: 38376.00, type: 'PDF', status: 'needs_upload', hasFile: false },
-    { id: 'doc_2023_nri', name: 'NRI_Essentials_2023072100482718_AnnualReport_PaymentReceipt.pdf', category: 'Professional Services / CPA', payer: 'NRI Essentials', amount: 3500.00, type: 'PDF', status: 'verified', hasFile: true, pages: 2 },
+    { id: 'doc_2023_w2', name: 'Deepika W2 2023.pdf', category: 'W2 Wages', payer: 'Bellevue School District 405', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2023_cb', name: 'CloudBaud LLC 2023 P&L', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2023_nri', name: 'Health / Annual Report Receipt (2023)', category: 'Professional Services / CPA', payer: 'Provider Receipt', type: 'PDF', status: 'needs_upload', hasFile: false },
   ],
   2022: [
-    { id: 'doc_2022_w2', name: 'Deepika W2 2022.pdf', category: 'W2 Wages', payer: 'Bellevue School District 405', amount: 37995.76, withholding: 4063.44, type: 'PDF', status: 'verified', hasFile: true, pages: 2 },
-    { id: 'doc_2022_cb', name: 'CloudBaud LLC 2022 K-1', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', amount: 365772.34, type: 'PDF', status: 'needs_upload', hasFile: false },
-    { id: 'doc_2022_1098', name: 'Form 1098 (Mortgage Interest)', category: 'Real Estate Interest Woodridge', payer: 'Mortgage Lender', amount: 10516.14, type: 'PDF', status: 'needs_upload', hasFile: false },
-    { id: 'doc_2022_tax', name: 'Property Tax Statement', category: 'Real Estate Taxes Woodridge', payer: 'King County', amount: 7271.09, type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2022_w2', name: 'Form W-2 (Deepika)', category: 'W2 Wages', payer: 'Bellevue School District 405', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2022_cb', name: 'CloudBaud LLC 2022 K-1 / P&L', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2022_1098', name: 'Form 1098 (Mortgage Interest)', category: 'Real Estate Interest Woodridge', payer: 'Mortgage Lender', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2022_tax', name: 'Property Tax Statement', category: 'Real Estate Taxes Woodridge', payer: 'King County', type: 'PDF', status: 'needs_upload', hasFile: false },
   ],
   2021: [
-    { id: 'doc_2021_w2', name: 'Form W-2 Wages 2021', category: 'W2 Wages', payer: 'Employer', amount: 49793.32, withholding: 5834.02, type: 'PDF', status: 'needs_upload', hasFile: false },
-    { id: 'doc_2021_schc', name: 'business expenses CloudBaud 2021.xlsx', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', amount: 67285.01, type: 'XLSX', status: 'verified', hasFile: true, pages: 1 },
-    { id: 'doc_2021_1098', name: 'GetDocument.pdf', category: 'Real Estate Interest Woodridge', payer: 'Lender', amount: 10516.14, type: 'PDF', status: 'verified', hasFile: true, pages: 2 },
-    { id: 'doc_2021_cherry', name: 'CherryCrest_1099_2021.pdf', category: 'Rental Income', payer: 'Property Manager', amount: 4110.17, type: 'PDF', status: 'verified', hasFile: true, pages: 2 },
+    { id: 'doc_2021_w2', name: 'Form W-2 Wages 2021', category: 'W2 Wages', payer: 'Employer', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2021_schc', name: 'CloudBaud LLC Business Expenses 2021', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', type: 'XLSX', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2021_1098', name: 'Form 1098 Mortgage Interest (2021)', category: 'Real Estate Interest Woodridge', payer: 'Lender', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2021_cherry', name: 'Cherry Crest 1099 (2021)', category: 'Rental Income', payer: 'Property Manager', type: 'PDF', status: 'needs_upload', hasFile: false },
   ],
   2020: [
-    { id: 'doc_2020_w2', name: 'Form W-2 Wage Statement', category: 'W2 Wages', payer: 'Employer', amount: 69549.66, withholding: 10423.75, type: 'PDF', status: 'needs_upload', hasFile: false },
-    { id: 'doc_2020_comfort', name: 'Comfort Foods 1099-K & Ledger', category: 'Comfort Foods', payer: 'Comfort Foods Inc', amount: -44581.92, type: 'PDF', status: 'needs_upload', hasFile: false },
-    { id: 'doc_2020_cloudbaud', name: 'business expenses CloudBaud 2020.xlsx', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', amount: 365772.34, type: 'XLSX', status: 'verified', hasFile: true, pages: 1 },
-    { id: 'doc_2020_1098', name: 'Mortgage.pdf', category: 'Real Estate Interest Woodridge', payer: 'Mortgage Corp', amount: 16431.02, type: 'PDF', status: 'verified', hasFile: true, pages: 2 },
-    { id: 'doc_2020_condo', name: 'Condo real estate tax.docx', category: 'Real Estate Taxes Woodridge', payer: 'County Tax Collector', amount: 7191.32, type: 'DOCX', status: 'verified', hasFile: true, pages: 1 },
-    { id: 'doc_2020_cherry', name: 'CherryCrest_1099_2020.pdf', category: 'Rental Income', payer: 'Cherry Crest Rentals', amount: 3186.17, type: 'PDF', status: 'verified', hasFile: true, pages: 2 },
+    { id: 'doc_2020_w2', name: 'Form W-2 Wage Statement', category: 'W2 Wages', payer: 'Employer', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2020_comfort', name: 'Comfort Foods 1099-K & Ledger', category: 'Comfort Foods', payer: 'Comfort Foods Inc', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2020_cloudbaud', name: 'CloudBaud LLC Business Expenses 2020', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', type: 'XLSX', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2020_1098', name: 'Form 1098 Mortgage Interest (2020)', category: 'Real Estate Interest Woodridge', payer: 'Mortgage Corp', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2020_condo', name: 'Real Estate Tax Statement (2020)', category: 'Real Estate Taxes Woodridge', payer: 'County Tax Collector', type: 'DOCX', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2020_cherry', name: 'Cherry Crest 1099 (2020)', category: 'Rental Income', payer: 'Cherry Crest Rentals', type: 'PDF', status: 'needs_upload', hasFile: false },
   ],
   2019: [
-    { id: 'doc_2019_w2', name: '2019 W2.pdf', category: 'W2 Wages', payer: 'Employer', amount: 84444.89, withholding: 12386.28, type: 'PDF', status: 'verified', hasFile: true, pages: 1 },
-    { id: 'doc_2019_fidelity', name: '2019-Fidelity-9414-Consolidated-Form-1099.pdf', category: '1099-B', payer: 'Fidelity', amount: 79825.51, type: 'PDF', status: 'verified', hasFile: true, pages: 12 },
-    { id: 'doc_2019_mort', name: 'Mortgage_1098.pdf', category: 'Real Estate Interest Woodridge', payer: 'Lender', amount: 18719.36, type: 'PDF', status: 'verified', hasFile: true, pages: 2 },
-    { id: 'doc_2019_sep', name: '2019-SEP IRA-3704-Form-5498.pdf', category: 'SEP IRA', payer: 'Fidelity IRA', amount: 5500.00, type: 'PDF', status: 'verified', hasFile: true, pages: 1 },
+    { id: 'doc_2019_w2', name: 'Form W-2 (2019)', category: 'W2 Wages', payer: 'Employer', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2019_fidelity', name: 'Fidelity 9414 Consolidated Form 1099 (2019)', category: '1099-B', payer: 'Fidelity', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2019_mort', name: 'Form 1098 Mortgage Interest (2019)', category: 'Real Estate Interest Woodridge', payer: 'Lender', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2019_sep', name: 'SEP-IRA Form 5498 (2019)', category: 'SEP IRA', payer: 'Fidelity IRA', type: 'PDF', status: 'needs_upload', hasFile: false },
   ],
   2018: [
-    { id: 'doc_2018_w2', name: '2018 W2.pdf', category: 'W2 Wages', payer: 'Employer', amount: 70399.57, withholding: 7675.56, type: 'PDF', status: 'verified', hasFile: true, pages: 1 },
-    { id: 'doc_2018_ops', name: '2018-Operations-9414-Consolidated-Form-1099.pdf', category: '1099-B', payer: 'Fidelity Operations', amount: 485019.41, type: 'PDF', status: 'verified', hasFile: true, pages: 10 },
-    { id: 'doc_2018_woodridge', name: '2018-Woodridge-7692-Consolidated-Form-1099.pdf', category: '1099-B', payer: 'Fidelity Woodridge', amount: 12005.50, type: 'PDF', status: 'verified', hasFile: true, pages: 6 },
-    { id: 'doc_2018_sep', name: '2018-SEP-IRA-OLD-5224-Form-1099-R-.pdf', category: 'SEP IRA', payer: 'Fidelity IRA', amount: 43605.60, type: 'PDF', status: 'verified', hasFile: true, pages: 1 },
-    { id: 'doc_2018_bizex', name: 'business expenses CloudBaud 2018.xlsx', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', amount: 485019.41, type: 'XLSX', status: 'verified', hasFile: true, pages: 1 },
+    { id: 'doc_2018_w2', name: 'Form W-2 (2018)', category: 'W2 Wages', payer: 'Employer', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2018_ops', name: 'Fidelity Operations 9414 Form 1099 (2018)', category: '1099-B', payer: 'Fidelity Operations', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2018_woodridge', name: 'Fidelity Woodridge 7692 Form 1099 (2018)', category: '1099-B', payer: 'Fidelity Woodridge', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2018_sep', name: 'SEP-IRA Form 1099-R (2018)', category: 'SEP IRA', payer: 'Fidelity IRA', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2018_bizex', name: 'CloudBaud LLC Business Expenses 2018', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', type: 'XLSX', status: 'needs_upload', hasFile: false },
   ],
   2017: [
-    { id: 'doc_2017_1040', name: 'Nath2017Form1040.pdf', category: 'Form 1040', payer: 'IRS Form 1040 Return', amount: 63132.46, type: 'PDF', status: 'verified', hasFile: true, pages: 2 },
-    { id: 'doc_2017_w2', name: '2017 W2.pdf', category: 'W2 Wages', payer: 'Employer', amount: 63132.46, withholding: 7909.36, type: 'PDF', status: 'verified', hasFile: true, pages: 1 },
-    { id: 'doc_2017_fidelity', name: '2017-Fidelity-7692-Consolidated-Form-1099.pdf', category: '1099-B', payer: 'Fidelity', amount: 334565.42, type: 'PDF', status: 'verified', hasFile: true, pages: 8 },
-    { id: 'doc_2017_bizex', name: '2017 bizex CloudBaud Updated.xlsx', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', amount: 334565.42, type: 'XLSX', status: 'verified', hasFile: true, pages: 1 },
-    { id: 'doc_2017_1098', name: '2017_1098_Mortgage Interest.pdf', category: 'Real Estate Interest Woodridge', payer: 'Mortgage Corp', amount: 17619.67, type: 'PDF', status: 'verified', hasFile: true, pages: 2 },
-    { id: 'doc_2017_sep', name: '2017-SEP-IRA-OLD-5224-Form-5498.pdf', category: 'SEP IRA', payer: 'Fidelity IRA', amount: 5244.90, type: 'PDF', status: 'verified', hasFile: true, pages: 1 },
+    { id: 'doc_2017_w2', name: 'Form W-2 (2017)', category: 'W2 Wages', payer: 'Employer', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2017_fidelity', name: 'Fidelity 7692 Consolidated Form 1099 (2017)', category: '1099-B', payer: 'Fidelity', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2017_bizex', name: 'CloudBaud LLC Business Expenses 2017', category: 'CloudBaud LLC', payer: 'CloudBaud LLC', type: 'XLSX', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2017_1098', name: 'Form 1098 Mortgage Interest (2017)', category: 'Real Estate Interest Woodridge', payer: 'Mortgage Corp', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2017_sep', name: 'SEP-IRA Form 5498 (2017)', category: 'SEP IRA', payer: 'Fidelity IRA', type: 'PDF', status: 'needs_upload', hasFile: false },
   ]
 };
 
@@ -91,14 +90,13 @@ export default function SupportingDocsViewerPane({
   years,
   onYearChange,
   selectedCat,
-  setSelectedCat,
   selectedDoc,
   setSelectedDoc,
-  threads = {},
+  spokeDocs = [],
+  onDocUploaded,
   openReviewPanel,
   isDocsCollapsed,
   setIsDocsCollapsed,
-  onSelectAndSwitch,
   onTransferValue,
   activeConnectedNode,
   setActiveConnectedNode,
@@ -121,7 +119,7 @@ export default function SupportingDocsViewerPane({
       if (!saved) return [];
       const parsed = JSON.parse(saved);
       return parsed.map(d => {
-        const { localUrl, ...rest } = d;
+        const { localUrl: _localUrl, ...rest } = d;
         return rest;
       });
     } catch {
@@ -136,7 +134,7 @@ export default function SupportingDocsViewerPane({
       if (saved) {
         const parsed = JSON.parse(saved);
         setCustomDocs(parsed.map(d => {
-          const { localUrl, ...rest } = d;
+          const { localUrl: _localUrl, ...rest } = d;
           return rest;
         }));
       } else {
@@ -197,15 +195,20 @@ export default function SupportingDocsViewerPane({
         return next;
       });
 
-      // 3. Optional remote sync
+      // 3. Remote Spoke + Supabase Storage upload
       try {
         await uploadTaxDocument(file, year, selectedCat?.id);
+        await onDocUploaded?.();
       } catch (cloudErr) {
         console.warn('Cloud storage upload skipped, file cached in IndexedDB:', cloudErr);
       }
 
       if (activeBlobUrlRef.current && activeBlobUrlRef.current.startsWith('blob:')) {
-        try { URL.revokeObjectURL(activeBlobUrlRef.current); } catch {}
+        try {
+          URL.revokeObjectURL(activeBlobUrlRef.current);
+        } catch {
+          // Ignore revoke error
+        }
       }
       activeBlobUrlRef.current = localUrl;
       setSelectedDoc(newDoc);
@@ -226,15 +229,59 @@ export default function SupportingDocsViewerPane({
     return TAX_DOCUMENTS_BY_YEAR[year] || [];
   }, [year]);
 
+  const remoteNormalizedDocs = useMemo(() => {
+    return (spokeDocs || [])
+      .filter((d) => d && d.doc_type !== 'RETURN')
+      .map((d) => {
+        const name = d.file_name || d.filename || d.name || 'Tax Document';
+        const lower = name.toLowerCase();
+        const inferredType = lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')
+          ? 'XLSX'
+          : lower.endsWith('.docx') || lower.endsWith('.doc')
+          ? 'DOCX'
+          : 'PDF';
+        const storagePath = d.storage_path || d.file_path || '';
+        return {
+          ...d,
+          id: d.id || d.slug || name,
+          name,
+          category: d.category || d.doc_type || 'Supporting Document',
+          type: d.type || inferredType,
+          status: d.status || (storagePath ? 'verified' : 'needs_upload'),
+          hasFile: Boolean(storagePath),
+          storage_path: storagePath,
+          file_path: storagePath,
+          bucket: d.bucket,
+          isRemote: true,
+        };
+      });
+  }, [spokeDocs]);
+
   const allAvailableDocs = useMemo(() => {
-    const combined = [...customDocs];
-    defaultDocs.forEach(d => {
-      if (!combined.some(c => c.id === d.id || c.name === d.name)) {
-        combined.push(d);
-      }
-    });
+    const combined = [];
+    const seenIds = new Set();
+    const seenNames = new Set();
+    const pushDoc = (doc) => {
+      const idKey = doc.id ? String(doc.id) : '';
+      const nameKey = doc.name ? String(doc.name).trim().toLowerCase() : '';
+      if ((idKey && seenIds.has(idKey)) || (nameKey && seenNames.has(nameKey))) return;
+      if (idKey) seenIds.add(idKey);
+      if (nameKey) seenNames.add(nameKey);
+      combined.push(doc);
+    };
+
+    remoteNormalizedDocs.forEach(pushDoc);
+    customDocs.forEach(pushDoc);
+    defaultDocs.forEach(pushDoc);
     return combined;
-  }, [customDocs, defaultDocs]);
+  }, [remoteNormalizedDocs, customDocs, defaultDocs]);
+
+  // Switch to viewer when a doc is selected externally (e.g. Ribbon chip click)
+  useEffect(() => {
+    if (selectedDoc) {
+      setViewMode('viewer');
+    }
+  }, [selectedDoc]);
 
   // Sync and resolve active doc URL whenever selectedDoc or year changes
   useEffect(() => {
@@ -248,15 +295,25 @@ export default function SupportingDocsViewerPane({
 
       setIsUrlLoading(true);
       try {
-        const resolved = await resolveDocumentUrl(year, selectedDoc);
+        let resolved = '';
+        if (selectedDoc.storage_path || selectedDoc.file_path) {
+          resolved = await resolveTaxDocumentUrl(selectedDoc);
+        }
+        if (!resolved) {
+          resolved = await resolveDocumentUrl(year, selectedDoc);
+        }
         if (!isCancelled) {
           if (activeBlobUrlRef.current && activeBlobUrlRef.current !== resolved && activeBlobUrlRef.current.startsWith('blob:')) {
-            try { URL.revokeObjectURL(activeBlobUrlRef.current); } catch {}
+            try {
+              URL.revokeObjectURL(activeBlobUrlRef.current);
+            } catch {
+              // Ignore revoke error
+            }
           }
           if (resolved && resolved.startsWith('blob:')) {
             activeBlobUrlRef.current = resolved;
           }
-          setActiveDocUrl(resolved);
+          setActiveDocUrl(resolved || null);
         }
       } catch (err) {
         console.warn('Error resolving document URL:', err);

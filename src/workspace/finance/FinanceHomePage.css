@@ -1,0 +1,189 @@
+.fh-canvas {
+  container-type: inline-size;
+  container-name: fh-canvas;
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.fh-hairline {
+  border-color: color-mix(in srgb, var(--border) 55%, transparent);
+}
+
+.fh-row-divider {
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 42%, transparent);
+}
+
+.fh-row-divider:last-child {
+  border-bottom: none;
+}
+
+.fh-row-hover {
+  transition: background-color 140ms ease;
+}
+
+.fh-row-hover:hover {
+  background-color: color-mix(in srgb, var(--text-primary) 3.5%, transparent);
+}
+
+.fh-surface {
+  background-color: var(--bg-surface);
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.fh-ghost-btn {
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  background-color: transparent;
+  color: var(--text-primary);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.fh-ghost-btn:hover {
+  background-color: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  border-color: color-mix(in srgb, var(--text-primary) 22%, transparent);
+}
+
+.fh-tag-accent {
+  background-color: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+}
+
+.fh-tag-ok {
+  background-color: color-mix(in srgb, rgb(var(--tw-status-ok)) 14%, transparent);
+  color: rgb(var(--tw-status-ok));
+}
+
+.fh-tag-warn {
+  background-color: color-mix(in srgb, rgb(var(--tw-status-warn)) 15%, transparent);
+  color: rgb(var(--tw-status-warn));
+}
+
+.fh-tag-error {
+  background-color: color-mix(in srgb, rgb(var(--tw-status-error)) 14%, transparent);
+  color: rgb(var(--tw-status-error));
+}
+
+.fh-tag-muted {
+  background-color: color-mix(in srgb, var(--text-muted) 12%, transparent);
+  color: var(--text-muted);
+}
+
+.fh-cover-1 {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 20%, var(--bg-surface)),
+    color-mix(in srgb, var(--accent) 5%, var(--bg-surface))
+  );
+}
+
+.fh-cover-2 {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, rgb(var(--tw-status-ok)) 20%, var(--bg-surface)),
+    color-mix(in srgb, rgb(var(--tw-status-ok)) 5%, var(--bg-surface))
+  );
+}
+
+.fh-cover-3 {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, rgb(var(--tw-status-info)) 20%, var(--bg-surface)),
+    color-mix(in srgb, rgb(var(--tw-status-info)) 5%, var(--bg-surface))
+  );
+}
+
+.fh-cover-4 {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, rgb(var(--tw-status-warn)) 20%, var(--bg-surface)),
+    color-mix(in srgb, rgb(var(--tw-status-warn)) 5%, var(--bg-surface))
+  );
+}
+
+.fh-hero-wash {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 12%, var(--bg-primary)) 0%,
+    color-mix(in srgb, rgb(var(--tw-status-info)) 6%, var(--bg-primary)) 65%,
+    var(--bg-primary) 100%
+  );
+}
+
+.fh-check-btn {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid color-mix(in srgb, var(--text-muted) 55%, transparent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 140ms ease;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.fh-check-btn:hover {
+  border-color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.fh-check-btn[aria-checked="true"] {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+
+.fh-progress-track {
+  background-color: color-mix(in srgb, var(--text-muted) 16%, transparent);
+}
+
+.fh-kpi-grid,
+.fh-recent-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.fh-glance-strip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.fh-two-col,
+.fh-two-col-even,
+.fh-hero-row,
+.fh-pages-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+@container fh-canvas (min-width: 620px) {
+  .fh-two-col-even {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 24px;
+  }
+
+  .fh-pages-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px;
+  }
+}
+
+@container fh-canvas (min-width: 720px) {
+  .fh-kpi-grid,
+  .fh-recent-grid,
+  .fh-glance-strip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .fh-two-col {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 4fr);
+    gap: 24px;
+  }
+
+  .fh-hero-row {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    gap: 16px;
+  }
+}

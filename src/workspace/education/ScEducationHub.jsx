@@ -181,7 +181,15 @@ export default function ScEducationHub({ mode = 'executive' }) {
     try {
       await saveSpokeEntity(
         'c6951_sprint_item',
-        { workspace_slug: workspaceSlug, ...sprintForm, title: sprintForm.title.trim(), status: 'open' },
+        {
+          workspace_slug: workspaceSlug,
+          source_workspace_slug: workspaceSlug,
+          source_app_slug: 'cloudbaud',
+          app_owner: 'cbdc',
+          ...sprintForm,
+          title: sprintForm.title.trim(),
+          status: 'open',
+        },
         { name: sprintForm.title.trim() }
       );
       setSprintForm((p) => ({ ...p, title: '' }));
@@ -228,7 +236,15 @@ export default function ScEducationHub({ mode = 'executive' }) {
     try {
       await saveSpokeEntity(
         'c6951_compliance_item',
-        { workspace_slug: workspaceSlug, ...complianceForm, title: complianceForm.title.trim(), status: 'open' },
+        {
+          workspace_slug: workspaceSlug,
+          source_workspace_slug: workspaceSlug,
+          source_app_slug: 'cloudbaud',
+          app_owner: 'cbdc',
+          ...complianceForm,
+          title: complianceForm.title.trim(),
+          status: 'open',
+        },
         { name: complianceForm.title.trim() }
       );
       setComplianceForm((p) => ({ ...p, title: '', notes: '' }));
@@ -249,6 +265,9 @@ export default function ScEducationHub({ mode = 'executive' }) {
         'c6951_logistics_item',
         {
           workspace_slug: workspaceSlug,
+          source_workspace_slug: workspaceSlug,
+          source_app_slug: 'cloudbaud',
+          app_owner: 'cbdc',
           ...logisticsForm,
           title: logisticsForm.title.trim(),
           status: 'open',

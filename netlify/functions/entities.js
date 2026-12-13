@@ -1,9 +1,17 @@
 // Server-side /api/entities endpoint for CloudBaud (Netlify Functions v2 + Vite dev middleware)
 // Policies: only_four_primitives, canonical_plural_primitives, db.no_public_schema,
 // security.api_routes_hub_auth_required, preserve_existing_content, events.immutable_append_only,
-// idempotency_must_be_synolic_level.
+// idempotency_must_be_synolic_level, workspace.strict_boundary_isolation,
+// data.no_noop_writes_and_create_update_semantics.
 
 import crypto from 'crypto';
+import {
+  TASK_ENTITY_TYPES,
+  TASK_ENTITY_TYPE_LIST,
+  bubbleTaskToSdp,
+  normalizeAggregatedTaskRow,
+  stampTaskProvenance,
+} from './backlog-federation.js';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FIELD_RE = /^[a-z_][a-z0-9_]{0,63}$/;
@@ -40,8 +48,13 @@ const OWNER_SCOPED_ENTITY_TYPES = new Set([
   'tax_input_category',
   'tax_input_value',
   'tax_entry',
+  'tax_line',
+  'tax_carryforward',
   'tax_state',
   'tax_document',
+  'tax_review_thread',
+  'tax_year_lifecycle',
+  'tax_assumptions',
   'consulting_project',
   'consulting_close_doc',
   'org_membership',
@@ -49,17 +62,144 @@ const OWNER_SCOPED_ENTITY_TYPES = new Set([
   'job_prospect',
 ]);
 const ADMIN_ONLY_ENTITY_TYPES = new Set(['row', 'table', 'column', 'workflow_checkpoint']);
+const WORKSPACE_SCOPED_ENTITY_TYPES = new Set([
+  'alignment_comment',
+  'recruiter_note',
+  'workspace_document',
+  'workspace_message',
+  'invite',
+  'workspace_invite',
+  'member_invite',
+  'sprint',
+  'backlog_item',
+  'compliance_item',
+  'marketing_item',
+  'report',
+  'weekly_status_report',
+]);
+const APP_ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
 const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 
-const isAdmin = (caller) => Boolean(caller?.roles?.some((r) => ADMIN_ROLES.has(r)));
+const isAppAdmin = (caller) => Boolean(caller?.roles?.some((r) => APP_ADMIN_ROLES.has(r)));
+const isAdmin = isAppAdmin;
+
+const TARGET_CACHE_TTL_MS = 45_000;
+const TARGET_CACHE_MAX = 200;
+const targetAppRoleCache = new Map();
+const workspaceEntityCache = new Map();
+
+function getCacheVal(map, key) {
+  const entry = map.get(key);
+  if (!entry) return undefined;
+  if (Date.now() >= entry.expiresAt) {
+    map.delete(key);
+    return undefined;
+  }
+  return entry.value;
+}
+
+function setCacheVal(map, key, value, ttlMs = TARGET_CACHE_TTL_MS) {
+  const now = Date.now();
+  if (map.size >= TARGET_CACHE_MAX) {
+    for (const [k, v] of map.entries()) {
+      if (now >= v.expiresAt) map.delete(k);
+    }
+    while (map.size >= TARGET_CACHE_MAX) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+  map.set(key, { value, expiresAt: now + ttlMs });
+}
+
+function extractBearerToken(headers) {
+  const auth = getHeader(headers, 'authorization');
+  return auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
+}
+
+function isIsolatedWorkspace(ws) {
+  const mode = String(ws?.data?.nav_mode || '').trim().toLowerCase();
+  return mode === 'isolated' || mode === 'app_owned';
+}
+
+async function fetchTargetAppRoles(cfg, token, targetAppSlug) {
+  const cleanApp = String(targetAppSlug || '').trim().toLowerCase();
+  if (!token || !cleanApp || !SLUG_RE.test(cleanApp)) return [];
+  const cacheKey = crypto.createHash('sha256').update(`${token}|${cleanApp}`).digest('hex');
+  const cached = getCacheVal(targetAppRoleCache, cacheKey);
+  if (cached !== undefined) return cached;
+  try {
+    const rpcRes = await fetch(`${cfg.hubUrl}/rest/v1/rpc/current_roles`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.hubKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Profile': 'udm',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_app_slug: cleanApp }),
+    });
+    if (!rpcRes.ok) return [];
+    const parsed = await rpcRes.json().catch(() => null);
+    const roles = Array.isArray(parsed)
+      ? [...new Set(parsed.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean))]
+      : [];
+    // Zero fallback: never infer app_admin/sys_admin for a target app when Hub returns [].
+    setCacheVal(targetAppRoleCache, cacheKey, roles);
+    return roles;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchWorkspaceBySlug(cfg, appSlug, wsSlug) {
+  const cleanSlug = String(wsSlug || '').trim().toLowerCase();
+  if (!cleanSlug || !SLUG_RE.test(cleanSlug)) return null;
+  const cacheKey = `${appSlug}|${cleanSlug}`;
+  const cached = getCacheVal(workspaceEntityCache, cacheKey);
+  if (cached !== undefined) return cached;
+  try {
+    const res = await fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(cleanSlug)}&is_active=eq.true&select=id,slug,name,data&limit=1`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    );
+    if (!res.ok) return null;
+    const rows = (await res.json()) || [];
+    const ws = rows[0] || null;
+    setCacheVal(workspaceEntityCache, cacheKey, ws);
+    return ws;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveIsolatedWorkspaceAccess(cfg, headers, caller, membership, ws) {
+  const wsSlug = String(ws?.slug || '').trim().toLowerCase();
+  const targetAppSlug = String(ws?.data?.target_app_slug || wsSlug).trim().toLowerCase();
+  const targetAppRoles = await fetchTargetAppRoles(cfg, extractBearerToken(headers), targetAppSlug);
+  const memberRoles = membership?.rolesBySlug?.get(wsSlug) || [];
+  const isolatedRoles = [...new Set([...targetAppRoles, ...memberRoles])];
+  const isTargetAppAdmin = isolatedRoles.some((r) => APP_ADMIN_ROLES.has(r));
+  const isTargetClientAdmin = !isTargetAppAdmin && isolatedRoles.includes('client_admin');
+  return {
+    hasAccess: isolatedRoles.length > 0,
+    isolatedRoles,
+    isTargetAdmin: isTargetAppAdmin,
+    isTargetAppAdmin,
+    isTargetClientAdmin,
+    targetAppSlug,
+    memberAccess: membership?.accessBySlug?.get(wsSlug) || null,
+  };
+}
 
 /**
  * Resolves workspace memberships for a caller via saas.relationships (member_of -> workspace).
- * Returns { all: string[], owned: string[], accessBySlug: Map<string, string> }.
+ * Returns { all: string[], owned: string[], accessBySlug: Map<string, string>, rolesBySlug: Map<string, string[]> }.
  */
 async function resolveMemberWorkspaces(cfg, appSlug, caller) {
-  const empty = { all: [], owned: [], accessBySlug: new Map() };
+  const empty = { all: [], owned: [], accessBySlug: new Map(), rolesBySlug: new Map() };
   if (!caller?.email && !caller?.userId) return empty;
   try {
     const acctRes = await fetch(
@@ -82,12 +222,26 @@ async function resolveMemberWorkspaces(cfg, appSlug, caller) {
     if (!relRes.ok) return empty;
     const rels = (await relRes.json()) || [];
     const accessById = new Map();
+    const rolesById = new Map();
     for (const r of rels) {
       if (!r?.to_entity_id) continue;
-      const access = String(r?.metadata?.access || 'member').trim().toLowerCase();
+      const meta = r?.metadata && typeof r.metadata === 'object' ? r.metadata : {};
+      const access = String(meta.access || 'member').trim().toLowerCase();
       if (accessById.get(r.to_entity_id) !== 'owner') {
         accessById.set(r.to_entity_id, access);
       }
+      const list = rolesById.get(r.to_entity_id) || [];
+      if (typeof meta.role === 'string') {
+        const clean = meta.role.trim().toLowerCase();
+        if (clean && SLUG_RE.test(clean) && !list.includes(clean)) list.push(clean);
+      }
+      if (Array.isArray(meta.roles)) {
+        for (const item of meta.roles) {
+          const clean = String(item || '').trim().toLowerCase();
+          if (clean && SLUG_RE.test(clean) && !list.includes(clean)) list.push(clean);
+        }
+      }
+      rolesById.set(r.to_entity_id, list);
     }
     const wsIds = [...accessById.keys()];
     if (!wsIds.length) return empty;
@@ -101,25 +255,38 @@ async function resolveMemberWorkspaces(cfg, appSlug, caller) {
     const all = [];
     const owned = [];
     const accessBySlug = new Map();
+    const rolesBySlug = new Map();
     for (const w of workspaces) {
       const slug = String(w.slug || '').trim().toLowerCase();
       if (!slug) continue;
       const access = accessById.get(w.id) || 'member';
       all.push(slug);
       accessBySlug.set(slug, access);
+      rolesBySlug.set(slug, rolesById.get(w.id) || []);
       if (access === 'owner') owned.push(slug);
     }
-    return { all, owned, accessBySlug };
+    return { all, owned, accessBySlug, rolesBySlug };
   } catch {
     return empty;
   }
 }
 
-function resolveViewAs(headers, caller, membership) {
+function resolveViewAs(headers, caller, membership, { isolatedAccess = null } = {}) {
   const role = String(getHeader(headers, 'x-synolic-view-as-role') || '').trim().toLowerCase();
   const rawWs = String(getHeader(headers, 'x-synolic-view-as-workspace') || '').trim().toLowerCase();
   if (!role || !SLUG_RE.test(role)) return null;
   const workspace = rawWs && SLUG_RE.test(rawWs) ? rawWs : null;
+
+  if (isolatedAccess) {
+    const { wsSlug, isTargetAdmin, memberAccess } = isolatedAccess;
+    if (isTargetAdmin && (!workspace || workspace === wsSlug)) {
+      return { active: true, role, workspace: workspace || wsSlug, scope: 'admin' };
+    }
+    if (memberAccess === 'owner' && !ADMIN_ROLES.has(role) && (!workspace || workspace === wsSlug)) {
+      return { active: true, role, workspace: workspace || wsSlug, scope: 'workspace_owner' };
+    }
+    return null;
+  }
 
   if (isAdmin(caller)) {
     return { active: true, role, workspace, scope: 'admin' };
@@ -128,6 +295,136 @@ function resolveViewAs(headers, caller, membership) {
   if (!workspace || ADMIN_ROLES.has(role)) return null;
   if (!membership?.owned?.includes(workspace)) return null;
   return { active: true, role, workspace, scope: 'workspace_owner' };
+}
+
+/**
+ * Enforces strict single-workspace boundary isolation (workspace.strict_boundary_isolation).
+ * Verifies workspace slug, X-Synolic-Workspace header consistency, Hub authentication,
+ * workspace membership, and View As workspace lock.
+ */
+async function authorizeWorkspaceAccess(
+  cfg,
+  appSlug,
+  appDomain,
+  headers,
+  rawWsSlug,
+  { allowPublicJobWorkspace = false } = {}
+) {
+  const wsSlug = String(rawWsSlug || '').trim().toLowerCase();
+  if (!wsSlug || !SLUG_RE.test(wsSlug)) {
+    return { ok: false, status: 400, error: 'Valid workspace query parameter is required.' };
+  }
+
+  const headerWs = String(getHeader(headers, 'x-synolic-workspace') || '').trim().toLowerCase();
+  if (headerWs && (!SLUG_RE.test(headerWs) || headerWs !== wsSlug)) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Workspace boundary violation: request header workspace does not match target workspace.',
+    };
+  }
+
+  const [wsRes, jobAppRes] = await Promise.all([
+    fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&limit=1&select=id,slug,name,created_at,updated_at,data`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    ),
+    allowPublicJobWorkspace
+      ? fetch(
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.job_application&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&limit=1&select=id,slug,name,created_at,updated_at,data`,
+          { headers: spokeHeaders(cfg.spokeKey, false) }
+        )
+      : Promise.resolve(null),
+  ]);
+
+  if (!wsRes.ok) {
+    return { ok: false, status: wsRes.status, error: 'Workspace lookup failed.' };
+  }
+  const ws = ((await wsRes.json()) || [])[0] || null;
+  const jobApp = jobAppRes && jobAppRes.ok ? ((await jobAppRes.json()) || [])[0] || null : null;
+  const isPublicJobWs = Boolean(
+    allowPublicJobWorkspace &&
+      (String(ws?.data?.workspace_kind || '').toLowerCase() === 'job_application' || jobApp)
+  );
+
+  const hasAuthHeader = Boolean(getHeader(headers, 'authorization'));
+  const isolated = isIsolatedWorkspace(ws);
+  let caller = null;
+  let membership = null;
+  let viewAs = null;
+  let effectiveIsAdmin = false;
+  let isolatedRoles = null;
+
+  if (hasAuthHeader || !isPublicJobWs) {
+    const authRes = await verifyHubCaller(headers, cfg, appSlug, appDomain);
+    if (!authRes.ok) {
+      if (!isPublicJobWs) {
+        return { ok: false, status: authRes.status, error: authRes.error };
+      }
+    } else {
+      caller = authRes;
+      const needsMembership =
+        isolated || !isAdmin(caller) || Boolean(getHeader(headers, 'x-synolic-view-as-role'));
+      membership = needsMembership ? await resolveMemberWorkspaces(cfg, appSlug, caller) : null;
+      if (isolated) {
+        const iso = await resolveIsolatedWorkspaceAccess(cfg, headers, caller, membership, ws);
+        if (!iso.hasAccess) {
+          return {
+            ok: false,
+            status: 403,
+            error: `Access denied: no role granted for isolated workspace "${wsSlug}" (${iso.targetAppSlug}).`,
+          };
+        }
+        isolatedRoles = iso.isolatedRoles;
+        viewAs = resolveViewAs(headers, caller, membership, {
+          isolatedAccess: {
+            wsSlug,
+            isTargetAdmin: iso.isTargetAdmin,
+            memberAccess: iso.memberAccess,
+          },
+        });
+        effectiveIsAdmin = viewAs ? APP_ADMIN_ROLES.has(viewAs.role) : iso.isTargetAdmin;
+      } else {
+        viewAs = resolveViewAs(headers, caller, membership);
+        effectiveIsAdmin = viewAs ? APP_ADMIN_ROLES.has(viewAs.role) : isAdmin(caller);
+      }
+    }
+  }
+
+  if (viewAs?.workspace && viewAs.workspace !== wsSlug) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Workspace boundary violation: active View As session is locked to a different workspace.',
+    };
+  }
+
+  if (!isolated && !isPublicJobWs && !effectiveIsAdmin && !membership?.all?.includes(wsSlug)) {
+    return {
+      ok: false,
+      status: 403,
+      error: `Access denied for workspace "${wsSlug}".`,
+    };
+  }
+
+  const isWorkspaceMember = Boolean(
+    caller && (isolated ? Boolean(isolatedRoles?.length) : (isAdmin(caller) || membership?.all?.includes(wsSlug)))
+  );
+  const includePrivate = Boolean(caller && isWorkspaceMember && (!viewAs || ADMIN_ROLES.has(viewAs.role)));
+
+  return {
+    ok: true,
+    wsSlug,
+    ws,
+    jobApp,
+    isPublicJobWs,
+    caller,
+    membership,
+    viewAs,
+    effectiveIsAdmin,
+    includePrivate,
+    isolatedRoles,
+  };
 }
 
 /**
@@ -235,6 +532,36 @@ function sha256Prefix32(raw) {
   return crypto.createHash('sha256').update(String(raw)).digest('hex').slice(0, 32);
 }
 
+function stableStringify(value) {
+  if (value === undefined) return 'undefined';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => stableStringify(v === undefined ? null : v)).join(',')}]`;
+  }
+  const keys = Object.keys(value)
+    .filter((k) => value[k] !== undefined)
+    .sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify(value[k])}`).join(',')}}`;
+}
+
+function computeChangedFields(prevObj, nextObj, { ignoreKeys = new Set() } = {}) {
+  const a = prevObj && typeof prevObj === 'object' ? prevObj : {};
+  const b = nextObj && typeof nextObj === 'object' ? nextObj : {};
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  const changed = [];
+  for (const k of [...keys].sort()) {
+    if (ignoreKeys.has(k)) continue;
+    if (stableStringify(a[k]) !== stableStringify(b[k])) {
+      changed.push(k);
+    }
+  }
+  return changed;
+}
+
+const HUB_CALLER_CACHE_TTL_MS = 45_000;
+const HUB_CALLER_CACHE_MAX = 200;
+const hubCallerCache = new Map();
+
 async function verifyHubCaller(headers, cfg, appSlug, appDomain) {
   const auth = getHeader(headers, 'authorization');
   const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
@@ -242,9 +569,30 @@ async function verifyHubCaller(headers, cfg, appSlug, appDomain) {
     return { ok: false, status: 401, error: 'Hub JWT Bearer token required.' };
   }
 
-  const userRes = await fetch(`${cfg.hubUrl}/auth/v1/user`, {
-    headers: { apikey: cfg.hubKey, Authorization: `Bearer ${token}` },
-  });
+  const cacheKey = crypto.createHash('sha256').update(`${token}|${appSlug}|${appDomain}`).digest('hex');
+  const now = Date.now();
+  const cached = hubCallerCache.get(cacheKey);
+  if (cached && now < cached.expiresAt) {
+    return cached.value;
+  }
+  if (cached) hubCallerCache.delete(cacheKey);
+
+  const [userRes, rpcRes] = await Promise.all([
+    fetch(`${cfg.hubUrl}/auth/v1/user`, {
+      headers: { apikey: cfg.hubKey, Authorization: `Bearer ${token}` },
+    }),
+    fetch(`${cfg.hubUrl}/rest/v1/rpc/current_roles`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.hubKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Profile': 'udm',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_app_slug: appSlug }),
+    }).catch(() => null),
+  ]);
+
   if (!userRes.ok) {
     return { ok: false, status: 401, error: `Invalid or expired Hub session (HTTP ${userRes.status}).` };
   }
@@ -255,25 +603,15 @@ async function verifyHubCaller(headers, cfg, appSlug, appDomain) {
   }
 
   let roles = [];
-  try {
-    const rpcRes = await fetch(`${cfg.hubUrl}/rest/v1/rpc/current_roles`, {
-      method: 'POST',
-      headers: {
-        apikey: cfg.hubKey,
-        Authorization: `Bearer ${token}`,
-        'Content-Profile': 'udm',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ p_app_slug: appSlug }),
-    });
-    if (rpcRes.ok) {
+  if (rpcRes && rpcRes.ok) {
+    try {
       const parsed = await rpcRes.json();
       if (Array.isArray(parsed)) {
         roles = parsed.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean);
       }
+    } catch {
+      // Fallback below only if RPC returned nothing
     }
-  } catch {
-    // Fallback below only if RPC returned nothing
   }
 
   if (roles.length === 0) {
@@ -284,7 +622,19 @@ async function verifyHubCaller(headers, cfg, appSlug, appDomain) {
     }
   }
 
-  return { ok: true, email, userId: user.id || null, roles };
+  const caller = { ok: true, email, userId: user.id || null, roles };
+  if (hubCallerCache.size >= HUB_CALLER_CACHE_MAX) {
+    for (const [k, v] of hubCallerCache.entries()) {
+      if (now >= v.expiresAt) hubCallerCache.delete(k);
+    }
+    while (hubCallerCache.size >= HUB_CALLER_CACHE_MAX) {
+      const oldestKey = hubCallerCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      hubCallerCache.delete(oldestKey);
+    }
+  }
+  hubCallerCache.set(cacheKey, { value: caller, expiresAt: now + HUB_CALLER_CACHE_TTL_MS });
+  return caller;
 }
 
 async function appendSpokeEvent(cfg, appSlug, appDomain, { entityId, entityType, entitySlug, eventType, actor, payload }) {
@@ -427,30 +777,21 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     }
 
     if (kind === 'workspace_members') {
-      const wsSlug = String(parsedUrl.searchParams.get('workspace') || '').trim().toLowerCase();
-      if (!wsSlug || !SLUG_RE.test(wsSlug)) {
-        return { status: 400, body: { ok: false, error: 'Valid workspace query parameter is required.' } };
-      }
-
-      const wsRes = await fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&limit=1&select=id,slug,name,data`,
-        { headers: spokeHeaders(cfg.spokeKey, false) }
+      const authz = await authorizeWorkspaceAccess(
+        cfg,
+        appSlug,
+        appDomain,
+        headers,
+        parsedUrl.searchParams.get('workspace'),
+        { allowPublicJobWorkspace: true }
       );
-      if (!wsRes.ok) {
-        return { status: wsRes.status, body: { ok: false, error: 'Workspace lookup failed.' } };
+      if (!authz.ok) {
+        return { status: authz.status, body: { ok: false, error: authz.error } };
       }
-      const wsRows = (await wsRes.json()) || [];
-      const ws = wsRows[0];
+      const { wsSlug, ws, includePrivate: includeEmail } = authz;
       if (!ws?.id) {
         return { status: 200, body: { ok: true, workspace: wsSlug, items: [] } };
       }
-
-      const isPublicJobWs = String(ws.data?.workspace_kind || '').toLowerCase() === 'job_application';
-      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
-      if (!isPublicJobWs && !caller.ok) {
-        return { status: caller.status, body: { ok: false, error: caller.error } };
-      }
-      const includeEmail = Boolean(caller.ok);
 
       const relRes = await fetch(
         `${cfg.spokeUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(appSlug)}&to_entity_id=eq.${encodeURIComponent(ws.id)}&relationship_type=in.(member_of,invited_to)&is_active=eq.true&select=from_entity_id,relationship_type,metadata,created_at`,
@@ -494,9 +835,9 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         });
       }
 
-      // Also include pending invite entities scoped to this workspace slug
+      // Also include pending invite entities strictly scoped to this workspace slug
       const invRes = await fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=in.(invite,workspace_invite,member_invite)&is_active=eq.true&select=id,slug,name,status,data`,
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=in.(invite,workspace_invite,member_invite)&data->>workspace_slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&select=id,slug,name,status,data`,
         { headers: spokeHeaders(cfg.spokeKey, false) }
       );
       if (invRes.ok) {
@@ -663,22 +1004,18 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     }
 
     if (kind === 'alignment_comments') {
-      const wsSlug = String(parsedUrl.searchParams.get('workspace') || '').trim().toLowerCase();
-      if (!wsSlug || !SLUG_RE.test(wsSlug)) {
-        return { status: 400, body: { ok: false, error: 'Valid workspace query parameter is required.' } };
-      }
-
-      const wsRes = await fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&limit=1&select=id,slug,data`,
-        { headers: spokeHeaders(cfg.spokeKey, false) }
+      const authz = await authorizeWorkspaceAccess(
+        cfg,
+        appSlug,
+        appDomain,
+        headers,
+        parsedUrl.searchParams.get('workspace'),
+        { allowPublicJobWorkspace: true }
       );
-      const ws = wsRes.ok ? ((await wsRes.json()) || [])[0] || null : null;
-      const isPublicJobWs = String(ws?.data?.workspace_kind || '').toLowerCase() === 'job_application';
-      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
-      if (!isPublicJobWs && !caller.ok) {
-        return { status: caller.status, body: { ok: false, error: caller.error } };
+      if (!authz.ok) {
+        return { status: authz.status, body: { ok: false, error: authz.error } };
       }
-      const includePrivate = Boolean(caller.ok);
+      const { wsSlug, includePrivate } = authz;
 
       const cRes = await fetch(
         `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.alignment_comment&data->>workspace_slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&order=created_at.asc&limit=300&select=id,slug,name,created_at,data`,
@@ -698,25 +1035,18 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     }
 
     if (kind === 'workspace_timeline') {
-      const wsSlug = String(parsedUrl.searchParams.get('workspace') || '').trim().toLowerCase();
-      if (!wsSlug || !SLUG_RE.test(wsSlug)) {
-        return { status: 400, body: { ok: false, error: 'Valid workspace query parameter is required.' } };
-      }
-
-      const wsRes = await fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&limit=1&select=id,slug,name,created_at,updated_at,data`,
-        { headers: spokeHeaders(cfg.spokeKey, false) }
+      const authz = await authorizeWorkspaceAccess(
+        cfg,
+        appSlug,
+        appDomain,
+        headers,
+        parsedUrl.searchParams.get('workspace'),
+        { allowPublicJobWorkspace: true }
       );
-      if (!wsRes.ok) {
-        return { status: wsRes.status, body: { ok: false, error: 'Workspace lookup failed.' } };
+      if (!authz.ok) {
+        return { status: authz.status, body: { ok: false, error: authz.error } };
       }
-      const ws = ((await wsRes.json()) || [])[0] || null;
-      const isPublicJobWs = String(ws?.data?.workspace_kind || '').toLowerCase() === 'job_application';
-      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
-      if (!isPublicJobWs && !caller.ok) {
-        return { status: caller.status, body: { ok: false, error: caller.error } };
-      }
-      const includePrivate = Boolean(caller.ok);
+      const { wsSlug, ws, jobApp: authzJobApp, includePrivate } = authz;
 
       const safeJson = async (url) => {
         const res = await fetch(url, { headers: spokeHeaders(cfg.spokeKey, false) });
@@ -725,20 +1055,17 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         return Array.isArray(data) ? data : [];
       };
 
-      const [jobAppRows, rels, invites, contactRows, eventRows, bookingRows, noteRows] = await Promise.all([
-        safeJson(
-          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.job_application&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&limit=1&select=id,slug,name,created_at,updated_at,data`
-        ),
+      const [rels, invites, contactRows, eventRows, bookingRows, noteRows] = await Promise.all([
         ws?.id
           ? safeJson(
               `${cfg.spokeUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(appSlug)}&to_entity_id=eq.${encodeURIComponent(ws.id)}&relationship_type=in.(member_of,invited_to)&is_active=eq.true&select=from_entity_id,relationship_type,metadata,created_at`
             )
           : Promise.resolve([]),
         safeJson(
-          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=in.(invite,workspace_invite,member_invite)&is_active=eq.true&select=id,slug,name,status,created_at,data`
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=in.(invite,workspace_invite,member_invite)&data->>workspace_slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&select=id,slug,name,status,created_at,data`
         ),
         safeJson(
-          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.contact&is_active=eq.true&limit=100&select=id,slug,name,status,created_at,data`
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.contact&data->>workspace_slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&limit=100&select=id,slug,name,status,created_at,data`
         ),
         safeJson(
           `${cfg.spokeUrl}/rest/v1/events?app_slug=eq.${encodeURIComponent(appSlug)}&entity_slug=eq.${encodeURIComponent(wsSlug)}&order=created_at.desc&limit=50&select=id,entity_type,entity_slug,event_type,actor,payload,created_at`
@@ -751,7 +1078,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         ),
       ]);
 
-      const jobApp = jobAppRows[0] || null;
+      const jobApp = authzJobApp || null;
       const memberIds = [...new Set(rels.map((r) => r.from_entity_id).filter(Boolean))];
       const entityById = new Map();
       if (memberIds.length > 0) {
@@ -822,15 +1149,9 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         });
       }
 
-      const appCompanyNorm = String(jobApp?.data?.company || '').trim().toLowerCase();
       for (const c of contactRows) {
         const cWs = String(c.data?.workspace_slug || c.data?.workspace || '').trim().toLowerCase();
-        const cCo = String(c.data?.company || c.data?.organization || '').trim().toLowerCase();
-        const companyMatch =
-          appCompanyNorm.length >= 3 &&
-          cCo.length >= 3 &&
-          (cCo.includes(appCompanyNorm) || appCompanyNorm.includes(cCo));
-        if (cWs !== wsSlug && !companyMatch) continue;
+        if (cWs !== wsSlug) continue;
         const email = String(c.data?.email || '').trim().toLowerCase();
         const roleLabel = String(c.data?.title || c.data?.role || 'Hiring Partner').trim();
         pushContact({
@@ -852,6 +1173,8 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         'job_application.updated': { title: 'Application materials updated', category: 'Workspace' },
         'workspace.created': { title: 'Application workspace initialized', category: 'Workspace' },
         'workspace.updated': { title: 'Workspace configuration updated', category: 'Workspace' },
+        'recruiter.contact_created': { title: 'Contact added to CRM', category: 'Stakeholders' },
+        'recruiter.contact_updated': { title: 'Contact updated in CRM', category: 'Stakeholders' },
         'recruiter.contact_recorded': { title: 'Contact recorded in CRM', category: 'Stakeholders' },
         'recruiter.invite_sent': { title: 'Cover letter & resume email sent', category: 'Communication' },
         'invite.sent': { title: 'Stakeholder invited to workspace', category: 'Stakeholders' },
@@ -871,7 +1194,23 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         activities.push({ id: key, title, detail: detail || '', category: category || 'Activity', timestamp });
       };
 
+      const TIMELINE_ENTITY_TYPES = new Set([
+        'job_application',
+        'workspace',
+        'alignment_comment',
+        'calendar_event',
+        'recruiter_note',
+        'invite',
+        'workspace_invite',
+        'member_invite',
+        'contact',
+      ]);
+
+      const seenLegacyContactRecorded = new Set();
       for (const ev of eventRows) {
+        if (ev.entity_type && !TIMELINE_ENTITY_TYPES.has(String(ev.entity_type).toLowerCase())) continue;
+        if (ev.payload?.workspace_slug && String(ev.payload.workspace_slug).trim().toLowerCase() !== wsSlug) continue;
+        if (String(ev.entity_slug || '').trim().toLowerCase() !== wsSlug) continue;
         const mapped = EVENT_LABELS[ev.event_type];
         if (!mapped) continue;
         let detail = '';
@@ -879,6 +1218,16 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
           detail = String(ev.payload.filename);
         } else if (ev.event_type === 'job_application.alignment_matrix_updated' && Number.isFinite(Number(ev.payload?.total))) {
           detail = `${Number(ev.payload.total).toLocaleString()} qualifications mapped`;
+        } else if (ev.event_type === 'recruiter.contact_updated') {
+          const cName = ev.payload?.contact_name ? String(ev.payload.contact_name) : '';
+          const changedList = Array.isArray(ev.payload?.changed_fields)
+            ? ev.payload.changed_fields.map(String).filter(Boolean)
+            : [];
+          if (cName && changedList.length > 0) {
+            detail = `${cName} (${changedList.join(', ')})`;
+          } else {
+            detail = cName || changedList.join(', ');
+          }
         } else if (ev.payload?.contact_name) {
           detail = String(ev.payload.contact_name);
         } else if (ev.payload?.recipient_name) {
@@ -889,6 +1238,11 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
           detail = String(ev.payload.topic);
         } else if (ev.payload?.detail) {
           detail = String(ev.payload.detail).slice(0, 120);
+        }
+        if (ev.event_type === 'recruiter.contact_recorded') {
+          const legacyKey = String(ev.payload?.contact_name || detail || ev.id).trim().toLowerCase();
+          if (seenLegacyContactRecorded.has(legacyKey)) continue;
+          seenLegacyContactRecorded.add(legacyKey);
         }
         pushActivity({
           id: `evt-${ev.id}`,
@@ -956,50 +1310,76 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
           : 'Completed'
         : 'Upcoming';
 
-      const milestones = [
-        {
-          id: 'workspace_ready',
-          title: 'Workspace & Resume Published',
-          status: jobApp ? 'Completed' : 'In Progress',
-          timestamp: jobApp?.created_at || ws?.created_at || null,
-          detail: jobApp?.data?.resumeFilename
-            ? `Published ${jobApp.data.resumeFilename}`
-            : 'Workspace shell and executive resume published.',
-        },
-        {
-          id: 'alignment_complete',
-          title: 'Role Description & Alignment Mapped',
-          status: hasJdOrMatrix ? 'Completed' : 'In Progress',
-          timestamp: hasJdOrMatrix ? jdTs : null,
-          detail:
-            Array.isArray(jobApp?.data?.alignmentMatrix) && jobApp.data.alignmentMatrix.length > 0
-              ? `${jobApp.data.alignmentMatrix.length.toLocaleString()} JD qualifications mapped to verified experience.`
-              : 'Client job description parsed and aligned.',
-        },
-        {
-          id: 'stakeholder_outreach',
-          title: 'Stakeholder Outreach & Q&A',
-          status: hasOutreach ? 'Completed' : 'In Progress',
-          timestamp: outreachTs,
-          detail: `${contacts.length.toLocaleString()} workspace ${contacts.length === 1 ? 'contact' : 'contacts'} connected; FAQ & Q&A active.`,
-        },
-        {
-          id: 'initial_screen',
-          title: 'Introductory Call & Technical Discovery',
-          status: bookingStatus,
-          timestamp: latestBooking?.data?.start_time || latestBooking?.created_at || null,
-          detail: latestBooking
-            ? 'Discovery call confirmed on calendar.'
-            : 'Open calendar availability ready to coordinate in Schedule Interview.',
-        },
-        {
-          id: 'architecture_review',
-          title: 'Architecture Deep-Dive & Panel',
-          status: 'Upcoming',
-          timestamp: null,
-          detail: 'Hands-on architecture walkthrough, code/governance examples, and stakeholder Q&A.',
-        },
-      ];
+      const milestones = jobApp
+        ? [
+            {
+              id: 'workspace_ready',
+              title: 'Workspace & Resume Published',
+              status: 'Completed',
+              timestamp: jobApp?.created_at || ws?.created_at || null,
+              detail: jobApp?.data?.resumeFilename
+                ? `Published ${jobApp.data.resumeFilename}`
+                : 'Workspace shell and executive resume published.',
+            },
+            {
+              id: 'alignment_complete',
+              title: 'Role Description & Alignment Mapped',
+              status: hasJdOrMatrix ? 'Completed' : 'In Progress',
+              timestamp: hasJdOrMatrix ? jdTs : null,
+              detail:
+                Array.isArray(jobApp?.data?.alignmentMatrix) && jobApp.data.alignmentMatrix.length > 0
+                  ? `${jobApp.data.alignmentMatrix.length.toLocaleString()} JD qualifications mapped to verified experience.`
+                  : 'Client job description parsed and aligned.',
+            },
+            {
+              id: 'stakeholder_outreach',
+              title: 'Stakeholder Outreach & Q&A',
+              status: hasOutreach ? 'Completed' : 'In Progress',
+              timestamp: outreachTs,
+              detail: `${contacts.length.toLocaleString()} workspace ${contacts.length === 1 ? 'contact' : 'contacts'} connected; FAQ & Q&A active.`,
+            },
+            {
+              id: 'initial_screen',
+              title: 'Introductory Call & Technical Discovery',
+              status: bookingStatus,
+              timestamp: latestBooking?.data?.start_time || latestBooking?.created_at || null,
+              detail: latestBooking
+                ? 'Discovery call confirmed on calendar.'
+                : 'Open calendar availability ready to coordinate in Schedule Interview.',
+            },
+            {
+              id: 'architecture_review',
+              title: 'Architecture Deep-Dive & Panel',
+              status: 'Upcoming',
+              timestamp: null,
+              detail: 'Hands-on architecture walkthrough, code/governance examples, and stakeholder Q&A.',
+            },
+          ]
+        : [
+            {
+              id: 'workspace_ready',
+              title: 'Workspace Initialized',
+              status: ws ? 'Completed' : 'In Progress',
+              timestamp: ws?.created_at || null,
+              detail: ws?.name ? `Workspace "${ws.name}" active.` : 'Workspace boundary active.',
+            },
+            {
+              id: 'stakeholder_outreach',
+              title: 'Collaborators Connected',
+              status: hasOutreach ? 'Completed' : 'In Progress',
+              timestamp: outreachTs,
+              detail: `${contacts.length.toLocaleString()} workspace ${contacts.length === 1 ? 'member' : 'members'} connected.`,
+            },
+            {
+              id: 'initial_screen',
+              title: 'Scheduled Sessions',
+              status: bookingStatus,
+              timestamp: latestBooking?.data?.start_time || latestBooking?.created_at || null,
+              detail: latestBooking
+                ? 'Session confirmed on workspace calendar.'
+                : 'No upcoming sessions scheduled in this workspace.',
+            },
+          ];
 
       return {
         status: 200,
@@ -1013,10 +1393,199 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
       };
     }
 
+    if (kind === 'aggregated_backlog') {
+      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
+      if (!caller.ok) return { status: caller.status, body: { ok: false, error: caller.error } };
+
+      const headerWsRaw = String(getHeader(headers, 'x-synolic-workspace') || '').trim().toLowerCase();
+      const queryWsRaw = String(
+        parsedUrl.searchParams.get('workspace') || parsedUrl.searchParams.get('filter.workspace_slug') || ''
+      )
+        .trim()
+        .toLowerCase();
+      if (headerWsRaw && queryWsRaw && SLUG_RE.test(headerWsRaw) && SLUG_RE.test(queryWsRaw) && headerWsRaw !== queryWsRaw) {
+        return accessDenied('Workspace boundary mismatch between request header and query parameter.');
+      }
+      const requestedWs =
+        queryWsRaw && SLUG_RE.test(queryWsRaw)
+          ? queryWsRaw
+          : headerWsRaw && SLUG_RE.test(headerWsRaw)
+            ? headerWsRaw
+            : null;
+
+      const membership = await resolveMemberWorkspaces(cfg, appSlug, caller);
+      let viewAs = resolveViewAs(headers, caller, membership);
+      let effectiveIsAdmin = viewAs ? APP_ADMIN_ROLES.has(viewAs.role) : isAdmin(caller);
+
+      if (viewAs?.workspace && requestedWs && viewAs.workspace !== requestedWs) {
+        return accessDenied('Workspace boundary violation: active View As session is locked to a different workspace.');
+      }
+
+      const effectiveWorkspaceScope = requestedWs || viewAs?.workspace || null;
+      let allowedWorkspaces = effectiveIsAdmin
+        ? null
+        : viewAs
+          ? (viewAs.workspace ? [viewAs.workspace] : [])
+          : (membership?.all || []);
+
+      if (effectiveWorkspaceScope) {
+        const scopedWs = await fetchWorkspaceBySlug(cfg, appSlug, effectiveWorkspaceScope);
+        if (isIsolatedWorkspace(scopedWs)) {
+          const iso = await resolveIsolatedWorkspaceAccess(cfg, headers, caller, membership, scopedWs);
+          if (!iso.hasAccess) {
+            return accessDenied(
+              `Access denied: no role granted for isolated workspace "${effectiveWorkspaceScope}" (${iso.targetAppSlug}).`
+            );
+          }
+          viewAs = resolveViewAs(headers, caller, membership, {
+            isolatedAccess: {
+              wsSlug: effectiveWorkspaceScope,
+              isTargetAdmin: iso.isTargetAdmin,
+              memberAccess: iso.memberAccess,
+            },
+          });
+          effectiveIsAdmin = viewAs ? APP_ADMIN_ROLES.has(viewAs.role) : iso.isTargetAdmin;
+          allowedWorkspaces = effectiveIsAdmin ? null : [effectiveWorkspaceScope];
+        } else if (!effectiveIsAdmin && !allowedWorkspaces.includes(effectiveWorkspaceScope)) {
+          return accessDenied(`Access denied for workspace "${effectiveWorkspaceScope}".`);
+        }
+      }
+
+      const limit = Math.min(Math.max(Number(parsedUrl.searchParams.get('limit') || 1000), 1), 2000);
+      const typesFilter = `(${TASK_ENTITY_TYPE_LIST.join(',')})`;
+      const [taskRes, wsListRes] = await Promise.all([
+        fetch(
+          `${cfg.spokeUrl}/rest/v1/entities?select=id,app_slug,entity_type,slug,name,parent_id,status,is_active,data,created_at,updated_at&app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=in.${encodeURIComponent(typesFilter)}&is_active=eq.true&order=created_at.desc&limit=${limit}`,
+          { headers: spokeHeaders(cfg.spokeKey, false) }
+        ),
+        fetch(
+          `${cfg.spokeUrl}/rest/v1/entities?select=id,slug,name,data&app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&is_active=eq.true&order=name.asc&limit=200`,
+          { headers: spokeHeaders(cfg.spokeKey, false) }
+        ),
+      ]);
+
+      if (!taskRes.ok) {
+        const txt = await taskRes.text().catch(() => '');
+        return { status: taskRes.status, body: { ok: false, error: `Aggregated backlog read failed: ${txt.slice(0, 200)}` } };
+      }
+
+      const rawTasks = (await taskRes.json()) || [];
+      const rawWorkspaces = wsListRes.ok ? ((await wsListRes.json()) || []) : [];
+
+      const deniedIsolatedSlugs = new Set();
+      if (!effectiveWorkspaceScope) {
+        await Promise.all(
+          rawWorkspaces
+            .filter((w) => isIsolatedWorkspace(w))
+            .map(async (w) => {
+              const wSlug = String(w.slug || '').trim().toLowerCase();
+              const iso = await resolveIsolatedWorkspaceAccess(cfg, headers, caller, membership, w);
+              if (!iso.hasAccess && wSlug) deniedIsolatedSlugs.add(wSlug);
+            })
+        );
+      }
+
+      const workspaceNameBySlug = new Map();
+      const wsAllowedSet = allowedWorkspaces ? new Set(allowedWorkspaces) : null;
+      const workspaceList = [];
+      for (const wsRow of rawWorkspaces) {
+        const wsSlug = String(wsRow.slug || '').trim().toLowerCase();
+        if (!wsSlug || deniedIsolatedSlugs.has(wsSlug)) continue;
+        workspaceNameBySlug.set(wsSlug, wsRow.name || wsSlug);
+        if (!wsAllowedSet || wsAllowedSet.has(wsSlug)) {
+          workspaceList.push({
+            id: wsRow.id,
+            slug: wsSlug,
+            name: wsRow.name || wsSlug,
+            workspace_kind: wsRow.data?.workspace_kind || null,
+          });
+        }
+      }
+
+      const normalized = rawTasks
+        .map((row) => normalizeAggregatedTaskRow(row, { appSlug, appDomain, workspaceNameBySlug }))
+        .filter((row) => {
+          const rowWs = row.data?.source_workspace_slug || null;
+          const origin = row.data?.origin_layer;
+          if (rowWs && deniedIsolatedSlugs.has(rowWs)) return false;
+          if (effectiveWorkspaceScope) {
+            return origin !== 'sdp_disclosed' && rowWs === effectiveWorkspaceScope;
+          }
+          if (!effectiveIsAdmin && wsAllowedSet) {
+            if (origin === 'sdp_disclosed') return false;
+            return !rowWs || wsAllowedSet.has(rowWs);
+          }
+          return true;
+        });
+
+      const appCounts = {};
+      const wsCounts = {};
+      const summary = {
+        total: normalized.length,
+        local: 0,
+        workspace: 0,
+        sdpDisclosed: 0,
+        syncedSdp: 0,
+        pendingSdpSync: 0,
+        failedSdpSync: 0,
+      };
+
+      for (const item of normalized) {
+        const d = item.data || {};
+        if (d.origin_layer === 'sdp_disclosed') summary.sdpDisclosed += 1;
+        else if (d.origin_layer === 'workspace') summary.workspace += 1;
+        else summary.local += 1;
+
+        const syncSt = d.federation?.sdp_sync_status;
+        if (syncSt === 'synced') summary.syncedSdp += 1;
+        else if (syncSt === 'failed') summary.failedSdpSync += 1;
+        else if (d.origin_layer !== 'sdp_disclosed') summary.pendingSdpSync += 1;
+
+        const appKey = d.source_app_slug || appSlug;
+        appCounts[appKey] = (appCounts[appKey] || 0) + 1;
+        if (d.source_workspace_slug) {
+          wsCounts[d.source_workspace_slug] = (wsCounts[d.source_workspace_slug] || 0) + 1;
+        }
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          scope: effectiveWorkspaceScope ? 'workspace' : 'parent_aggregated',
+          workspace: effectiveWorkspaceScope,
+          items: normalized,
+          workspaces: workspaceList,
+          summary: {
+            ...summary,
+            apps: appCounts,
+            workspaces: wsCounts,
+          },
+          caller: caller.email,
+        },
+      };
+    }
+
     const entityType = String(parsedUrl.searchParams.get('entity_type') || '').trim();
     if (!entityType) {
       return { status: 400, body: { ok: false, error: 'entity_type query parameter is required.' } };
     }
+
+    const headerWsRaw = String(getHeader(headers, 'x-synolic-workspace') || '').trim().toLowerCase();
+    const queryWsRaw = String(
+      parsedUrl.searchParams.get('workspace') || parsedUrl.searchParams.get('filter.workspace_slug') || ''
+    )
+      .trim()
+      .toLowerCase();
+    if (headerWsRaw && queryWsRaw && SLUG_RE.test(headerWsRaw) && SLUG_RE.test(queryWsRaw) && headerWsRaw !== queryWsRaw) {
+      return accessDenied('Workspace boundary mismatch between request header and query parameter.');
+    }
+    const requestedWs =
+      queryWsRaw && SLUG_RE.test(queryWsRaw)
+        ? queryWsRaw
+        : headerWsRaw && SLUG_RE.test(headerWsRaw)
+          ? headerWsRaw
+          : null;
 
     const isPublicRead = PUBLIC_READ_ENTITY_TYPES.has(entityType);
     let caller = null;
@@ -1027,15 +1596,43 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     if (!isPublicRead) {
       caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
       if (!caller.ok) return { status: caller.status, body: { ok: false, error: caller.error } };
-      const needsMembership = !isAdmin(caller) || entityType === 'workspace';
+      const needsMembership = entityType === 'workspace' || !isAdmin(caller) || Boolean(requestedWs);
       membership = needsMembership ? await resolveMemberWorkspaces(cfg, appSlug, caller) : null;
       viewAs = resolveViewAs(headers, caller, membership);
-      effectiveIsAdmin = viewAs ? ADMIN_ROLES.has(viewAs.role) : isAdmin(caller);
+      effectiveIsAdmin = viewAs ? APP_ADMIN_ROLES.has(viewAs.role) : isAdmin(caller);
+
+      if (entityType !== 'workspace' && requestedWs) {
+        const ws = await fetchWorkspaceBySlug(cfg, appSlug, requestedWs);
+        if (isIsolatedWorkspace(ws)) {
+          const iso = await resolveIsolatedWorkspaceAccess(cfg, headers, caller, membership, ws);
+          if (!iso.hasAccess) {
+            return accessDenied(
+              `Access denied: no role granted for isolated workspace "${requestedWs}" (${iso.targetAppSlug}).`
+            );
+          }
+          viewAs = resolveViewAs(headers, caller, membership, {
+            isolatedAccess: {
+              wsSlug: requestedWs,
+              isTargetAdmin: iso.isTargetAdmin,
+              memberAccess: iso.memberAccess,
+            },
+          });
+          effectiveIsAdmin = viewAs ? APP_ADMIN_ROLES.has(viewAs.role) : iso.isTargetAdmin;
+          allowedWorkspaces = effectiveIsAdmin ? null : [requestedWs];
+        }
+      }
+
       if (ADMIN_ONLY_ENTITY_TYPES.has(entityType) && !effectiveIsAdmin) return accessDenied();
-      if (!effectiveIsAdmin) {
+      if (viewAs?.workspace && requestedWs && viewAs.workspace !== requestedWs) {
+        return accessDenied('Workspace boundary violation: active View As session is locked to a different workspace.');
+      }
+      if (!effectiveIsAdmin && allowedWorkspaces === null) {
         allowedWorkspaces = viewAs
           ? (viewAs.workspace ? [viewAs.workspace] : [])
           : (membership?.all || []);
+        if (requestedWs && !allowedWorkspaces.includes(requestedWs)) {
+          return accessDenied(`Access denied for workspace "${requestedWs}".`);
+        }
       }
     }
 
@@ -1051,11 +1648,16 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     if (parentFilter && UUID_RE.test(parentFilter)) qs += `&parent_id=eq.${encodeURIComponent(parentFilter)}`;
 
     // Data field filters: ?filter.<field>=<value>  ->  data->>field = value
+    let hasWorkspaceSlugFilter = false;
     for (const [key, value] of parsedUrl.searchParams.entries()) {
       if (!key.startsWith('filter.')) continue;
       const field = key.slice(7);
       if (!FIELD_RE.test(field) || field === 'owner_id') continue;
+      if (field === 'workspace_slug') hasWorkspaceSlugFilter = true;
       qs += `&data->>${field}=eq.${encodeURIComponent(value)}`;
+    }
+    if (requestedWs && WORKSPACE_SCOPED_ENTITY_TYPES.has(entityType) && !hasWorkspaceSlugFilter) {
+      qs += `&data->>workspace_slug=eq.${encodeURIComponent(requestedWs)}`;
     }
 
     if (OWNER_SCOPED_ENTITY_TYPES.has(entityType)) {
@@ -1083,18 +1685,37 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
 
     let items = (await res.json()) || [];
     if (entityType === 'workspace' && !isPublicRead) {
-      items = items.map((row) => {
-        const wsSlug = String(row.slug || '').trim().toLowerCase();
-        const callerAccess = isAdmin(caller)
-          ? 'owner'
-          : (membership?.accessBySlug?.get(wsSlug) || 'member');
-        return { ...row, data: { ...(row.data || {}), caller_access: callerAccess } };
-      });
-    }
-    if (!isPublicRead && !effectiveIsAdmin && Array.isArray(allowedWorkspaces)) {
+      const wsSet = !effectiveIsAdmin && Array.isArray(allowedWorkspaces) ? new Set(allowedWorkspaces) : null;
+      const evaluated = await Promise.all(
+        items.map(async (row) => {
+          const wsSlug = String(row.slug || '').trim().toLowerCase();
+          if (isIsolatedWorkspace(row)) {
+            const iso = await resolveIsolatedWorkspaceAccess(cfg, headers, caller, membership, row);
+            if (!iso.hasAccess) return null;
+            return {
+              ...row,
+              data: {
+                ...(row.data || {}),
+                caller_access: iso.memberAccess || (iso.isTargetAppAdmin ? 'owner' : iso.isTargetClientAdmin ? 'tenant_admin' : 'member'),
+                caller_roles: iso.isolatedRoles,
+              },
+            };
+          }
+          if (wsSet && !wsSet.has(wsSlug)) return null;
+          const callerAccess = isAdmin(caller)
+            ? 'owner'
+            : (membership?.accessBySlug?.get(wsSlug) || 'member');
+          return { ...row, data: { ...(row.data || {}), caller_access: callerAccess } };
+        })
+      );
+      items = evaluated.filter(Boolean);
+    } else if (!isPublicRead && !effectiveIsAdmin && Array.isArray(allowedWorkspaces)) {
       const wsSet = new Set(allowedWorkspaces);
-      if (entityType === 'workspace') {
-        items = items.filter((row) => wsSet.has(String(row.slug || '').trim().toLowerCase()));
+      if (WORKSPACE_SCOPED_ENTITY_TYPES.has(entityType)) {
+        items = items.filter((row) => {
+          const rowWs = row?.data?.workspace_slug ? String(row.data.workspace_slug).trim().toLowerCase() : null;
+          return Boolean(rowWs) && (requestedWs ? rowWs === requestedWs : wsSet.has(rowWs));
+        });
       } else {
         items = items.filter((row) => {
           const rowWs = row?.data?.workspace_slug ? String(row.data.workspace_slug).trim().toLowerCase() : null;
@@ -1149,32 +1770,41 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     const upsertRecruiterCrmContact = async ({ workspaceSlug, wsRow, fullName, email, company, source, actor }) => {
       const cleanName = String(fullName || '').trim().replace(/\s+/g, ' ').slice(0, 120);
       const cleanEmail = String(email || '').trim().toLowerCase().slice(0, 160);
-      if (!cleanName && !cleanEmail) return null;
-      if (cleanEmail === 'jish.nath@cloudbaud.com') return null;
+      if (!cleanName && !cleanEmail) {
+        return { contact: null, action: 'skipped', changed: false, changedFields: [] };
+      }
+      if (cleanEmail === 'jish.nath@cloudbaud.com') {
+        return { contact: null, action: 'skipped', changed: false, changedFields: [] };
+      }
 
-      const displayName =
+      const splitNameParts = (nameStr) => {
+        const tokens = String(nameStr || '').split(' ').filter(Boolean);
+        const honorifics = new Set(['dr', 'mr', 'ms', 'mrs', 'mx', 'prof']);
+        const parts =
+          tokens.length > 1 && honorifics.has(tokens[0].replace(/\./g, '').toLowerCase())
+            ? tokens.slice(1)
+            : tokens;
+        return {
+          firstName: parts[0] || '',
+          lastName: parts.length > 1 ? parts.slice(1).join(' ') : '',
+        };
+      };
+
+      const derivedDisplayName =
         cleanName ||
         cleanEmail
           .split('@')[0]
           .replace(/[._-]+/g, ' ')
           .replace(/\b\w/g, (c) => c.toUpperCase());
-      const tokens = displayName.split(' ').filter(Boolean);
-      const honorifics = new Set(['dr', 'mr', 'ms', 'mrs', 'mx', 'prof']);
-      const nameParts =
-        tokens.length > 1 && honorifics.has(tokens[0].replace(/\./g, '').toLowerCase())
-          ? tokens.slice(1)
-          : tokens;
-      const firstName = nameParts[0] || '';
-      const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
 
       const slugSeed = cleanEmail
-        ? cleanEmail.replace(/@/g, '-').replace(/[^a-z0-9-]+/g, '-')
-        : `${workspaceSlug}-${displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
-      const contactSlug = `contact-${slugSeed}`.replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
+        ? `${workspaceSlug}-${cleanEmail.replace(/@/g, '-').replace(/[^a-z0-9-]+/g, '-')}`
+        : `${workspaceSlug}-${derivedDisplayName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+      const contactSlug = `contact-${slugSeed}`.replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 120);
       const nowIso = new Date().toISOString();
 
       const existingRes = await fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.contact&is_active=eq.true&select=id,slug,name,data&limit=200`,
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.contact&data->>workspace_slug=eq.${encodeURIComponent(workspaceSlug)}&is_active=eq.true&select=id,slug,name,data&limit=200`,
         { headers: spokeHeaders(cfg.spokeKey, false) }
       );
       const existingRows = existingRes.ok ? ((await existingRes.json()) || []) : [];
@@ -1184,29 +1814,57 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
           r.slug === contactSlug
       );
 
-      let savedContact = null;
-      const mergedData = {
-        ...(existing?.data && typeof existing.data === 'object' ? existing.data : {}),
-        full_name: displayName,
-        ...(firstName ? { first_name: firstName } : {}),
-        ...(lastName ? { last_name: lastName } : {}),
-        ...(cleanEmail ? { email: cleanEmail } : {}),
-        ...(company ? { company: String(company).trim().slice(0, 120) } : {}),
-        workspace_slug: workspaceSlug,
-        role: existing?.data?.role || 'Recruiter',
-        source: existing?.data?.source || source || 'Recruiter Workspace',
-        last_seen_at: nowIso,
-      };
-
       if (existing?.id) {
+        const existingData = existing.data && typeof existing.data === 'object' ? existing.data : {};
+        const nextDisplayName =
+          cleanName ||
+          String(existing.name || existingData.full_name || derivedDisplayName).trim() ||
+          derivedDisplayName;
+        const parsed = splitNameParts(nextDisplayName);
+        const nextFirstName = parsed.firstName || existingData.first_name || '';
+        const nextLastName = parsed.lastName || existingData.last_name || '';
+        const nextCompany = company
+          ? String(company).trim().slice(0, 120)
+          : String(existingData.company || '').trim().slice(0, 120);
+
+        const candidateData = {
+          ...existingData,
+          full_name: nextDisplayName,
+          ...(nextFirstName ? { first_name: nextFirstName } : {}),
+          ...(nextLastName ? { last_name: nextLastName } : {}),
+          ...(cleanEmail ? { email: cleanEmail } : {}),
+          ...(nextCompany ? { company: nextCompany } : {}),
+          workspace_slug: workspaceSlug,
+          role: existingData.role || 'Recruiter',
+          source: existingData.source || source || 'Recruiter Workspace',
+        };
+
+        const changedFields = computeChangedFields(existingData, candidateData, {
+          ignoreKeys: new Set(['last_seen_at']),
+        });
+        if (nextDisplayName !== String(existing.name || '') && !changedFields.includes('name')) {
+          changedFields.push('name');
+        }
+        changedFields.sort();
+
+        if (changedFields.length === 0) {
+          return {
+            contact: existing,
+            action: 'unchanged',
+            changed: false,
+            changedFields: [],
+          };
+        }
+
+        let savedContact = existing;
         const patchRes = await fetch(
           `${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(existing.id)}`,
           {
             method: 'PATCH',
             headers: spokeHeaders(cfg.spokeKey, true),
             body: JSON.stringify({
-              name: displayName,
-              data: mergedData,
+              name: nextDisplayName,
+              data: { ...candidateData, last_seen_at: nowIso },
               updated_at: nowIso,
             }),
           }
@@ -1214,23 +1872,61 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         if (patchRes.ok) {
           savedContact = ((await patchRes.json()) || [])[0] || existing;
         }
-      } else {
-        const insRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities`, {
-          method: 'POST',
-          headers: spokeHeaders(cfg.spokeKey, true),
-          body: JSON.stringify({
-            app_slug: appSlug,
-            entity_type: 'contact',
-            slug: contactSlug,
-            name: displayName,
-            status: 'ACTIVE',
-            is_active: true,
-            data: mergedData,
-          }),
+
+        await appendSpokeEvent(cfg, appSlug, appDomain, {
+          entityId: savedContact?.id || existing.id,
+          entityType: 'job_application',
+          entitySlug: workspaceSlug,
+          eventType: 'recruiter.contact_updated',
+          actor: actor || cleanEmail || 'workspace',
+          payload: {
+            workspace_slug: workspaceSlug,
+            action: 'updated',
+            contact_name: nextDisplayName,
+            first_name: nextFirstName,
+            changed_fields: changedFields,
+            source: candidateData.source,
+          },
         });
-        if (insRes.ok) {
-          savedContact = ((await insRes.json()) || [])[0] || null;
-        }
+
+        return {
+          contact: savedContact,
+          action: 'updated',
+          changed: true,
+          changedFields,
+        };
+      }
+
+      const { firstName, lastName } = splitNameParts(derivedDisplayName);
+      const cleanCompany = company ? String(company).trim().slice(0, 120) : '';
+      const createdData = {
+        full_name: derivedDisplayName,
+        ...(firstName ? { first_name: firstName } : {}),
+        ...(lastName ? { last_name: lastName } : {}),
+        ...(cleanEmail ? { email: cleanEmail } : {}),
+        ...(cleanCompany ? { company: cleanCompany } : {}),
+        workspace_slug: workspaceSlug,
+        role: 'Recruiter',
+        source: source || 'Recruiter Workspace',
+        last_seen_at: nowIso,
+      };
+
+      let savedContact = null;
+      const insRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities`, {
+        method: 'POST',
+        headers: spokeHeaders(cfg.spokeKey, true),
+        body: JSON.stringify({
+          app_slug: appSlug,
+          entity_type: 'contact',
+          slug: contactSlug,
+          name: derivedDisplayName,
+          status: 'ACTIVE',
+          is_active: true,
+          data: createdData,
+        }),
+      });
+      if (insRes.ok) {
+        savedContact = ((await insRes.json()) || [])[0] || null;
       }
 
       if (savedContact?.id && wsRow?.id) {
@@ -1265,36 +1961,42 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         entityId: savedContact?.id || null,
         entityType: 'job_application',
         entitySlug: workspaceSlug,
-        eventType: 'recruiter.contact_recorded',
+        eventType: 'recruiter.contact_created',
         actor: actor || cleanEmail || 'workspace',
         payload: {
-          contact_name: displayName,
+          workspace_slug: workspaceSlug,
+          action: 'created',
+          contact_name: derivedDisplayName,
           first_name: firstName,
-          source: source || 'Recruiter Workspace',
-          operation_key: `recruiter-contact:${workspaceSlug}:${contactSlug}:${displayName.toLowerCase()}`,
+          source: createdData.source,
+          operation_key: `recruiter-contact:${workspaceSlug}:${contactSlug}`,
         },
       });
 
-      return savedContact;
+      return {
+        contact: savedContact,
+        action: 'created',
+        changed: true,
+        changedFields: Object.keys(createdData).sort(),
+      };
     };
 
     if (input.kind === 'upsert_recruiter_contact') {
-      const workspaceSlug = String(input.workspace_slug || '').trim().toLowerCase();
-      if (!SLUG_RE.test(workspaceSlug)) {
-        return { status: 400, body: { ok: false, error: 'Valid workspace_slug is required.' } };
-      }
-      const wsRes = await fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(workspaceSlug)}&is_active=eq.true&limit=1&select=id,slug,data`,
-        { headers: spokeHeaders(cfg.spokeKey, false) }
+      const authz = await authorizeWorkspaceAccess(
+        cfg,
+        appSlug,
+        appDomain,
+        headers,
+        input.workspace_slug,
+        { allowPublicJobWorkspace: true }
       );
-      const wsRow = wsRes.ok ? ((await wsRes.json()) || [])[0] || null : null;
-      const isPublicJobWs = String(wsRow?.data?.workspace_kind || '').toLowerCase() === 'job_application';
-      let actor = 'recruiter_workspace';
-      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
-      if (caller.ok) actor = caller.email;
-      else if (!isPublicJobWs) return { status: caller.status, body: { ok: false, error: caller.error } };
+      if (!authz.ok) {
+        return { status: authz.status, body: { ok: false, error: authz.error } };
+      }
+      const { wsSlug: workspaceSlug, ws: wsRow, caller } = authz;
+      const actor = caller?.email || 'recruiter_workspace';
 
-      const saved = await upsertRecruiterCrmContact({
+      const result = await upsertRecruiterCrmContact({
         workspaceSlug,
         wsRow,
         fullName: input.full_name || input.name,
@@ -1303,11 +2005,19 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         source: input.source,
         actor,
       });
-      return { status: 200, body: { ok: true, contact: saved } };
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          contact: result.contact,
+          action: result.action,
+          changed: result.changed,
+          changedFields: result.changedFields,
+        },
+      };
     }
 
     if (input.kind === 'record_workspace_activity') {
-      const workspaceSlug = String(input.workspace_slug || '').trim().toLowerCase();
       const eventType = String(input.event_type || '').trim();
       const ALLOWED_TIMELINE_EVENTS = new Set([
         'recruiter.invite_sent',
@@ -1316,19 +2026,22 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         'job_application.cover_letter_updated',
         'resume.downloaded',
       ]);
-      if (!SLUG_RE.test(workspaceSlug) || !ALLOWED_TIMELINE_EVENTS.has(eventType)) {
-        return { status: 400, body: { ok: false, error: 'Valid workspace_slug and allowlisted event_type are required.' } };
+      if (!ALLOWED_TIMELINE_EVENTS.has(eventType)) {
+        return { status: 400, body: { ok: false, error: 'Valid allowlisted event_type is required.' } };
       }
-      const wsRes = await fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(workspaceSlug)}&is_active=eq.true&limit=1&select=id,slug,data`,
-        { headers: spokeHeaders(cfg.spokeKey, false) }
+      const authz = await authorizeWorkspaceAccess(
+        cfg,
+        appSlug,
+        appDomain,
+        headers,
+        input.workspace_slug,
+        { allowPublicJobWorkspace: true }
       );
-      const wsRow = wsRes.ok ? ((await wsRes.json()) || [])[0] || null : null;
-      const isPublicJobWs = String(wsRow?.data?.workspace_kind || '').toLowerCase() === 'job_application';
-      let actor = 'public';
-      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
-      if (caller.ok) actor = caller.email;
-      else if (!isPublicJobWs) return { status: caller.status, body: { ok: false, error: caller.error } };
+      if (!authz.ok) {
+        return { status: authz.status, body: { ok: false, error: authz.error } };
+      }
+      const { wsSlug: workspaceSlug, ws: wsRow, caller } = authz;
+      const actor = caller?.email || 'public';
 
       await appendSpokeEvent(cfg, appSlug, appDomain, {
         entityId: wsRow?.id || null,
@@ -1336,35 +2049,39 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         entitySlug: workspaceSlug,
         eventType,
         actor,
-        payload: input.payload && typeof input.payload === 'object' ? input.payload : {},
+        payload: {
+          ...(input.payload && typeof input.payload === 'object' ? input.payload : {}),
+          workspace_slug: workspaceSlug,
+        },
       });
       return { status: 200, body: { ok: true } };
     }
 
     if (input.kind === 'alignment_comment') {
-      const workspaceSlug = String(input.workspace_slug || '').trim().toLowerCase();
       const requirementId = String(input.requirement_id || '').trim().slice(0, 120);
       const requirementTitle = String(input.requirement_title || '').trim().slice(0, 240);
       const comment = String(input.comment || '').trim().slice(0, 2000);
       const authorName = String(input.author_name || '').trim().slice(0, 120);
       const authorEmail = String(input.author_email || '').trim().toLowerCase().slice(0, 160);
       const company = String(input.company || '').trim().slice(0, 120);
-      if (!SLUG_RE.test(workspaceSlug) || !requirementId || !comment) {
+      if (!requirementId || !comment) {
         return { status: 400, body: { ok: false, error: 'workspace_slug, requirement_id, and comment are required.' } };
       }
 
-      const wsRes = await fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(workspaceSlug)}&is_active=eq.true&limit=1&select=id,slug,data`,
-        { headers: spokeHeaders(cfg.spokeKey, false) }
+      const authz = await authorizeWorkspaceAccess(
+        cfg,
+        appSlug,
+        appDomain,
+        headers,
+        input.workspace_slug,
+        { allowPublicJobWorkspace: true }
       );
-      const wsRow = wsRes.ok ? ((await wsRes.json()) || [])[0] || null : null;
-      const isPublicJobWs = String(wsRow?.data?.workspace_kind || '').toLowerCase() === 'job_application';
-      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
-      if (!isPublicJobWs && !caller.ok) {
-        return { status: caller.status, body: { ok: false, error: caller.error } };
+      if (!authz.ok) {
+        return { status: authz.status, body: { ok: false, error: authz.error } };
       }
+      const { wsSlug: workspaceSlug, ws: wsRow, caller } = authz;
 
-      const displayAuthor = authorName || caller.email || 'Reviewer';
+      const displayAuthor = authorName || caller?.email || 'Reviewer';
       const slug = `ac-${workspaceSlug}-${requirementId}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`
         .replace(/[^a-z0-9-]+/gi, '-')
         .toLowerCase()
@@ -1404,7 +2121,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
           email: authorEmail,
           company,
           source: 'Alignment Snapshot Comment',
-          actor: caller.ok ? caller.email : authorEmail || displayAuthor,
+          actor: caller?.email || authorEmail || displayAuthor,
         });
       }
 
@@ -1413,8 +2130,9 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         entityType: 'job_application',
         entitySlug: workspaceSlug,
         eventType: 'alignment.comment_added',
-        actor: caller.ok ? caller.email : authorEmail || displayAuthor,
+        actor: caller?.email || authorEmail || displayAuthor,
         payload: {
+          workspace_slug: workspaceSlug,
           requirement_id: requirementId,
           requirement_title: requirementTitle,
           contact_name: displayAuthor,
@@ -1632,28 +2350,105 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     // Owner-scoped slugs are namespaced per owner so users can never collide with or overwrite each other.
     const baseSlug = buildSlug(entityType, input.slug, input.name || dataObj.name || dataObj.title || dataObj.email);
     const slug = ownerId && !baseSlug.startsWith(`u-${ownerId}-`) ? `u-${ownerId}-${baseSlug}`.slice(0, 160) : baseSlug;
-    if (ownerId) {
-      const exRes = await fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?select=id,data&app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.${encodeURIComponent(entityType)}&slug=eq.${encodeURIComponent(slug)}`,
-        { headers: spokeHeaders(cfg.spokeKey, false) },
-      );
-      const existing = exRes.ok ? (await exRes.json())?.[0] : null;
-      if (existing?.data?.owner_id && existing.data.owner_id !== ownerId) return accessDenied('Slug belongs to another owner.');
-      if (existing) Object.assign(dataObj, { ...(existing.data || {}), ...dataObj });
+
+    const exRes = await fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?select=id,slug,name,parent_id,status,is_active,data&app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.${encodeURIComponent(entityType)}&slug=eq.${encodeURIComponent(slug)}&limit=1`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    );
+    const existing = exRes.ok ? (await exRes.json())?.[0] || null : null;
+    if (ownerId && existing?.data?.owner_id && existing.data.owner_id !== ownerId) {
+      return accessDenied('Slug belongs to another owner.');
     }
-    const name = String(input.name || dataObj.name || dataObj.title || slug).trim();
+
+    const mergedData = existing ? { ...(existing.data || {}), ...dataObj } : dataObj;
+    const name = String(input.name || mergedData.name || mergedData.title || existing?.name || slug).trim();
     const parentId = UUID_RE.test(String(input.parent_id || '')) ? input.parent_id : null;
 
     let finalData = {
       kind: entityType,
-      ...dataObj,
+      ...mergedData,
     };
+    if (TASK_ENTITY_TYPES.has(entityType)) {
+      finalData = stampTaskProvenance({ entityType, slug, data: finalData, appSlug, appDomain });
+    }
     if (entityType === 'organization') {
       const norm = normalizeOrganizationTaxIds(finalData);
       if (!norm.ok) {
         return { status: 400, body: { ok: false, error: norm.error } };
       }
       finalData = norm.data;
+    }
+
+    if (existing?.id) {
+      const nextParentId = parentId ?? existing.parent_id ?? null;
+      const changedFields = computeChangedFields(existing.data || {}, finalData);
+      if (name !== String(existing.name || '') && !changedFields.includes('name')) {
+        changedFields.push('name');
+      }
+      if ((nextParentId || null) !== (existing.parent_id || null) && !changedFields.includes('parent_id')) {
+        changedFields.push('parent_id');
+      }
+      if (existing.is_active !== true && !changedFields.includes('is_active')) {
+        changedFields.push('is_active');
+      }
+      changedFields.sort();
+
+      if (changedFields.length === 0) {
+        return {
+          status: 200,
+          body: { ok: true, item: existing, action: 'unchanged', changed: false, changedFields: [] },
+        };
+      }
+
+      const patchPayload = {
+        name,
+        is_active: true,
+        data: finalData,
+        updated_at: new Date().toISOString(),
+        ...(parentId ? { parent_id: parentId } : {}),
+      };
+      const patchRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(existing.id)}&app_slug=eq.${encodeURIComponent(appSlug)}`,
+        {
+          method: 'PATCH',
+          headers: spokeHeaders(cfg.spokeKey, true),
+          body: JSON.stringify(patchPayload),
+        }
+      );
+      if (!patchRes.ok) {
+        const txt = await patchRes.text().catch(() => '');
+        return { status: patchRes.status, body: { ok: false, error: `Entity update failed: ${txt.slice(0, 200)}` } };
+      }
+      const rows = await patchRes.json();
+      const saved = rows?.[0] || null;
+
+      if (entityType === 'workspace' && caller && saved?.id) {
+        await ensureWorkspaceOwnerMembership(cfg, appSlug, caller, saved);
+      }
+
+      await appendSpokeEvent(cfg, appSlug, appDomain, {
+        entityId: saved?.id || existing.id,
+        entityType,
+        entitySlug: saved?.slug || slug,
+        eventType: `${entityType}.updated`,
+        actor,
+        payload: {
+          slug: saved?.slug || slug,
+          action: 'updated',
+          updatedKeys: changedFields,
+          publicSubmission: isPublicWrite,
+        },
+      });
+
+      let sdpSync = null;
+      if (TASK_ENTITY_TYPES.has(entityType) && saved?.id) {
+        sdpSync = await bubbleTaskToSdp({ cfg, env, appSlug, appDomain, taskRow: saved, actor });
+      }
+
+      return {
+        status: 200,
+        body: { ok: true, item: saved, action: 'updated', changed: true, changedFields, ...(sdpSync ? { sdpSync } : {}) },
+      };
     }
 
     const payloadRow = {
@@ -1667,14 +2462,14 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
       data: finalData,
     };
 
-    const res = await fetch(`${cfg.spokeUrl}/rest/v1/entities?on_conflict=app_slug,entity_type,slug`, {
+    const res = await fetch(`${cfg.spokeUrl}/rest/v1/entities`, {
       method: 'POST',
-      headers: spokeHeaders(cfg.spokeKey, true, 'resolution=merge-duplicates,return=representation'),
+      headers: spokeHeaders(cfg.spokeKey, true),
       body: JSON.stringify(payloadRow),
     });
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
-      return { status: res.status, body: { ok: false, error: `Entity upsert failed: ${txt.slice(0, 200)}` } };
+      return { status: res.status, body: { ok: false, error: `Entity create failed: ${txt.slice(0, 200)}` } };
     }
     const rows = await res.json();
     const saved = rows?.[0] || null;
@@ -1687,12 +2482,20 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
       entityId: saved?.id || null,
       entityType,
       entitySlug: saved?.slug || slug,
-      eventType: `${entityType}.saved`,
+      eventType: `${entityType}.created`,
       actor,
-      payload: { slug: saved?.slug || slug, publicSubmission: isPublicWrite },
+      payload: { slug: saved?.slug || slug, action: 'created', publicSubmission: isPublicWrite },
     });
 
-    return { status: 200, body: { ok: true, item: saved } };
+    let sdpSync = null;
+    if (TASK_ENTITY_TYPES.has(entityType) && saved?.id) {
+      sdpSync = await bubbleTaskToSdp({ cfg, env, appSlug, appDomain, taskRow: saved, actor });
+    }
+
+    return {
+      status: 200,
+      body: { ok: true, item: saved, action: 'created', changed: true, ...(sdpSync ? { sdpSync } : {}) },
+    };
   }
 
   if (upperMethod === 'PATCH') {
@@ -1711,10 +2514,13 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     if (entityType) filterQs += `&entity_type=eq.${encodeURIComponent(entityType)}`;
 
     // Access check against the stored row (the entity_type in the body is not trusted).
-    const guardRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?select=id,entity_type,data&${filterQs}`, {
+    const guardRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?select=id,entity_type,slug,name,status,is_active,data&${filterQs}`, {
       headers: spokeHeaders(cfg.spokeKey, false),
     });
-    const guardRow = guardRes.ok ? (await guardRes.json())?.[0] : null;
+    if (!guardRes.ok) {
+      return { status: guardRes.status, body: { ok: false, error: 'Failed to load existing entity before update.' } };
+    }
+    const guardRow = (await guardRes.json())?.[0] || null;
     if (!guardRow) return { status: 404, body: { ok: false, error: 'Entity not found.' } };
     if ((ADMIN_ONLY_ENTITY_TYPES.has(guardRow.entity_type) || PUBLIC_READ_ENTITY_TYPES.has(guardRow.entity_type)) && !isAdmin(caller)) {
       return accessDenied();
@@ -1724,6 +2530,12 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     }
 
     if (action === 'archive') {
+      if (guardRow.is_active === false && String(guardRow.status || '').toUpperCase() === 'ARCHIVED') {
+        return {
+          status: 200,
+          body: { ok: true, item: guardRow, action: 'unchanged', changed: false, changedFields: [] },
+        };
+      }
       const res = await fetch(`${cfg.spokeUrl}/rest/v1/entities?${filterQs}`, {
         method: 'PATCH',
         headers: spokeHeaders(cfg.spokeKey, true),
@@ -1737,30 +2549,28 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
       const archived = rows?.[0] || null;
       await appendSpokeEvent(cfg, appSlug, appDomain, {
         entityId: id,
-        entityType: archived?.entity_type || entityType || 'entity',
-        entitySlug: archived?.slug || null,
-        eventType: `${archived?.entity_type || entityType || 'entity'}.archived`,
+        entityType: archived?.entity_type || guardRow.entity_type || entityType || 'entity',
+        entitySlug: archived?.slug || guardRow.slug || null,
+        eventType: `${archived?.entity_type || guardRow.entity_type || entityType || 'entity'}.archived`,
         actor: caller.email,
         payload: { archived: true },
       });
-      return { status: 200, body: { ok: true, item: archived } };
+      return { status: 200, body: { ok: true, item: archived, action: 'archived', changed: true } };
     }
 
-    const curRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?select=id,entity_type,slug,name,data&${filterQs}`, {
-      headers: spokeHeaders(cfg.spokeKey, false),
-    });
-    if (!curRes.ok) {
-      return { status: curRes.status, body: { ok: false, error: 'Failed to load existing entity before update.' } };
-    }
-    const existingRows = (await curRes.json()) || [];
-    const existing = existingRows[0];
-    if (!existing) {
-      return { status: 404, body: { ok: false, error: 'Entity not found.' } };
-    }
-
+    const existing = guardRow;
     const updates = input.data && typeof input.data === 'object' ? { ...input.data } : {};
     delete updates.owner_id; // ownership is immutable through the API
     let mergedData = { ...(existing.data || {}), ...updates };
+    if (TASK_ENTITY_TYPES.has(existing.entity_type)) {
+      mergedData = stampTaskProvenance({
+        entityType: existing.entity_type,
+        slug: existing.slug,
+        data: mergedData,
+        appSlug,
+        appDomain,
+      });
+    }
     if (existing.entity_type === 'organization') {
       const norm = normalizeOrganizationTaxIds(mergedData);
       if (!norm.ok) {
@@ -1770,11 +2580,25 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     }
     const nextName = String(input.name || updates.name || updates.title || existing.name || existing.slug).trim();
 
+    const changedFields = computeChangedFields(existing.data || {}, mergedData);
+    if (nextName !== String(existing.name || '') && !changedFields.includes('name')) {
+      changedFields.push('name');
+    }
+    changedFields.sort();
+
+    if (changedFields.length === 0) {
+      return {
+        status: 200,
+        body: { ok: true, item: existing, action: 'unchanged', changed: false, changedFields: [] },
+      };
+    }
+
     const patchRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?${filterQs}`, {
       method: 'PATCH',
       headers: spokeHeaders(cfg.spokeKey, true),
       body: JSON.stringify({
         name: nextName,
+        ...(input.status ? { status: String(input.status).trim() } : {}),
         data: mergedData,
         updated_at: new Date().toISOString(),
       }),
@@ -1792,10 +2616,18 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
       entitySlug: existing.slug,
       eventType: `${existing.entity_type}.updated`,
       actor: caller.email,
-      payload: { updatedKeys: Object.keys(updates) },
+      payload: { action: 'updated', updatedKeys: changedFields },
     });
 
-    return { status: 200, body: { ok: true, item: updated } };
+    let sdpSync = null;
+    if (TASK_ENTITY_TYPES.has(existing.entity_type) && updated?.id) {
+      sdpSync = await bubbleTaskToSdp({ cfg, env, appSlug, appDomain, taskRow: updated, actor: caller.email });
+    }
+
+    return {
+      status: 200,
+      body: { ok: true, item: updated, action: 'updated', changed: true, changedFields, ...(sdpSync ? { sdpSync } : {}) },
+    };
   }
 
   return { status: 405, body: { ok: false, error: `Method ${upperMethod} not allowed.` } };

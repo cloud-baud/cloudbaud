@@ -52,6 +52,13 @@ export async function handleFinanceRequest({ method, url, headers, body, env = p
   const subPath = parsedUrl.pathname.replace(/^\/(?:\.netlify\/functions|api)\/finance/, '').replace(/^\/+/, '');
   const segs = subPath.split('/').filter(Boolean);
 
+  if (
+    parsedUrl.search.toLowerCase().includes('bank_connection_secret') ||
+    (body && JSON.stringify(body).toLowerCase().includes('bank_connection_secret'))
+  ) {
+    return { status: 403, body: { ok: false, message: 'bank_connection_secret is server-only.' } };
+  }
+
   let targetSubPath = '';
   if (segs[0] === 'rpc' && segs[1] && ALLOWED_RPCS.has(segs[1])) {
     targetSubPath = `/rest/v1/rpc/${segs[1]}${parsedUrl.search}`;
@@ -59,7 +66,11 @@ export async function handleFinanceRequest({ method, url, headers, body, env = p
     if (segs[0] === 'events' && !['GET', 'POST'].includes(method.toUpperCase())) {
       return { status: 403, body: { ok: false, message: 'finance.events is immutable and append-only.' } };
     }
-    targetSubPath = `/rest/v1/${segs[0]}${parsedUrl.search}`;
+    let search = parsedUrl.search || '';
+    if (segs[0] === 'entities' && method.toUpperCase() === 'GET') {
+      search += (search ? '&' : '?') + 'entity_type=neq.bank_connection_secret';
+    }
+    targetSubPath = `/rest/v1/${segs[0]}${search}`;
   } else {
     return { status: 400, body: { ok: false, message: `Disallowed finance endpoint: ${subPath}` } };
   }

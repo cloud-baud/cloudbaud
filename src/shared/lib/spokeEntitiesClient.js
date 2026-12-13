@@ -2,6 +2,96 @@ import { supabaseHub } from './supabase';
 import { getViewAsHeaders } from './viewAs';
 import { fileToBase64 } from './jdFileExtractor';
 
+const ENTITY_CACHE_TTL_MS = 45_000;
+const ENTITY_CACHE_MAX = 150;
+const entityListCache = new Map();
+const inflightEntityGets = new Map();
+let entityCacheGeneration = 0;
+let lastTokenFingerprint = '';
+let entityCacheListenersAttached = false;
+
+function getTokenFingerprint(token) {
+  if (!token) return 'anon';
+  return `${token.length}:${token.slice(-16)}`;
+}
+
+function serializeHeadersKey(hdrs) {
+  if (!hdrs || typeof hdrs !== 'object') return '';
+  return Object.keys(hdrs)
+    .sort()
+    .map((k) => `${k.toLowerCase()}=${String(hdrs[k] ?? '')}`)
+    .join('&');
+}
+
+function buildEntityQueryParams(entityType, { slug, id, limit, ownerId, parentId, filters } = {}) {
+  const params = new URLSearchParams({ entity_type: entityType });
+  if (slug) params.set('slug', slug);
+  if (id) params.set('id', id);
+  if (limit) params.set('limit', String(limit));
+  if (ownerId) params.set('owner_id', ownerId);
+  if (parentId) params.set('parent_id', parentId);
+  if (filters && typeof filters === 'object') {
+    for (const [k, v] of Object.entries(filters)) {
+      if (v !== undefined && v !== null && v !== '') params.set(`filter.${k}`, String(v));
+    }
+  }
+  return params;
+}
+
+function buildEntityCacheKey(url, { publicRead, tokenFp, viewAsHeaders }) {
+  return `${url}|${publicRead ? 'pub' : `auth:${tokenFp}`}|${serializeHeadersKey(viewAsHeaders)}`;
+}
+
+export function invalidateSpokeEntitiesCache(entityType = null) {
+  entityCacheGeneration += 1;
+  if (!entityType) {
+    entityListCache.clear();
+    return;
+  }
+  const needle = `entity_type=${encodeURIComponent(String(entityType))}`;
+  for (const key of entityListCache.keys()) {
+    if (key.includes(needle)) {
+      entityListCache.delete(key);
+    }
+  }
+}
+
+export function peekSpokeEntitiesCache(
+  entityType,
+  { slug, id, limit, publicRead = false, filters, ownerId, parentId } = {}
+) {
+  const params = buildEntityQueryParams(entityType, { slug, id, limit, ownerId, parentId, filters });
+  const url = `/api/entities?${params.toString()}`;
+  const viewAsHeaders = publicRead ? {} : getViewAsHeaders();
+  const tokenFp = publicRead ? 'public' : lastTokenFingerprint || 'anon';
+  const cacheKey = buildEntityCacheKey(url, { publicRead, tokenFp, viewAsHeaders });
+  const cached = entityListCache.get(cacheKey);
+  if (!cached) return null;
+  if (Date.now() >= cached.expiresAt) {
+    entityListCache.delete(cacheKey);
+    return null;
+  }
+  return [...cached.items];
+}
+
+function ensureEntityCacheListeners() {
+  if (entityCacheListenersAttached || typeof window === 'undefined') return;
+  entityCacheListenersAttached = true;
+  const clearAll = () => invalidateSpokeEntitiesCache();
+  window.addEventListener('synolic:primitives-updated', clearAll);
+  window.addEventListener('synolic:nav_updated', clearAll);
+  if (typeof supabaseHub?.auth?.onAuthStateChange === 'function') {
+    supabaseHub.auth.onAuthStateChange((event) => {
+      if (event === 'SIGNED_OUT' || event === 'USER_UPDATED') {
+        lastTokenFingerprint = '';
+        invalidateSpokeEntitiesCache();
+      }
+    });
+  }
+}
+
+ensureEntityCacheListeners();
+
 async function getBearerToken() {
   try {
     const { data: { session } } = await supabaseHub.auth.getSession();
@@ -30,32 +120,72 @@ export function normalizeSpokeEntity(row) {
 }
 
 // filters: { field: value } -> data->>field = value (server-side). ownerId: admin-only "view as" for owner-scoped types.
-export async function listSpokeEntities(entityType, { slug, id, limit, publicRead = false, filters, ownerId, parentId } = {}) {
-  const token = await getBearerToken();
+export async function listSpokeEntities(
+  entityType,
+  { slug, id, limit, publicRead = false, filters, ownerId, parentId, forceRefresh = false } = {}
+) {
+  const token = publicRead ? '' : await getBearerToken();
   if (!token && !publicRead) return [];
+  if (!publicRead) {
+    lastTokenFingerprint = getTokenFingerprint(token);
+  }
 
-  const params = new URLSearchParams({ entity_type: entityType });
-  if (slug) params.set('slug', slug);
-  if (id) params.set('id', id);
-  if (limit) params.set('limit', String(limit));
-  if (ownerId) params.set('owner_id', ownerId);
-  if (parentId) params.set('parent_id', parentId);
-  if (filters && typeof filters === 'object') {
-    for (const [k, v] of Object.entries(filters)) {
-      if (v !== undefined && v !== null && v !== '') params.set(`filter.${k}`, String(v));
+  const params = buildEntityQueryParams(entityType, { slug, id, limit, ownerId, parentId, filters });
+  const url = `/api/entities?${params.toString()}`;
+  const viewAsHeaders = publicRead ? {} : getViewAsHeaders();
+  const tokenFp = publicRead ? 'public' : getTokenFingerprint(token);
+  const cacheKey = buildEntityCacheKey(url, { publicRead, tokenFp, viewAsHeaders });
+
+  if (!forceRefresh) {
+    const cached = entityListCache.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
+      return [...cached.items];
+    }
+    if (cached) entityListCache.delete(cacheKey);
+
+    const inflight = inflightEntityGets.get(cacheKey);
+    if (inflight) {
+      const items = await inflight;
+      return [...items];
     }
   }
 
-  const res = await fetch(`/api/entities?${params.toString()}`, {
-    headers: token ? { Authorization: `Bearer ${token}`, ...getViewAsHeaders() } : {},
-    credentials: 'omit',
-    cache: 'no-store',
+  const startGeneration = entityCacheGeneration;
+  const reqPromise = (async () => {
+    const res = await fetch(url, {
+      headers: !publicRead && token ? { Authorization: `Bearer ${token}`, ...viewAsHeaders } : {},
+      credentials: 'omit',
+      cache: 'no-store',
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json?.ok === false) {
+      throw new Error(json?.error || `Failed to list ${entityType} entities (HTTP ${res.status})`);
+    }
+    const normalized = (Array.isArray(json.items) ? json.items : []).map(normalizeSpokeEntity).filter(Boolean);
+    if (startGeneration === entityCacheGeneration) {
+      const now = Date.now();
+      if (entityListCache.size >= ENTITY_CACHE_MAX) {
+        for (const [k, v] of entityListCache.entries()) {
+          if (now >= v.expiresAt) entityListCache.delete(k);
+        }
+        while (entityListCache.size >= ENTITY_CACHE_MAX) {
+          const oldestKey = entityListCache.keys().next().value;
+          if (oldestKey === undefined) break;
+          entityListCache.delete(oldestKey);
+        }
+      }
+      entityListCache.set(cacheKey, { items: normalized, expiresAt: now + ENTITY_CACHE_TTL_MS });
+    }
+    return normalized;
+  })().finally(() => {
+    if (inflightEntityGets.get(cacheKey) === reqPromise) {
+      inflightEntityGets.delete(cacheKey);
+    }
   });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok || json?.ok === false) {
-    throw new Error(json?.error || `Failed to list ${entityType} entities (HTTP ${res.status})`);
-  }
-  return (Array.isArray(json.items) ? json.items : []).map(normalizeSpokeEntity).filter(Boolean);
+
+  inflightEntityGets.set(cacheKey, reqPromise);
+  const items = await reqPromise;
+  return [...items];
 }
 
 export async function getSpokeEntity(entityType, { id, slug, publicRead = false } = {}) {
@@ -89,6 +219,7 @@ export async function saveSpokeEntity(entityType, record, { slug, name, parent_i
   if (!res.ok || json?.ok === false) {
     throw new Error(json?.error || `Failed to save ${entityType} entity (HTTP ${res.status})`);
   }
+  invalidateSpokeEntitiesCache(entityType);
   return normalizeSpokeEntity(json.item);
 }
 
@@ -114,6 +245,7 @@ export async function updateSpokeEntity(id, entityType, updates) {
   if (!res.ok || json?.ok === false) {
     throw new Error(json?.error || `Failed to update ${entityType} entity (HTTP ${res.status})`);
   }
+  invalidateSpokeEntitiesCache(entityType);
   return normalizeSpokeEntity(json.item);
 }
 
@@ -138,6 +270,7 @@ export async function archiveSpokeEntity(id, entityType) {
   if (!res.ok || json?.ok === false) {
     throw new Error(json?.error || `Failed to archive ${entityType} entity (HTTP ${res.status})`);
   }
+  invalidateSpokeEntitiesCache(entityType);
   return normalizeSpokeEntity(json.item);
 }
 
@@ -258,6 +391,7 @@ export async function uploadJobDescriptionFile({
     }
     throw new Error(`Failed to upload job description (HTTP ${res.status}): ${errMsg}`);
   }
+  invalidateSpokeEntitiesCache('job_application');
   return {
     item: normalizeSpokeEntity(json.item),
     fileUrl: json.fileUrl,

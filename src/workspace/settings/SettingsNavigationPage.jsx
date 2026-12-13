@@ -115,7 +115,7 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
     setFormState({
       label: item.label || '',
       slug: item.slug || '',
-      landing_page: item.landing_page || '',
+      landing_page: item.landing_page || item.href || '',
       level: Number(item.level || 1),
       parent_id: item.parent_id || '',
       sort_order: Number(item.rank ?? item.sort_order ?? 10),
@@ -129,6 +129,13 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
       setErrorMsg('Label is required.');
       return;
     }
+    const lp = formState.landing_page.trim();
+    if (!lp || !/^(\/|https?:\/\/)/i.test(lp)) {
+      setErrorMsg(
+        'Landing Page is required and must start with "/" or "http(s)://" (Policy: nav.every_item_requires_landing_page — landing pages may be shared, never left blank).'
+      );
+      return;
+    }
     setSaving(true);
     setErrorMsg(null);
     try {
@@ -140,7 +147,7 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
         id: editingId || undefined,
         label: formState.label,
         slug: formState.slug || formState.label,
-        landing_page: formState.landing_page.trim() || null,
+        landing_page: lp,
         level: Number(formState.level),
         parent_id: formState.parent_id || null,
         rank: Number(formState.sort_order),
@@ -323,13 +330,14 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
 
             <label className="block text-xs">
               <span className="block mb-1" style={{ color: 'var(--text-muted)' }}>
-                Landing Page (optional)
+                Landing Page *
               </span>
               <input
                 type="text"
+                required
                 value={formState.landing_page}
                 onChange={(e) => setFormState((s) => ({ ...s, landing_page: e.target.value }))}
-                placeholder="/collaboration/..."
+                placeholder="/collaboration/... (required; may be shared)"
                 className="w-full h-7 px-2 rounded border text-xs font-mono"
                 style={{
                   background: 'var(--bg-elevated)',
@@ -451,6 +459,7 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
               <th className="py-2 px-3 font-medium">Label</th>
               <th className="py-2 px-3 font-medium">Nav Key</th>
               <th className="py-2 px-3 font-medium">Parent</th>
+              <th className="py-2 px-3 font-medium">Landing Page</th>
               <th className="py-2 px-3 font-medium">Href</th>
               <th className="py-2 px-3 font-medium">Rank</th>
               <th className="py-2 px-3 font-medium">Roles</th>
@@ -480,6 +489,22 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
                   </td>
                   <td className="py-1.5 px-3 whitespace-nowrap" style={{ color: 'var(--text-secondary)' }}>
                     {parent ? `L${parent.level} · ${parent.label}` : '—'}
+                  </td>
+                  <td className="py-1.5 px-3 font-mono whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>
+                    {item.landing_page ? (
+                      <span>{item.landing_page}</span>
+                    ) : (
+                      <span
+                        className="px-1.5 py-0.5 rounded font-sans text-xs"
+                        style={{
+                          background: 'color-mix(in srgb, var(--status-warn) 15%, transparent)',
+                          color: 'var(--status-warn)',
+                        }}
+                        title="Policy nav.every_item_requires_landing_page: explicit landing_page missing"
+                      >
+                        Missing landing_page
+                      </span>
+                    )}
                   </td>
                   <td className="py-1.5 px-3 font-mono whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
                     {item.href}

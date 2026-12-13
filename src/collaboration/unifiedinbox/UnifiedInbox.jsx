@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Paperclip, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowLeft, Paperclip, RefreshCw, Trash2 } from 'lucide-react';
 
 // Local replacement for the former Synolic.Core UnifiedInbox (removed in the Core restructure).
 // Props: folders, messages, title, onReply(msg, text), onDelete(ids), onMoveToStage(id, stage), onRefresh()
@@ -112,12 +112,12 @@ export function UnifiedInbox({
       className={
         hideFolderSidebar
           ? 'flex flex-1 min-h-0 overflow-hidden bg-background text-sm'
-          : 'flex h-[calc(100vh-8rem)] border rounded-md overflow-hidden bg-background text-sm'
+          : 'flex h-[calc(100dvh-8rem)] border rounded-md overflow-hidden bg-background text-sm'
       }
     >
       {/* Folders (omitted when the shell's L4 pane owns folder navigation) */}
       {!hideFolderSidebar && (
-        <aside className="w-52 shrink-0 border-r bg-muted/20 overflow-y-auto">
+        <aside className="hidden md:block w-52 shrink-0 border-r bg-muted/20 overflow-y-auto">
           {title && <div className="px-3 py-2 font-semibold border-b truncate">{title}</div>}
           <nav className="py-1">
             {folders.map((f) => (
@@ -137,7 +137,7 @@ export function UnifiedInbox({
       )}
 
       {/* Message list */}
-      <section className="w-96 shrink-0 border-r flex flex-col">
+      <section className={`w-full md:w-80 lg:w-96 shrink-0 md:border-r flex-col ${selected ? 'hidden md:flex' : 'flex'}`}>
         <div className="flex items-center gap-2 p-2 border-b">
           <input
             value={search}
@@ -207,12 +207,20 @@ export function UnifiedInbox({
       </section>
 
       {/* Detail */}
-      <section className="flex-1 flex flex-col min-w-0">
+      <section className={`flex-1 flex-col min-w-0 ${selected ? 'flex' : 'hidden md:flex'}`}>
         {!selected ? (
           <div className="m-auto text-muted-foreground">Select a message</div>
         ) : (
           <>
             <header className="p-4 border-b space-y-1">
+              <button
+                type="button"
+                onClick={() => setSelectedId(null)}
+                className="md:hidden inline-flex items-center gap-1 text-xs font-medium text-primary mb-2 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to messages</span>
+              </button>
               <h2 className="text-base font-semibold">{selected.subject}</h2>
               <div className="text-xs text-muted-foreground">
                 From: {selected.from} {selected.to && <>• To: {String(selected.to)}</>} •{' '}

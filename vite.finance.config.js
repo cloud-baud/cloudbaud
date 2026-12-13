@@ -7,6 +7,8 @@ import { fileURLToPath } from 'url';
 import { handleTaxYearsRequest } from './netlify/functions/tax-years.js';
 import { handleEntitiesRequest } from './netlify/functions/entities.js';
 import { handleFinanceRequest } from './netlify/functions/finance.js';
+import { handleCloudBaudBankFeedRequest } from './netlify/functions/bank-feeds.js';
+import { handleCloudBaudBankFeedWebhook } from './netlify/functions/bank-feeds-webhook.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -208,6 +210,61 @@ function cloudbaudFinanceTaxYearsPlugin(env) {
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ ok: false, error: err?.message || 'Tax Years API middleware error' }));
+        }
+      });
+
+      server.middlewares.use('/api/finance/bank-feeds/webhook', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          let rawBody = '';
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            rawBody = Buffer.concat(chunks).toString('utf8');
+          }
+          const result = await handleCloudBaudBankFeedWebhook({
+            method: req.method,
+            url: `/api/finance/bank-feeds/webhook${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            rawBody,
+            env,
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, message: err?.message || 'Bank feed webhook middleware error' }));
+        }
+      });
+
+      server.middlewares.use('/api/finance/bank-feeds', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          let body = null;
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            if (raw.trim()) body = JSON.parse(raw);
+          }
+          const result = await handleCloudBaudBankFeedRequest({
+            method: req.method,
+            url: `/api/finance/bank-feeds${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            body,
+            env,
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, message: err?.message || 'Bank feeds API middleware error' }));
         }
       });
 

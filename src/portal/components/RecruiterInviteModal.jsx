@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -13,14 +13,19 @@ import {
   Calendar as CalendarIcon,
   FileText,
   Sparkles,
-  CheckCircle2,
   AlertCircle,
   Loader2,
   ExternalLink,
   RotateCcw,
 } from 'lucide-react';
 import { supabaseHub } from '@/shared/lib/supabase';
+import { getViewAsHeaders } from '@/shared/lib/viewAs';
 import CoverLetterDocument from '@/portal/components/CoverLetterDocument';
+import SentEmailStatusBanner, {
+  describeResendDeliveryStatus,
+  fetchSentEmailStatus,
+  formatTimeWithZoneShort,
+} from '@/portal/components/SentEmailStatusBanner';
 import {
   buildCoverLetterEmailHtml,
   buildCoverLetterParagraphs,
@@ -47,37 +52,73 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
   const [sendError, setSendError] = useState('');
   const [copiedRich, setCopiedRich] = useState(false);
 
+  const wasOpenRef = useRef(false);
+  const lastRoleSlugRef = useRef('');
+  const pollTimersRef = useRef([]);
+
+  const clearPollTimers = useCallback(() => {
+    for (const timer of pollTimersRef.current) {
+      clearTimeout(timer);
+    }
+    pollTimersRef.current = [];
+  }, []);
+
+  useEffect(() => () => clearPollTimers(), [clearPollTimers]);
+
   const canonicalOrigin =
     profile?.canonical_origin || (typeof window !== 'undefined' ? window.location?.origin : '');
 
   useEffect(() => {
-    if (!isOpen || !role) return;
+    if (!isOpen || !role) {
+      wasOpenRef.current = false;
+      return;
+    }
+
+    const currentSlug = String(role.slug || '');
+    const isFreshOpen = !wasOpenRef.current;
+    const isDifferentRole = lastRoleSlugRef.current !== currentSlug;
+    if (!isFreshOpen && !isDifferentRole) {
+      return;
+    }
+
+    wasOpenRef.current = true;
+    lastRoleSlugRef.current = currentSlug;
+
     const initRole = initialParams?.roleTitle ?? role.roleTitle ?? '';
     const initCompany =
       initialParams && Object.prototype.hasOwnProperty.call(initialParams, 'company')
         ? initialParams.company
         : role.company || '';
     const initRecruiter = initialParams?.recruiterName ?? role.recruiterName ?? '';
+    const initEmail = initialParams?.recruiterEmail ?? role.recruiterEmail ?? '';
     const initDate = initialParams?.rawDate || getTodayIsoDate();
 
-    setRecruiterName(initRecruiter);
-    setRoleTitle(initRole);
-    setCompany(initCompany);
-    setLetterDate(initDate);
-    setSubject(buildCoverLetterSubject({ profile, roleTitle: initRole, company: initCompany }));
-    setSubjectDirty(false);
-    setBodyText(
-      buildCoverLetterParagraphs({
-        roleTitle: initRole,
-        company: initCompany,
-        role,
-        includeWorkspaceIntro: true,
-      }).join('\n\n')
-    );
-    setBodyDirty(false);
+    setRecruiterName((prev) => (isDifferentRole ? initRecruiter : prev || initRecruiter));
+    setRecruiterEmail((prev) => (isDifferentRole ? initEmail : prev || initEmail));
+    setRoleTitle((prev) => (isDifferentRole ? initRole : prev || initRole));
+    setCompany((prev) => (isDifferentRole ? initCompany : prev !== '' ? prev : initCompany));
+    setLetterDate((prev) => (isDifferentRole ? initDate : prev || initDate));
+    if (isDifferentRole || !subjectDirty) {
+      setSubject(buildCoverLetterSubject({ profile, roleTitle: initRole, company: initCompany }));
+      setSubjectDirty(false);
+    }
+    if (isDifferentRole || !bodyDirty) {
+      setBodyText(
+        buildCoverLetterParagraphs({
+          roleTitle: initRole,
+          company: initCompany,
+          role,
+          includeWorkspaceIntro: true,
+        }).join('\n\n')
+      );
+      setBodyDirty(false);
+    }
     setSendError('');
-    setSentResult(null);
-  }, [isOpen, role, profile, initialParams]);
+    if (isDifferentRole) {
+      clearPollTimers();
+      setSentResult(null);
+    }
+  }, [isOpen, role, profile, initialParams, subjectDirty, bodyDirty, clearPollTimers]);
 
   useEffect(() => {
     if (!isOpen || !role) return;
@@ -190,6 +231,55 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
     );
   };
 
+  const refreshDeliveryStatus = useCallback(async (emailId) => {
+    if (!emailId) return null;
+    setSentResult((prev) => (prev && prev.id === emailId ? { ...prev, checking: true, checkError: '' } : prev));
+    try {
+      const {
+        data: { session },
+      } = await supabaseHub.auth.getSession();
+      if (!session?.access_token) {
+        setSentResult((prev) =>
+          prev && prev.id === emailId
+            ? { ...prev, checking: false, checkError: 'Sign in required to refresh mail status.' }
+            : prev
+        );
+        return null;
+      }
+      const statusRes = await fetchSentEmailStatus(emailId, session.access_token);
+      if (!statusRes.ok) {
+        setSentResult((prev) =>
+          prev && prev.id === emailId
+            ? { ...prev, checking: false, checkError: statusRes.error }
+            : prev
+        );
+        return null;
+      }
+      const descriptor = describeResendDeliveryStatus(statusRes.lastEvent || 'sent');
+      const checkedAt = formatTimeWithZoneShort(new Date());
+      setSentResult((prev) =>
+        prev && prev.id === emailId
+          ? {
+              ...prev,
+              ...descriptor,
+              lastEvent: statusRes.lastEvent || 'sent',
+              checkedAt,
+              checking: false,
+              checkError: '',
+            }
+          : prev
+      );
+      return descriptor;
+    } catch (err) {
+      setSentResult((prev) =>
+        prev && prev.id === emailId
+          ? { ...prev, checking: false, checkError: err?.message || 'Unable to check status.' }
+          : prev
+      );
+      return null;
+    }
+  }, []);
+
   const handleSendEmail = async (e) => {
     e.preventDefault();
     const to = recruiterEmail.trim();
@@ -198,6 +288,7 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
       return;
     }
 
+    clearPollTimers();
     setSending(true);
     setSendError('');
     setSentResult(null);
@@ -226,9 +317,11 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
         dateLabel,
       });
 
+      const finalSubject = subject.trim() || buildCoverLetterSubject({ profile, roleTitle, company });
       const ccList = to.toLowerCase() === 'jish.nath@cloudbaud.com' ? [] : ['jish.nath@cloudbaud.com'];
       const res = await fetch('/api/emails', {
         method: 'POST',
+        credentials: 'omit',
         headers: {
           Authorization: `Bearer ${session.access_token}`,
           'Content-Type': 'application/json',
@@ -238,7 +331,7 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
           from: profile?.default_from || profile?.email || undefined,
           to: [to],
           ...(ccList.length ? { cc: ccList } : {}),
-          subject: subject.trim() || buildCoverLetterSubject({ profile, roleTitle, company }),
+          subject: finalSubject,
           text: plainText,
           html: sendHtml,
           ...(attachments.length ? { attachments } : {}),
@@ -250,11 +343,17 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
       }
 
       if (role?.slug) {
+        const wsHeaders = {
+          'Content-Type': 'application/json',
+          'X-Synolic-Workspace': role.slug,
+          ...getViewAsHeaders(),
+          Authorization: `Bearer ${session.access_token}`,
+        };
         await Promise.all([
           fetch('/api/entities', {
             method: 'POST',
             credentials: 'omit',
-            headers: { 'Content-Type': 'application/json' },
+            headers: wsHeaders,
             body: JSON.stringify({
               kind: 'upsert_recruiter_contact',
               workspace_slug: role.slug,
@@ -267,7 +366,7 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
           fetch('/api/entities', {
             method: 'POST',
             credentials: 'omit',
-            headers: { 'Content-Type': 'application/json' },
+            headers: wsHeaders,
             body: JSON.stringify({
               kind: 'record_workspace_activity',
               workspace_slug: role.slug,
@@ -277,13 +376,49 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
           }).catch(() => {}),
         ]);
         if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('synolic:workspace-timeline-updated'));
+          window.dispatchEvent(new CustomEvent('synolic:workspace-timeline-updated', { detail: { workspace: role.slug } }));
         }
       }
 
-      setSentResult({ to, id: json.id });
+      const initialDescriptor = describeResendDeliveryStatus('sent');
+      const initialSent = {
+        id: json.id || null,
+        to,
+        cc: ccList,
+        recipientName: recruiterName.trim(),
+        from: json.from || profile?.default_from || profile?.email || '',
+        subject: finalSubject,
+        sentAt: formatTimeWithZoneShort(new Date()),
+        attachmentCount: attachments.length,
+        lastEvent: 'sent',
+        ...initialDescriptor,
+        checkedAt: null,
+        checking: Boolean(json.id),
+        checkError: '',
+      };
+      setSentResult(initialSent);
+
+      if (json.id) {
+        const t1 = setTimeout(async () => {
+          const d1 = await refreshDeliveryStatus(json.id);
+          if (d1?.isTerminal) return;
+          const t2 = setTimeout(() => {
+            void refreshDeliveryStatus(json.id);
+          }, 5500);
+          pollTimersRef.current.push(t2);
+        }, 2500);
+        pollTimersRef.current.push(t1);
+      }
+
       if (typeof onInviteSent === 'function') {
-        await onInviteSent({ to, recruiterName: recruiterName.trim(), roleTitle, company, letterDate });
+        await onInviteSent({
+          to,
+          recruiterName: recruiterName.trim(),
+          roleTitle,
+          company,
+          letterDate,
+          sentResult: initialSent,
+        });
       }
     } catch (err) {
       setSendError(err?.message || 'Could not send email right now.');
@@ -523,13 +658,10 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
             )}
 
             {sentResult && (
-              <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-3 text-xs text-emerald-200 flex items-start gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                <div>
-                  <strong className="text-white">Cover letter invite sent</strong> to{' '}
-                  <span className="font-mono text-emerald-300">{sentResult.to}</span>.
-                </div>
-              </div>
+              <SentEmailStatusBanner
+                statusInfo={sentResult}
+                onRefresh={() => sentResult?.id && refreshDeliveryStatus(sentResult.id)}
+              />
             )}
 
             <div className="flex flex-wrap items-center gap-2 pt-1">

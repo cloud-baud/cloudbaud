@@ -31,13 +31,24 @@ body::before {
     opacity: 0.03;
     pointer-events: none;
     background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
-    z-index: 100;
+    z-index: 0;
+}
+
+@media (max-width: 767px) {
+  body::before {
+    display: none;
+  }
 }
 
 body {
-    background-attachment: fixed;
     overflow-x: hidden;
     width: 100%;
+}
+
+@media (min-width: 768px) {
+  body {
+    background-attachment: fixed;
+  }
 }
 
 html {
@@ -188,15 +199,6 @@ html {
 }
 
 /* Legacy top nav - scoped away from Synolic Shell */
-header:not(.synolic-shell-header),
-nav:not(.synolic-shell-nav),
-div[class*="TopNav"],
-div[class*="DefaultLayout"] > div:first-child {
-  background-color: hsl(var(--background)) !important;
-  color: hsl(var(--foreground)) !important;
-  border-color: hsl(var(--border)) !important;
-}
-
 .light header:not(.synolic-shell-header) {
   background: white !important;
   color: #0f172a !important;
@@ -214,7 +216,7 @@ div[class*="DefaultLayout"] > div:first-child {
    This fixes your screenshot: Consulting / My Feed / Calendar
    ============================================ */
 
-/* Light theme - force all gray text to logo dark navy */
+/* Light theme - force all gray text to logo dark navy (excluding always-dark cards) */
 :root:not(.dark) .text-slate-300,
 :root:not(.dark) .text-slate-400,
 :root:not(.dark) .text-slate-500,
@@ -226,6 +228,17 @@ div[class*="DefaultLayout"] > div:first-child {
 :root:not(.dark) [class*="text-[#a1a1a6]"],
 :root:not(.dark) [class*="text-[#9ca3af]"] {
   color: #0f172a !important; /* LOGO COLOR */
+}
+
+/* Preserve legible light text inside always-dark surfaces even in light mode */
+:root:not(.dark) .surface-dark .text-slate-300 {
+  color: #cbd5e1 !important;
+}
+:root:not(.dark) .surface-dark .text-slate-400 {
+  color: #94a3b8 !important;
+}
+:root:not(.dark) .surface-dark .text-slate-500 {
+  color: #64748b !important;
 }
 
 /* Slightly lighter but still logo family for secondary text */
@@ -277,7 +290,29 @@ textarea::placeholder {
 .workspace-layout,
 .collaboration-layout {
   height: 100vh;
+  height: 100dvh;
   overflow: hidden;
+}
+
+@media (max-width: 767px) {
+  .synolic-shell {
+    --tier1-height: 52px;
+    --tier2-height: 40px;
+    --mobile-l1-height: 36px;
+    --logo-size: 32px;
+    --font-brand-size: 16px;
+    --font-l1-size: 14px;
+    --font-l2-size: 13px;
+  }
+}
+
+@media (max-width: 1023px) and (max-height: 500px) {
+  .synolic-shell {
+    --tier1-height: 42px;
+    --tier2-height: 32px;
+    --mobile-l1-height: 30px;
+    --logo-size: 24px;
+  }
 }
 
 div:has(> .unified-inbox),

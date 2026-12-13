@@ -452,3 +452,430 @@ export const linkDocumentToEntry = async (entryId, documentId) => {
     return null;
   }
 };
+
+// ─── Signed URLs, Form 1040 Returns, Review Threads, Lifecycle, Assumptions ──
+
+export const resolveTaxDocumentUrl = async (doc) => {
+  const path = doc?.file_path || doc?.storage_path;
+  if (!path) return '';
+  const bucket = doc.bucket || TAX_DOC_BUCKET;
+  try {
+    const { data, error } = await supabaseAuth.storage.from(bucket).createSignedUrl(path, 3600);
+    if (!error && data?.signedUrl) return data.signedUrl;
+  } catch {
+    // Fall back to public URL below
+  }
+  return docPublicUrl(doc);
+};
+
+export const getYearReturnDocument = async (year) => {
+  const { effectiveUserId, ownerId } = await getOwnerContext();
+  if (!effectiveUserId || year == null || year === '') return null;
+  try {
+    const docs = await getTaxDocuments(ownerId, { doc_type: 'RETURN', year: String(year) });
+    if (!docs || docs.length === 0) return null;
+    const sorted = [...docs].sort((a, b) =>
+      String(b.created_at || b.updated_at || '').localeCompare(String(a.created_at || a.updated_at || ''))
+    );
+    const latest = sorted[0];
+    if (!latest) return null;
+    const fileUrl = await resolveTaxDocumentUrl(latest);
+    return {
+      id: latest.id,
+      fileName: latest.file_name || latest.filename || `Form 1040 Return ${year}.pdf`,
+      fileUrl,
+      storagePath: latest.file_path || latest.storage_path || '',
+      uploadedAt: latest.created_at || latest.updated_at || null,
+    };
+  } catch {
+    return null;
+  }
+};
+
+export const uploadYearReturnDocument = async (file, year) => {
+  const yearNum = Number(year);
+  const record = await uploadTaxDocument(file, { year: yearNum, type: 'RETURN' });
+  const fileUrl = await resolveTaxDocumentUrl(record);
+  return {
+    ...record,
+    fileName: file.name,
+    fileUrl,
+  };
+};
+
+export const getTaxReviewThreads = async (year) => {
+  const { effectiveUserId, ownerId } = await getOwnerContext();
+  if (!effectiveUserId) return {};
+  try {
+    const rows = await listOwned('tax_review_thread', ownerId, {
+      filters: year != null && year !== '' ? { year: String(year) } : undefined,
+    });
+    const map = {};
+    for (const row of rows) {
+      const key = row.thread_key || row.id;
+      if (!key) continue;
+      map[key] = {
+        id: key,
+        targetType: row.targetType || null,
+        targetId: row.targetId || null,
+        targetTitle: row.targetTitle || row.name || '',
+        year: row.year != null ? Number(row.year) : Number(year),
+        status: row.status || 'pending',
+        comments: Array.isArray(row.comments) ? row.comments : [],
+        updatedAt: row.updatedAt || row.updated_at || null,
+        googleCommentId: row.googleCommentId || null,
+        isGoogleSync: Boolean(row.isGoogleSync),
+      };
+    }
+    return map;
+  } catch {
+    return {};
+  }
+};
+
+export const saveTaxReviewThread = async (thread) => {
+  const { user, effectiveUserId, ownerId } = await getOwnerContext();
+  if (!user || !thread) return null;
+  const yearNum = Number(thread.year);
+  const targetType = String(thread.targetType || 'item');
+  const targetId = String(thread.targetId || thread.id || 'thread');
+  const membership = await getMembership(effectiveUserId, ownerId);
+  const slug = `th-${slugPart(targetType)}-${slugPart(targetId)}-${Number.isFinite(yearNum) ? yearNum : 'all'}`;
+  const threadKey = thread.id || `th_${targetType}_${targetId}_${yearNum}`;
+  return saveSpokeEntity(
+    'tax_review_thread',
+    withOwner(
+      {
+        org_id: membership?.org_id || null,
+        user_id: user.id,
+        thread_key: threadKey,
+        targetType,
+        targetId,
+        targetTitle: thread.targetTitle || targetId,
+        year: Number.isFinite(yearNum) ? yearNum : null,
+        status: thread.status || 'pending',
+        comments: Array.isArray(thread.comments) ? thread.comments : [],
+        googleCommentId: thread.googleCommentId || null,
+        isGoogleSync: Boolean(thread.isGoogleSync),
+        updatedAt: thread.updatedAt || new Date().toISOString(),
+      },
+      ownerId
+    ),
+    { slug, name: thread.targetTitle || threadKey }
+  );
+};
+
+export const getTaxYearLifecycle = async (year) => {
+  const { effectiveUserId, ownerId } = await getOwnerContext();
+  if (!effectiveUserId || year == null || year === '') return null;
+  const yearNum = Number(year);
+  try {
+    const [row] = await listOwned('tax_year_lifecycle', ownerId, {
+      slug: `lifecycle-${yearNum}`,
+      limit: 1,
+    });
+    if (!row) return null;
+    return {
+      year: yearNum,
+      activeStage: Number.isFinite(Number(row.active_stage)) ? Number(row.active_stage) : 0,
+      checklist: row.checklist && typeof row.checklist === 'object' ? row.checklist : {},
+      isLocked: Boolean(row.is_locked),
+      updated_at: row.updated_at || null,
+    };
+  } catch {
+    return null;
+  }
+};
+
+export const saveTaxYearLifecycle = async (year, lifecycle = {}) => {
+  const { user, effectiveUserId, ownerId } = await getOwnerContext();
+  if (!user || year == null || year === '') return null;
+  const yearNum = Number(year);
+  const membership = await getMembership(effectiveUserId, ownerId);
+  return saveSpokeEntity(
+    'tax_year_lifecycle',
+    withOwner(
+      {
+        org_id: membership?.org_id || null,
+        user_id: user.id,
+        year: yearNum,
+        active_stage: Number(lifecycle.activeStage ?? 0),
+        checklist: lifecycle.checklist && typeof lifecycle.checklist === 'object' ? lifecycle.checklist : {},
+        is_locked: Boolean(lifecycle.isLocked),
+        updated_at: new Date().toISOString(),
+      },
+      ownerId
+    ),
+    { slug: `lifecycle-${yearNum}`, name: `Tax Year ${yearNum} Lifecycle` }
+  );
+};
+
+export const getTaxAssumptionsMatrix = async () => {
+  const { effectiveUserId, ownerId } = await getOwnerContext();
+  if (!effectiveUserId) return null;
+  try {
+    const [row] = await listOwned('tax_assumptions', ownerId, {
+      slug: 'tax-assumptions-matrix',
+      limit: 1,
+    });
+    return row?.matrix && typeof row.matrix === 'object' ? row.matrix : null;
+  } catch {
+    return null;
+  }
+};
+
+export const saveTaxAssumptionsMatrix = async (matrix) => {
+  const { user, effectiveUserId, ownerId } = await getOwnerContext();
+  if (!user || !matrix || typeof matrix !== 'object') return null;
+  const membership = await getMembership(effectiveUserId, ownerId);
+  return saveSpokeEntity(
+    'tax_assumptions',
+    withOwner(
+      {
+        org_id: membership?.org_id || null,
+        user_id: user.id,
+        matrix,
+        updated_at: new Date().toISOString(),
+      },
+      ownerId
+    ),
+    { slug: 'tax-assumptions-matrix', name: 'Tax Assumptions Matrix' }
+  );
+};
+
+// ─── Form 1040 Tax Lines & Carryforwards (Synolic PII-safe + no-op deduped) ──
+
+const FORBIDDEN_PII_KEYS = new Set([
+  'ssn',
+  'tin',
+  'dob',
+  'date_of_birth',
+  'routing_number',
+  'account_number',
+  'bank_account_number',
+]);
+
+export function stripForbiddenTaxPii(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {};
+  const clean = {};
+  for (const [k, v] of Object.entries(payload)) {
+    if (FORBIDDEN_PII_KEYS.has(String(k).trim().toLowerCase())) continue;
+    clean[k] = v;
+  }
+  return clean;
+}
+
+const normalizeOptionalAmount = (val) => {
+  if (val === undefined) return undefined;
+  if (val === null || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+};
+
+export const getTaxLines = async (year) => {
+  const { effectiveUserId, ownerId } = await getOwnerContext();
+  if (!effectiveUserId) return {};
+  try {
+    const rows = await listOwned('tax_line', ownerId, {
+      filters: year != null && year !== '' ? { tax_year: String(Number(year)) } : undefined,
+    });
+    const map = {};
+    for (const row of rows) {
+      const formCode = String(row.form_code || '').trim().toUpperCase();
+      const lineNo = String(row.line_no || '').trim();
+      if (!formCode || !lineNo) continue;
+      const key = `${formCode}:${lineNo}`;
+      map[key] = {
+        id: row.id,
+        slug: row.slug,
+        tax_year: row.tax_year != null ? Number(row.tax_year) : Number(year),
+        form_code: formCode,
+        line_no: lineNo,
+        label: row.label || row.name || '',
+        amount_draft: row.amount_draft != null ? Number(row.amount_draft) : null,
+        amount_cpa: row.amount_cpa != null ? Number(row.amount_cpa) : null,
+        notes: row.notes || '',
+        status: row.status || 'pending',
+        needs_review: Boolean(row.needs_review),
+        updated_at: row.updated_at || null,
+      };
+    }
+    return map;
+  } catch {
+    return {};
+  }
+};
+
+export const saveTaxLine = async (year, formCode, lineNo, patch = {}) => {
+  const { user, effectiveUserId, ownerId } = await getOwnerContext();
+  if (!user) throw new Error('Not authenticated');
+  const yearNum = Number(year);
+  const normForm = String(formCode || '').trim().toUpperCase();
+  const normLine = String(lineNo || '').trim();
+  if (!Number.isFinite(yearNum) || !normForm || !normLine) {
+    throw new Error('year, formCode, and lineNo are required');
+  }
+
+  const slug = `tl-${yearNum}-${slugPart(normForm)}-${slugPart(normLine)}`;
+  const [existing] = await listOwned('tax_line', ownerId, {
+    limit: 1,
+    filters: { tax_year: String(yearNum), form_code: normForm, line_no: normLine },
+  });
+
+  const cleanPatch = stripForbiddenTaxPii(patch);
+  const prevData = existing?._raw?.data ? stripForbiddenTaxPii(existing._raw.data) : {};
+
+  const nextAmountDraft =
+    'amount_draft' in cleanPatch && cleanPatch.amount_draft !== undefined
+      ? normalizeOptionalAmount(cleanPatch.amount_draft)
+      : normalizeOptionalAmount(existing?.amount_draft ?? prevData.amount_draft ?? null);
+
+  const nextAmountCpa =
+    'amount_cpa' in cleanPatch && cleanPatch.amount_cpa !== undefined
+      ? normalizeOptionalAmount(cleanPatch.amount_cpa)
+      : normalizeOptionalAmount(existing?.amount_cpa ?? prevData.amount_cpa ?? null);
+
+  const nextLabel =
+    'label' in cleanPatch && cleanPatch.label !== undefined
+      ? String(cleanPatch.label || '')
+      : String(existing?.label ?? prevData.label ?? '');
+
+  const nextNotes =
+    'notes' in cleanPatch && cleanPatch.notes !== undefined
+      ? String(cleanPatch.notes || '')
+      : String(existing?.notes ?? prevData.notes ?? '');
+
+  const nextStatus =
+    'status' in cleanPatch && cleanPatch.status !== undefined
+      ? String(cleanPatch.status || 'pending')
+      : String(existing?.status ?? prevData.status ?? 'pending');
+
+  const nextNeedsReview =
+    'needs_review' in cleanPatch && cleanPatch.needs_review !== undefined
+      ? Boolean(cleanPatch.needs_review)
+      : Boolean(existing?.needs_review ?? prevData.needs_review ?? false);
+
+  if (existing) {
+    const prevDraft = normalizeOptionalAmount(existing.amount_draft ?? prevData.amount_draft ?? null);
+    const prevCpa = normalizeOptionalAmount(existing.amount_cpa ?? prevData.amount_cpa ?? null);
+    const prevLabel = String(existing.label ?? prevData.label ?? '');
+    const prevNotes = String(existing.notes ?? prevData.notes ?? '');
+    const prevStatus = String(existing.status ?? prevData.status ?? 'pending');
+    const prevNeedsReview = Boolean(existing.needs_review ?? prevData.needs_review ?? false);
+
+    if (
+      prevDraft === nextAmountDraft &&
+      prevCpa === nextAmountCpa &&
+      prevLabel === nextLabel &&
+      prevNotes === nextNotes &&
+      prevStatus === nextStatus &&
+      prevNeedsReview === nextNeedsReview
+    ) {
+      return { action: 'unchanged', entity: existing };
+    }
+  }
+
+  const membership = existing?.org_id
+    ? { org_id: existing.org_id }
+    : await getMembership(effectiveUserId, ownerId);
+
+  const mergedPayload = {
+    ...prevData,
+    ...cleanPatch,
+    org_id: membership?.org_id || prevData.org_id || null,
+    user_id: user.id,
+    tax_year: yearNum,
+    form_code: normForm,
+    line_no: normLine,
+    label: nextLabel,
+    amount_draft: nextAmountDraft,
+    amount_cpa: nextAmountCpa,
+    notes: nextNotes,
+    status: nextStatus,
+    needs_review: nextNeedsReview,
+    updated_at: new Date().toISOString(),
+  };
+
+  const saved = await saveSpokeEntity(
+    'tax_line',
+    withOwner(mergedPayload, ownerId),
+    {
+      slug: existing?.slug || slug,
+      name: nextLabel || `${normForm} Line ${normLine} (${yearNum})`,
+    }
+  );
+  return { action: existing ? 'updated' : 'created', entity: saved };
+};
+
+export const getTaxCarryforwards = async (year) => {
+  const { effectiveUserId, ownerId } = await getOwnerContext();
+  if (!effectiveUserId) return [];
+  try {
+    const rows = await listOwned('tax_carryforward', ownerId);
+    const mapped = (rows || []).map((r) => ({
+      id: r.id,
+      slug: r.slug,
+      kind: r.kind || '',
+      from_year: r.from_year != null ? Number(r.from_year) : null,
+      to_year: r.to_year != null ? Number(r.to_year) : null,
+      amount: Number(r.amount) || 0,
+      notes: r.notes || '',
+      updated_at: r.updated_at || null,
+    }));
+    if (year == null || year === '') return mapped;
+    const yearNum = Number(year);
+    return mapped.filter((r) => r.to_year === yearNum || r.from_year === yearNum);
+  } catch {
+    return [];
+  }
+};
+
+export const saveTaxCarryforward = async ({ kind, fromYear, toYear, amount, notes = '' } = {}) => {
+  const { user, effectiveUserId, ownerId } = await getOwnerContext();
+  if (!user) throw new Error('Not authenticated');
+  const normKind = String(kind || '').trim();
+  const fromYearNum = Number(fromYear);
+  const toYearNum = Number(toYear);
+  const normAmount = Number(amount) || 0;
+  const normNotes = String(notes || '');
+  if (!normKind || !Number.isFinite(fromYearNum) || !Number.isFinite(toYearNum)) {
+    throw new Error('kind, fromYear, and toYear are required');
+  }
+
+  const slug = `cf-${slugPart(normKind)}-${fromYearNum}-${toYearNum}`;
+  const [existing] = await listOwned('tax_carryforward', ownerId, {
+    limit: 1,
+    filters: { kind: normKind, from_year: String(fromYearNum), to_year: String(toYearNum) },
+  });
+
+  if (existing) {
+    const prevAmount = Number(existing.amount) || 0;
+    const prevNotes = String(existing.notes || '');
+    if (prevAmount === normAmount && prevNotes === normNotes) {
+      return { action: 'unchanged', entity: existing };
+    }
+  }
+
+  const membership = existing?.org_id
+    ? { org_id: existing.org_id }
+    : await getMembership(effectiveUserId, ownerId);
+
+  const payload = stripForbiddenTaxPii({
+    ...(existing?._raw?.data || {}),
+    org_id: membership?.org_id || existing?.org_id || null,
+    user_id: user.id,
+    kind: normKind,
+    from_year: fromYearNum,
+    to_year: toYearNum,
+    amount: normAmount,
+    notes: normNotes,
+    updated_at: new Date().toISOString(),
+  });
+
+  const saved = await saveSpokeEntity(
+    'tax_carryforward',
+    withOwner(payload, ownerId),
+    { slug: existing?.slug || slug, name: `${normKind} (${fromYearNum} -> ${toYearNum})` }
+  );
+  return { action: existing ? 'updated' : 'created', entity: saved };
+};
