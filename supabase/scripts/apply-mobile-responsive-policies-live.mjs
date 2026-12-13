@@ -67,6 +67,26 @@ const POLICY_SPECS = [
       source: 'synolic.core',
     },
   },
+  {
+    policy_type: 'ui.mobile_concise_copy_budget',
+    scope: 'ui',
+    rule: {
+      description:
+        'Mobile viewports (<=639px portrait or <=500px landscape height) must keep headlines and section intros concise (<=2 lines, CTAs/nav 1 line) by authoring compact mobile copy variants (headline_mobile, subtitle_mobile, summary_mobile) rendered via ResponsiveCopy imported from synolic.core/blueprints, preferring authored mobile wording over CSS ellipsis truncation, with inline expandable More/Less for detailed copy.',
+      blueprint_component: 'ResponsiveCopy',
+      import_path: 'synolic.core/blueprints',
+      screen_slug: SCREEN_SLUG,
+      mobile_max_width_px: 639,
+      landscape_max_height_px: 500,
+      max_hero_headline_lines: 2,
+      max_section_headline_lines: 2,
+      max_subtitle_lines: 2,
+      max_cta_label_lines: 1,
+      prefer_authored_mobile_copy_over_truncation: true,
+      allow_expandable_detail: true,
+      source: 'synolic.core',
+    },
+  },
 ];
 
 const MOBILE_SHELL_SCREEN_DATA = {
@@ -85,6 +105,14 @@ const MOBILE_SHELL_SCREEN_DATA = {
     minScaleLandscape: 0.5,
     minContentWidthTerminalPx: 420,
     coverLetterWidthPx: 740,
+  },
+  copyBudget: {
+    mobileMaxWidthPx: 639,
+    landscapeMaxHeightPx: 500,
+    maxHeroHeadlineLines: 2,
+    maxSectionHeadlineLines: 2,
+    maxSubtitleLines: 2,
+    maxCtaLabelLines: 1,
   },
   devicePresets: [
     { id: 's24', name: 'Galaxy S24', widthPx: 360, heightPx: 800, kind: 'samsung' },
@@ -265,7 +293,7 @@ async function applySynolicHub() {
       `(${sqlLiteral(SYNOLIC_HUB_APP_SLUG)}, ${sqlLiteral(p.policy_type)}, ${sqlLiteral(p.scope)}, ${sqlLiteral(JSON.stringify(p.rule))}::jsonb, true)`
   ).join(',\n');
 
-  const opKey = 'synolic-hub:policy:mobile_responsive_and_autofit:v1';
+  const opKey = 'synolic-hub:policy:mobile_responsive_and_autofit:v2';
   const sql = `
     begin;
     insert into udm.policies (app_slug, policy_type, scope, rule, is_active) values
@@ -286,7 +314,8 @@ async function applySynolicHub() {
         'policy_types', jsonb_build_array(
           'shell.mobile_responsive_from_screen_primitive',
           'ui.mobile_auto_fit_subsections',
-          'ui.mobile_device_preview'
+          'ui.mobile_device_preview',
+          'ui.mobile_concise_copy_budget'
         ),
         'source', 'cloudbaud:apply-mobile-responsive-policies-live.mjs',
         'operation_key', '${opKey}'
@@ -325,8 +354,8 @@ async function main() {
   }
 
   if (!VERIFY_ONLY) {
-    await applyCbdcTarget('CBDC-HUB', HUB_URL, HUB_KEY, 'udm', 'cbdc-hub:policy:mobile_responsive_and_autofit:v1');
-    await applyCbdcTarget('CBDC-SPOKE', SPOKE_URL, SPOKE_KEY, 'saas', 'cbdc-spoke:screen:component-mobile-shell:v1');
+    await applyCbdcTarget('CBDC-HUB', HUB_URL, HUB_KEY, 'udm', 'cbdc-hub:policy:mobile_responsive_and_autofit:v2');
+    await applyCbdcTarget('CBDC-SPOKE', SPOKE_URL, SPOKE_KEY, 'saas', 'cbdc-spoke:screen:component-mobile-shell:v2');
     await applySynolicHub();
   }
 

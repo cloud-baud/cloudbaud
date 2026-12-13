@@ -1,3 +1,4 @@
+/* global process, Buffer */
 import { createClient } from '@supabase/supabase-js';
 
 const jsonHeaders = {
@@ -180,6 +181,63 @@ export async function handler(event) {
         headers: jsonHeaders,
         body: JSON.stringify({ error: 'Failed to store inbound email' })
       };
+    }
+
+    // Best-effort auto-forward for virtual email_account entries with forward_to configured.
+    const resendApiKey = String(process.env.RESEND_API_KEY || '').trim();
+    if (resendApiKey && toEmails.length > 0) {
+      try {
+        const bareTo = new Set(
+          toEmails
+            .map((e) => (String(e || '').match(/<([^>]+)>/)?.[1] || String(e || '')).trim().toLowerCase())
+            .filter(Boolean)
+        );
+        const { data: acctRows } = await supabase
+          .schema('saas')
+          .from('entities')
+          .select('data, status, is_active')
+          .eq('app_slug', appSlug)
+          .eq('entity_type', 'email_account')
+          .eq('is_active', true)
+          .eq('status', 'ACTIVE')
+          .limit(500);
+
+        const forwardTargets = new Map();
+        const bareSender = (String(fromEmail || '').match(/<([^>]+)>/)?.[1] || String(fromEmail || '')).trim().toLowerCase();
+        for (const row of acctRows || []) {
+          const d = row?.data || {};
+          const acctAddr = String(d.address || '').trim().toLowerCase();
+          const aliases = Array.isArray(d.aliases) ? d.aliases.map((a) => String(a || '').trim().toLowerCase()) : [];
+          const forwardTo = String(d.forward_to || '').trim().toLowerCase();
+          if (!forwardTo || !acctAddr) continue;
+          if (forwardTo === bareSender || forwardTo === acctAddr || aliases.includes(forwardTo)) continue;
+          if (bareTo.has(acctAddr) || aliases.some((al) => bareTo.has(al))) {
+            if (!forwardTargets.has(forwardTo)) forwardTargets.set(forwardTo, acctAddr);
+          }
+        }
+
+        for (const [forwardTo, sourceAddr] of forwardTargets.entries()) {
+          const fwdSubject = String(subject || '').startsWith('[Fwd]') ? subject : `[Fwd] ${subject || '(No subject)'}`;
+          await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendApiKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: sourceAddr,
+              to: [forwardTo],
+              ...(fromEmail ? { reply_to: fromEmail } : {}),
+              subject: fwdSubject.slice(0, 900),
+              ...(textBody ? { text: textBody } : { text: '(See HTML body)' }),
+              ...(htmlBody ? { html: htmlBody } : {}),
+            }),
+            signal: AbortSignal.timeout(8000),
+          }).catch(() => {});
+        }
+      } catch {
+        // Auto-forward is non-fatal so webhook persistence always succeeds.
+      }
     }
 
     return {

@@ -11,10 +11,10 @@ import { handleTaxYearsRequest } from './netlify/functions/tax-years.js';
 import { handleEntitiesRequest } from './netlify/functions/entities.js';
 import { handleBacklogFederationRequest } from './netlify/functions/backlog-federation.js';
 import { handleEmailsRequest } from './netlify/functions/emails.js';
+import { handleHostingerMailRequest } from './netlify/functions/hostinger-mail.js';
+import { handleEmailAccountsRequest } from './netlify/functions/email-accounts.js';
 import { handleChannelsRequest } from './netlify/functions/channels.js';
 import { handleFinanceRequest } from './netlify/functions/finance.js';
-import { handleCloudBaudBankFeedRequest } from './netlify/functions/bank-feeds.js';
-import { handleCloudBaudBankFeedWebhook } from './netlify/functions/bank-feeds-webhook.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -225,6 +225,62 @@ function cloudbaudNavApiPlugin(env) {
         }
       });
 
+      server.middlewares.use('/api/hostinger-mail', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          let body = null;
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            if (raw.trim()) body = JSON.parse(raw);
+          }
+          const result = await handleHostingerMailRequest({
+            method: req.method,
+            url: `/api/hostinger-mail${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            body,
+            env,
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'Hostinger Mail API middleware error' }));
+        }
+      });
+
+      server.middlewares.use('/api/email-accounts', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          let body = null;
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            if (raw.trim()) body = JSON.parse(raw);
+          }
+          const result = await handleEmailAccountsRequest({
+            method: req.method,
+            url: `/api/email-accounts${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            body,
+            env,
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'Email Accounts API middleware error' }));
+        }
+      });
+
       server.middlewares.use('/api/tax-years', async (req, res, next) => {
         if (!req.url) return next();
         try {
@@ -262,7 +318,8 @@ function cloudbaudNavApiPlugin(env) {
             for await (const chunk of req) chunks.push(chunk);
             rawBody = Buffer.concat(chunks).toString('utf8');
           }
-          const result = await handleCloudBaudBankFeedWebhook({
+          const mod = await server.ssrLoadModule('/netlify/functions/bank-feeds-webhook.js');
+          const result = await mod.handleCloudBaudBankFeedWebhook({
             method: req.method,
             url: `/api/finance/bank-feeds/webhook${req.url === '/' ? '' : req.url}`,
             headers: req.headers,
@@ -290,7 +347,8 @@ function cloudbaudNavApiPlugin(env) {
             const raw = Buffer.concat(chunks).toString('utf8');
             if (raw.trim()) body = JSON.parse(raw);
           }
-          const result = await handleCloudBaudBankFeedRequest({
+          const mod = await server.ssrLoadModule('/netlify/functions/bank-feeds.js');
+          const result = await mod.handleCloudBaudBankFeedRequest({
             method: req.method,
             url: `/api/finance/bank-feeds${req.url === '/' ? '' : req.url}`,
             headers: req.headers,
@@ -564,6 +622,7 @@ export default defineConfig(({ command, mode }) => {
         { find: '@/shared', replacement: path.resolve(__dirname, 'src/shared') },
         { find: /^synolic\.core\/blueprints$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/blueprints.ts') },
         { find: /^synolic\.core\/finance$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/finance.ts') },
+        { find: /^synolic\.core\/finance-server$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/finance-server.ts') },
         { find: /^synolic\.core\/ai$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/ai.ts') },
         { find: /^synolic\.core\/auth$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/auth.ts') },
         { find: /^synolic\.core\/footer$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/footer.ts') },

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
+import { ResponsiveCopy } from 'synolic.core/blueprints';
 import {
   FileText,
   Download,
@@ -2268,7 +2269,14 @@ export default function RecruiterWorkspacePage() {
                         <h2 className="text-xs font-semibold" style={{ color: 'var(--text-muted)' }}>
                           Role Context &amp; Alignment Focus
                         </h2>
-                        <p className="text-xs sm:text-sm leading-relaxed">{role.headline}</p>
+                        <ResponsiveCopy
+                          as="p"
+                          desktop={role.headline}
+                          mobile={role.headline_mobile || role.headlineMobile}
+                          maxMobileLines={2}
+                          expandable
+                          className="text-xs sm:text-sm leading-relaxed"
+                        />
                       </div>
                       {(role.highlights || []).length > 0 && (
                         <div className="space-y-2 pt-2 border-t" style={{ borderColor: 'var(--border)' }}>

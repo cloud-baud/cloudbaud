@@ -330,6 +330,8 @@ function normalizeNavRows(rows, { pin = true, workspaceSlug = null } = {}) {
         href,
         is_external: Boolean(data.open_in_new_tab || data.external_url || /^https?:\/\//i.test(href)),
         pin_in_l2_all_domains: Boolean(data.pin_in_l2_all_domains),
+        l2_align: data.l2_align || data.align || null,
+        app_group: data.app_group || null,
         is_placeholder: Boolean(data.is_placeholder),
         data,
       };

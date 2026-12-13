@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ExternalLink, FlaskConical, Loader2, RefreshCw, Save, ShieldAlert, Star } from 'lucide-react';
 import { supabaseHub } from '@/shared/lib/supabase';
+import HostingerMailAdminPanel from './HostingerMailAdminPanel';
+import DomainEmailAccountsPanel from './DomainEmailAccountsPanel';
 
 // Settings -> Integrations -> Communication Channels blade.
 // Non-secret connector config is persisted to saas.entities (entity_type = channel_connector) via /api/channels.
@@ -367,9 +369,11 @@ export default function CommunicationChannelsWorkspace({ channelKey, session, he
             <Loader2 className="w-3.5 h-3.5 animate-spin" /> Loading providers…
           </div>
         )}
+        {channelKey === 'email' && <DomainEmailAccountsPanel session={session} />}
         {channel?.providers.map((p) => (
           <ProviderCard key={p.slug} provider={p} session={session} onSaved={load} />
         ))}
+        {channelKey === 'email' && <HostingerMailAdminPanel session={session} />}
       </div>
     </div>
   );

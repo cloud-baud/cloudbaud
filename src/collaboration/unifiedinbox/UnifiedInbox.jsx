@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Paperclip, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowLeft, Mail, MailOpen, Paperclip, RefreshCw, Send, Trash2, X } from 'lucide-react';
 
 // Local replacement for the former Synolic.Core UnifiedInbox (removed in the Core restructure).
-// Props: folders, messages, title, onReply(msg, text), onDelete(ids), onMoveToStage(id, stage), onRefresh()
+// Props: folders, messages, title, onReply(msg, text), onDelete(ids), onMoveToStage(id, stage), onRefresh(),
+//        onToggleRead(msg), composeOpen, onCloseCompose(), onSendCompose({ to, cc, subject, text }), composeFromLabel
 
 const INBOX_LEAFS = ['prospects', 'qualify', 'develop', 'solution', 'proof', 'applied', 'inbox_general'];
 
@@ -38,6 +39,13 @@ export function UnifiedInbox({
   onMoveToStage,
   onRefresh,
   onSelect,
+  onToggleRead,
+  composeOpen = false,
+  onCloseCompose,
+  onSendCompose,
+  composeFromLabel = '',
+  composeFromOptions = [],
+  defaultComposeFrom = '',
 }) {
   const [internalFolderId, setInternalFolderId] = useState(folders[0]?.id || 'all');
   const activeFolderId = controlledFolderId ?? internalFolderId;
@@ -51,10 +59,27 @@ export function UnifiedInbox({
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
 
+  // Inline compose state
+  const [composeFrom, setComposeFrom] = useState(defaultComposeFrom || composeFromOptions[0]?.value || '');
+  const [composeTo, setComposeTo] = useState('');
+  const [composeCc, setComposeCc] = useState('');
+  const [composeSubject, setComposeSubject] = useState('');
+  const [composeText, setComposeText] = useState('');
+  const [composeSending, setComposeSending] = useState(false);
+  const [composeError, setComposeError] = useState('');
+
   useEffect(() => {
     setSelectedId(null);
     setChecked([]);
   }, [activeFolderId]);
+
+  useEffect(() => {
+    if (composeOpen) {
+      setComposeFrom(defaultComposeFrom || composeFromOptions[0]?.value || '');
+    } else {
+      setComposeError('');
+    }
+  }, [composeOpen, defaultComposeFrom, composeFromOptions]);
 
   const activeFolder = folders.find((f) => f.id === activeFolderId);
   const stageFolders = folders.filter((f) => f.stage);
@@ -79,6 +104,7 @@ export function UnifiedInbox({
   const selected = messages.find((m) => m.id === selectedId) || null;
 
   const selectMessage = (m) => {
+    if (composeOpen && onCloseCompose) onCloseCompose();
     setSelectedId(m.id);
     setReplyText('');
     if (onSelect) onSelect(m);
@@ -106,6 +132,39 @@ export function UnifiedInbox({
       setSending(false);
     }
   };
+
+  const handleComposeSubmit = async (e) => {
+    e.preventDefault();
+    if (!onSendCompose || composeSending) return;
+    const to = composeTo.split(/[,\s;]+/).map((s) => s.trim()).filter(Boolean);
+    const cc = composeCc.split(/[,\s;]+/).map((s) => s.trim()).filter(Boolean);
+    if (!to.length || !composeText.trim()) {
+      setComposeError('Recipient (To) and message body are required.');
+      return;
+    }
+    setComposeSending(true);
+    setComposeError('');
+    try {
+      await onSendCompose({
+        ...(composeFromOptions.length > 0 && composeFrom ? { from: composeFrom } : {}),
+        to,
+        cc,
+        subject: composeSubject.trim() || '(no subject)',
+        text: composeText,
+      });
+      setComposeTo('');
+      setComposeCc('');
+      setComposeSubject('');
+      setComposeText('');
+      if (onCloseCompose) onCloseCompose();
+    } catch (err) {
+      setComposeError(err?.message || 'Failed to send email.');
+    } finally {
+      setComposeSending(false);
+    }
+  };
+
+  const showDetailPaneOnMobile = Boolean(selected || composeOpen);
 
   return (
     <div
@@ -137,7 +196,7 @@ export function UnifiedInbox({
       )}
 
       {/* Message list */}
-      <section className={`w-full md:w-80 lg:w-96 shrink-0 md:border-r flex-col ${selected ? 'hidden md:flex' : 'flex'}`}>
+      <section className={`w-full md:w-80 lg:w-96 shrink-0 md:border-r flex-col ${showDetailPaneOnMobile ? 'hidden md:flex' : 'flex'}`}>
         <div className="flex items-center gap-2 p-2 border-b">
           <input
             value={search}
@@ -171,44 +230,160 @@ export function UnifiedInbox({
         </div>
         <ul className="flex-1 overflow-y-auto">
           {visible.length === 0 && <li className="p-4 text-muted-foreground">No messages</li>}
-          {visible.map((m) => (
-            <li
-              key={`${m.direction}-${m.id}`}
-              onClick={() => selectMessage(m)}
-              className={`flex gap-2 px-3 py-2 border-b cursor-pointer hover:bg-muted/50 ${
-                selectedId === m.id ? 'bg-muted' : ''
-              }`}
-            >
-              <input
-                type="checkbox"
-                checked={checked.includes(m.id)}
-                onChange={() => toggleCheck(m.id)}
-                onClick={(e) => e.stopPropagation()}
-                className="mt-1"
-              />
-              <div className="min-w-0 flex-1">
-                <div className="flex justify-between gap-2">
-                  <span className="truncate font-medium">
-                    {m.direction === 'outbound' ? `To: ${m.to || ''}` : m.from}
-                  </span>
-                  <span className="shrink-0 text-xs text-muted-foreground">{formatDate(m.createdAt)}</span>
+          {visible.map((m) => {
+            const isUnread = m.seen === false;
+            return (
+              <li
+                key={`${m.direction}-${m.folder || ''}-${m.id}`}
+                onClick={() => selectMessage(m)}
+                className={`flex gap-2 px-3 py-2 border-b cursor-pointer hover:bg-muted/50 ${
+                  selectedId === m.id ? 'bg-muted' : ''
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked.includes(m.id)}
+                  onChange={() => toggleCheck(m.id)}
+                  onClick={(e) => e.stopPropagation()}
+                  className="mt-1"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="flex justify-between gap-2 items-center">
+                    <span className={`truncate flex items-center gap-1.5 ${isUnread ? 'font-bold' : 'font-medium'}`}>
+                      {isUnread && <span className="inline-block w-2 h-2 rounded-full bg-sky-500 shrink-0" />}
+                      <span className="truncate">{m.direction === 'outbound' ? `To: ${m.to || ''}` : m.from}</span>
+                    </span>
+                    <span className="shrink-0 text-xs text-muted-foreground">{formatDate(m.createdAt)}</span>
+                  </div>
+                  <div className={`truncate ${isUnread ? 'font-semibold' : ''}`}>{m.subject}</div>
+                  <div className="truncate text-xs text-muted-foreground">{m.preview}</div>
+                  {m.pipeline_stage && m.direction !== 'outbound' && (
+                    <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-muted text-[10px]">
+                      {m.pipeline_stage}{m.fit_score ? ` • fit ${m.fit_score}` : ''}
+                    </span>
+                  )}
                 </div>
-                <div className="truncate">{m.subject}</div>
-                <div className="truncate text-xs text-muted-foreground">{m.preview}</div>
-                {m.pipeline_stage && m.direction !== 'outbound' && (
-                  <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-muted text-[10px]">
-                    {m.pipeline_stage}{m.fit_score ? ` • fit ${m.fit_score}` : ''}
-                  </span>
-                )}
-              </div>
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ul>
       </section>
 
-      {/* Detail */}
-      <section className={`flex-1 flex-col min-w-0 ${selected ? 'flex' : 'hidden md:flex'}`}>
-        {!selected ? (
+      {/* Detail or Compose */}
+      <section className={`flex-1 flex-col min-w-0 ${showDetailPaneOnMobile ? 'flex' : 'hidden md:flex'}`}>
+        {composeOpen ? (
+          <form onSubmit={handleComposeSubmit} className="flex-1 flex flex-col min-h-0">
+            <header className="px-4 py-3 border-b flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => onCloseCompose?.()}
+                  className="md:hidden inline-flex items-center gap-1 text-xs font-medium text-primary cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back</span>
+                </button>
+                <h2 className="text-base font-semibold truncate">New Message</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => onCloseCompose?.()}
+                className="p-1 rounded hover:bg-muted text-muted-foreground cursor-pointer"
+                aria-label="Close compose"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </header>
+
+            <div className="p-4 space-y-2.5 flex-1 overflow-y-auto">
+              {composeError && (
+                <div role="alert" className="p-2 rounded border border-destructive/50 text-destructive text-xs">
+                  {composeError}
+                </div>
+              )}
+              {composeFromOptions.length > 0 ? (
+                <label className="flex items-center gap-2 text-xs">
+                  <span className="w-16 shrink-0 text-muted-foreground">From</span>
+                  <select
+                    value={composeFrom}
+                    onChange={(e) => setComposeFrom(e.target.value)}
+                    className="flex-1 px-2 py-1.5 border rounded bg-background text-sm font-mono"
+                  >
+                    {composeFromOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                composeFromLabel && (
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <span className="w-16 shrink-0">From</span>
+                    <span className="font-mono text-foreground truncate">{composeFromLabel}</span>
+                  </div>
+                )
+              )}
+              <label className="flex items-center gap-2 text-xs">
+                <span className="w-16 shrink-0 text-muted-foreground">To *</span>
+                <input
+                  type="text"
+                  required
+                  value={composeTo}
+                  onChange={(e) => setComposeTo(e.target.value)}
+                  placeholder="recipient@example.com (comma-separated for multiple)"
+                  className="flex-1 px-2 py-1.5 border rounded bg-background text-sm"
+                />
+              </label>
+              <label className="flex items-center gap-2 text-xs">
+                <span className="w-16 shrink-0 text-muted-foreground">Cc</span>
+                <input
+                  type="text"
+                  value={composeCc}
+                  onChange={(e) => setComposeCc(e.target.value)}
+                  placeholder="optional@example.com"
+                  className="flex-1 px-2 py-1.5 border rounded bg-background text-sm"
+                />
+              </label>
+              <label className="flex items-center gap-2 text-xs">
+                <span className="w-16 shrink-0 text-muted-foreground">Subject</span>
+                <input
+                  type="text"
+                  value={composeSubject}
+                  onChange={(e) => setComposeSubject(e.target.value)}
+                  placeholder="Subject"
+                  className="flex-1 px-2 py-1.5 border rounded bg-background text-sm"
+                />
+              </label>
+              <textarea
+                value={composeText}
+                onChange={(e) => setComposeText(e.target.value)}
+                placeholder="Write your message..."
+                rows={12}
+                required
+                className="w-full px-2.5 py-2 border rounded bg-background text-sm"
+              />
+            </div>
+
+            <footer className="px-4 py-3 border-t flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => onCloseCompose?.()}
+                className="px-3 py-1.5 border rounded hover:bg-muted cursor-pointer text-xs"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={composeSending || !composeTo.trim() || !composeText.trim()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-primary text-primary-foreground disabled:opacity-50 cursor-pointer text-xs font-medium"
+              >
+                <Send className="w-3.5 h-3.5" />
+                <span>{composeSending ? 'Sending...' : 'Send Email'}</span>
+              </button>
+            </footer>
+          </form>
+        ) : !selected ? (
           <div className="m-auto text-muted-foreground">Select a message</div>
         ) : (
           <>
@@ -244,8 +419,27 @@ export function UnifiedInbox({
                     ))}
                   </select>
                 )}
+                {onToggleRead && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleRead(selected)}
+                    className="inline-flex items-center gap-1 px-2 py-1 border rounded hover:bg-muted cursor-pointer"
+                  >
+                    {selected.seen === false ? (
+                      <>
+                        <MailOpen className="w-3.5 h-3.5" />
+                        <span>Mark read</span>
+                      </>
+                    ) : (
+                      <>
+                        <Mail className="w-3.5 h-3.5" />
+                        <span>Mark unread</span>
+                      </>
+                    )}
+                  </button>
+                )}
                 {onDelete && (
-                  <button onClick={() => handleDelete([selected.id])} className="px-2 py-1 border rounded hover:bg-muted">
+                  <button onClick={() => handleDelete([selected.id])} className="px-2 py-1 border rounded hover:bg-muted cursor-pointer">
                     Delete
                   </button>
                 )}
@@ -281,7 +475,7 @@ export function UnifiedInbox({
                 <button
                   onClick={handleReply}
                   disabled={sending || !replyText.trim()}
-                  className="px-3 py-1.5 rounded bg-primary text-primary-foreground disabled:opacity-50"
+                  className="px-3 py-1.5 rounded bg-primary text-primary-foreground disabled:opacity-50 cursor-pointer"
                 >
                   {sending ? 'Sending...' : 'Send reply'}
                 </button>

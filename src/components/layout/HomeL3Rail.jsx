@@ -11,7 +11,6 @@ import {
   MapPin,
   Megaphone,
   MessageSquare,
-  PanelLeftClose,
   PanelLeftOpen,
   Phone,
   PieChart,
@@ -108,7 +107,7 @@ export default function HomeL3Rail({
       }
     };
     Promise.all([
-      canFetchPrivate ? listSpokeEntities('workspace', { limit: 20 }).catch(() => []) : Promise.resolve([]),
+      canFetchPrivate ? listSpokeEntities('workspace', { limit: 50 }).catch(() => []) : Promise.resolve([]),
       listSpokeEntities('job_application', { publicRead: true, limit: 20 }).catch(() => []),
       canFetchPrivate ? listSpokeEntities('account', { limit: 8 }).catch(() => []) : Promise.resolve([]),
       fetchWorkspaceMembers(),
@@ -252,32 +251,21 @@ export default function HomeL3Rail({
           background: 'color-mix(in srgb, currentColor 3%, transparent)',
         }}
       >
-        {/* Collapse + Create New Accent CTA (hidden for external recruiter view) */}
+        {/* Create New Accent CTA (hidden for external recruiter view) */}
         {!isRecruiterView && (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onToggleL3}
-              title="Collapse sidebar"
-              className="p-1.5 rounded-md cursor-pointer shrink-0"
-              style={{ color: 'color-mix(in srgb, currentColor 75%, transparent)' }}
-            >
-              <PanelLeftClose className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowCreateMenu((v) => !v)}
-              className="flex-1 h-9 px-3 rounded-lg font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
-              style={{
-                fontSize: 'var(--font-l3-size, 13px)',
-                background: 'var(--accent)',
-                color: 'var(--accent-fg, #ffffff)',
-              }}
-            >
-              <Plus className="w-4 h-4" />
-              <span>Create New</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowCreateMenu((v) => !v)}
+            className="w-full h-9 px-3 rounded-lg font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+            style={{
+              fontSize: 'var(--font-l3-size, 13px)',
+              background: 'var(--accent)',
+              color: 'var(--accent-fg, #ffffff)',
+            }}
+          >
+            <Plus className="w-4 h-4" />
+            <span>Create New</span>
+          </button>
         )}
 
         {/* Inline Quick-Create Menu (zero modals) */}
@@ -406,7 +394,6 @@ export default function HomeL3Rail({
           {!isRecruiterView &&
             workspaces
               .filter((w) => w.workspace_kind !== 'job_application')
-              .slice(0, 4)
               .map((w) => (
                 <Link
                   key={w.id}
@@ -614,10 +601,15 @@ export default function HomeL3Rail({
                   )}
                 </>
               );
+              const appSuffix =
+                Array.isArray(p.allowed_apps) && p.allowed_apps.length > 0
+                  ? ` · Apps: ${p.allowed_apps.join(', ')}`
+                  : '';
+              const memberTitle = (p.email ? `${label} (${p.email})` : label) + appSuffix;
               return isRecruiterView ? (
                 <div
                   key={p.id}
-                  title={p.email ? `${label} (${p.email})` : label}
+                  title={memberTitle}
                   className="flex items-center gap-2 px-2 py-1.5 rounded-md font-medium"
                   style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
                 >
@@ -627,7 +619,7 @@ export default function HomeL3Rail({
                 <Link
                   key={p.id}
                   to="/collaboration/directory"
-                  title={p.email ? `${label} (${p.email})` : label}
+                  title={memberTitle}
                   className="flex items-center gap-2 px-2 py-1.5 rounded-md font-medium"
                   style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
                 >

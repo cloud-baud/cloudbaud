@@ -93,6 +93,20 @@ export default function WorkspaceSwitcher({
   const regularWorkspaces = isRecruiterView
     ? []
     : workspaces.filter((w) => w.workspace_kind !== 'job_application');
+  const isCrossAppWs = (w) =>
+    String(w?.workspace_kind || '').trim().toLowerCase() === 'cross_app' ||
+    (Array.isArray(w?.mounted_apps) && w.mounted_apps.length > 1);
+  const isProductWs = (w) => {
+    const mode = String(w?.nav_mode || '').trim().toLowerCase();
+    return mode === 'isolated' || mode === 'app_owned';
+  };
+  const containerWorkspaces = regularWorkspaces.filter((w) => !isCrossAppWs(w) && !isProductWs(w));
+  const crossAppWorkspaces = regularWorkspaces
+    .filter(isCrossAppWs)
+    .sort((a, b) => String(a.name || a.slug).localeCompare(String(b.name || b.slug)));
+  const productWorkspaces = regularWorkspaces
+    .filter((w) => !isCrossAppWs(w) && isProductWs(w))
+    .sort((a, b) => String(a.name || a.slug).localeCompare(String(b.name || b.slug)));
   const allJobWorkspaces =
     workspaces.filter((w) => w.workspace_kind === 'job_application').length > 0
       ? workspaces.filter((w) => w.workspace_kind === 'job_application')
@@ -233,7 +247,7 @@ export default function WorkspaceSwitcher({
             )}
           </div>
 
-          <div className="py-1 max-h-64 overflow-y-auto">
+          <div className="py-1 max-h-72 overflow-y-auto">
             {isEffectiveAdmin && (
               <button
                 type="button"
@@ -252,8 +266,24 @@ export default function WorkspaceSwitcher({
               </button>
             )}
 
-            {regularWorkspaces.map((w) => {
+            {[
+              ...containerWorkspaces,
+              ...(crossAppWorkspaces.length > 0 ? [{ __header: 'Cross-App Workspaces' }, ...crossAppWorkspaces] : []),
+              ...(productWorkspaces.length > 0 ? [{ __header: 'Product Workspaces' }, ...productWorkspaces] : []),
+            ].map((w) => {
+              if (w.__header) {
+                return (
+                  <div
+                    key={w.__header}
+                    className="px-2.5 pt-2 pb-1 mt-1 border-t font-semibold"
+                    style={{ fontSize: 'var(--font-meta-size, 10px)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                  >
+                    {w.__header}
+                  </div>
+                );
+              }
               const selected = activeWorkspace === w.slug;
+              const custodianBadge = isCrossAppWs(w) ? (w.custodian_app_slug || w.target_app_slug || null) : null;
               return (
                 <button
                   key={w.id}
@@ -274,7 +304,21 @@ export default function WorkspaceSwitcher({
                     </span>
                     <span className="truncate font-medium">{w.name || w.slug}</span>
                   </span>
-                  {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    {custodianBadge && (
+                      <span
+                        className="px-1.5 py-0.5 rounded font-mono"
+                        style={{
+                          fontSize: 'var(--font-meta-size, 10px)',
+                          background: 'var(--bg-elevated)',
+                          color: 'var(--text-muted)',
+                        }}
+                      >
+                        {custodianBadge}
+                      </span>
+                    )}
+                    {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  </span>
                 </button>
               );
             })}

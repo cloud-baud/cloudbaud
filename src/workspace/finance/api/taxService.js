@@ -1,23 +1,18 @@
 // src/workspace/finance/api/taxService.js
-// Finance / tax data layer backed by Synolic Spoke primitives (saas.entities + append-only saas.events)
-// via the /api/entities gateway. Legacy finance.* tables, saas.memberships and RPCs are frozen.
-//
-// Entity types (all owner-scoped server-side; admins may "view as" another owner):
-//   org_membership      -> membership / org_id lookup
-//   tax_input_category  -> client input categories (primary chart for the tax grid)
-//   coa_account         -> chart of accounts (fallback chart + populateDefaultChartOfAccounts target)
-//   coa_template        -> canonical chart template (shared, read-only source for population)
-//   tax_entry           -> one per owner + year + category (slug `te-<year>-<categoryId>`)
-//   tax_input_value     -> legacy seeded values (category_id = legacy id, resolved via `_source.id`)
-//   tax_state           -> one per owner (slug `tax-state`)
-//   tax_document        -> document records (file bytes stay in Supabase Storage)
+// Finance / tax data layer backed by `finance.entities` via `/api/finance/entities`,
+// with read-only fallback to legacy `saas.entities` (`tax_input_category`, `tax_input_value`, `coa_template`)
+// and `org_membership` lookup via `/api/entities`.
 import { supabaseAuth } from '@/shared/lib/supabase';
 import {
   listSpokeEntities,
   saveSpokeEntity,
-  updateSpokeEntity,
   archiveSpokeEntity,
 } from '@/shared/lib/spokeEntitiesClient';
+import {
+  listFinanceEntities,
+  saveFinanceEntity,
+  patchFinanceEntityData,
+} from './financeEntitiesClient';
 
 export const VIEW_AS_KEY = 'finance_view_as_user_id';
 
@@ -55,6 +50,9 @@ const getOwnerContext = async () => {
 
 const listOwned = (entityType, ownerId, opts = {}) =>
   listSpokeEntities(entityType, { limit: LIST_LIMIT, ...opts, ...(ownerId ? { ownerId } : {}) });
+
+const listFinance = (entityType, opts = {}) =>
+  listFinanceEntities(entityType, { limit: LIST_LIMIT, ...opts });
 
 // Stamp the target owner on writes when viewing as another user (admin-only server-side).
 const withOwner = (data, ownerId) => (ownerId ? { ...data, owner_id: ownerId } : data);
@@ -171,7 +169,7 @@ export const populateDefaultChartOfAccounts = async () => {
 
 export const populateChartOfAccounts = populateDefaultChartOfAccounts;
 
-// ─── Tax entries ─────────────────────────────────────────────────────────────
+// ─── Tax entries (finance.entities primary, legacy saas fallback) ─────────────
 
 const toEntryShape = (rec, categoryById) => {
   const categoryId = rec.category_id ?? rec.account_id ?? null;
@@ -191,7 +189,7 @@ export const getTaxEntries = async (year) => {
   try {
     const yearFilter = year != null && year !== '' ? String(year) : undefined;
     const [entries, legacyValues, categorySource] = await Promise.all([
-      listOwned('tax_entry', ownerId, { filters: yearFilter ? { year: yearFilter } : undefined }),
+      listFinance('tax_entry', { filters: yearFilter ? { year: yearFilter } : undefined }),
       listOwned('tax_input_value', ownerId, { filters: yearFilter ? { tax_year: yearFilter } : undefined }).catch(() => []),
       loadCategorySource(ownerId),
     ]);
@@ -207,7 +205,7 @@ export const getTaxEntries = async (year) => {
     const result = entries.map((e) => toEntryShape(e, categoryById));
     const seen = new Set(result.map((e) => `${e.category_id}-${e.year}`));
 
-    // Legacy seeded values: resolve legacy category ids to entity ids; tax_entry wins when both exist.
+    // Legacy seeded values: resolve legacy category ids to entity ids; finance tax_entry wins when both exist.
     for (const v of legacyValues) {
       const legacyCat = v.category_id != null ? categoryByLegacyId.get(String(v.category_id)) : null;
       const categoryId = legacyCat?.id || (categoryById.has(v.category_id) ? v.category_id : null);
@@ -231,21 +229,22 @@ export const getTaxEntries = async (year) => {
   }
 };
 
-// Upserts the single tax_entry for (owner, year, category), merging `patch` into existing data.
+// Upserts the single tax_entry for (owner, year, category) in finance.entities, merging `patch` into existing data.
 export const upsertTaxEntry = async (categoryId, year, patch = {}) => {
   const { user, effectiveUserId, ownerId } = await getOwnerContext();
   if (!user) throw new Error('Not auth');
   if (!categoryId) throw new Error('Category id is required');
   const yearNum = Number(year);
-  const [existing] = await listOwned('tax_entry', ownerId, {
+  const [existing] = await listFinance('tax_entry', {
     limit: 1,
     filters: { category_id: categoryId, year: String(yearNum) },
   });
   const membership = existing?.org_id ? { org_id: existing.org_id } : await getMembership(effectiveUserId, ownerId);
   const base = existing ? { ...(existing._raw?.data || {}) } : {};
-  return saveSpokeEntity('tax_entry', withOwner({
+  const cleanPatch = stripForbiddenTaxPii(patch);
+  return saveFinanceEntity('tax_entry', withOwner({
     ...base,
-    ...patch,
+    ...cleanPatch,
     org_id: membership?.org_id || base.org_id || null,
     user_id: user.id,
     year: yearNum,
@@ -258,7 +257,7 @@ export const upsertTaxEntry = async (categoryId, year, patch = {}) => {
 export const updateTaxCell = async (categoryId, year, amount, notes = null) =>
   upsertTaxEntry(categoryId, year, { amount: Number(amount) || 0, notes });
 
-const getTaxDocuments = async (ownerId, filters) => listOwned('tax_document', ownerId, { filters });
+const getTaxDocuments = async (filters) => listFinance('tax_document', { filters });
 
 const docPublicUrl = (doc) => {
   const path = doc?.file_path || doc?.storage_path;
@@ -271,15 +270,12 @@ const docPublicUrl = (doc) => {
   }
 };
 
-// With a year: entries derived from tax_entry for that year (legacy fallback behaviour).
-// Without a year: map "year" -> { fileName, fileUrl, docId } built from RETURN tax_document records,
-// which is the shape the multi-year dashboards consume.
 export const getYearReturns = async (year) => {
-  const { effectiveUserId, ownerId } = await getOwnerContext();
+  const { effectiveUserId } = await getOwnerContext();
   if (!effectiveUserId) return year ? [] : {};
   if (year) return getTaxEntries(year);
   try {
-    const docs = await getTaxDocuments(ownerId, { doc_type: 'RETURN' });
+    const docs = await getTaxDocuments({ doc_type: 'RETURN' });
     const map = {};
     for (const doc of [...docs].sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))) {
       if (doc.year == null) continue;
@@ -295,12 +291,11 @@ export const getTaxReturns = getYearReturns;
 export const listReturns = getYearReturns;
 export const fetchYearReturns = getYearReturns;
 
-// Map rowId -> { fileName, fileUrl, docId } from ROW_ATTACHMENT tax_document records.
 export const getRowAttachments = async () => {
-  const { effectiveUserId, ownerId } = await getOwnerContext();
+  const { effectiveUserId } = await getOwnerContext();
   if (!effectiveUserId) return {};
   try {
-    const docs = await getTaxDocuments(ownerId, { doc_type: 'ROW_ATTACHMENT' });
+    const docs = await getTaxDocuments({ doc_type: 'ROW_ATTACHMENT' });
     const map = {};
     for (const doc of docs) {
       if (!doc.row_id || map[doc.row_id]) continue;
@@ -312,13 +307,13 @@ export const getRowAttachments = async () => {
   }
 };
 
-// ─── Tax state ───────────────────────────────────────────────────────────────
+// ─── Tax state (finance.entities) ───────────────────────────────────────────
 
 export const loadTaxState = async () => {
-  const { effectiveUserId, ownerId } = await getOwnerContext();
+  const { effectiveUserId } = await getOwnerContext();
   if (!effectiveUserId) return null;
   try {
-    const [state] = await listOwned('tax_state', ownerId, { limit: 1 });
+    const [state] = await listFinance('tax_state', { limit: 1 });
     return state || null;
   } catch {
     return null;
@@ -330,7 +325,7 @@ export const saveTaxState = async (state) => {
   if (!user) return false;
   try {
     const membership = await getMembership(effectiveUserId, ownerId);
-    await saveSpokeEntity('tax_state', withOwner({
+    await saveFinanceEntity('tax_state', withOwner({
       org_id: membership?.org_id || null,
       user_id: user.id,
       years: state?.years,
@@ -345,13 +340,13 @@ export const saveTaxState = async (state) => {
   }
 };
 
-// ─── Documents ───────────────────────────────────────────────────────────────
+// ─── Documents (finance.entities) ───────────────────────────────────────────
 
 export const getMyDocuments = async (year) => {
-  const { effectiveUserId, ownerId } = await getOwnerContext();
+  const { effectiveUserId } = await getOwnerContext();
   if (!effectiveUserId) return [];
   try {
-    return await getTaxDocuments(ownerId, year ? { year: String(year) } : undefined);
+    return await getTaxDocuments(year ? { year: String(year) } : undefined);
   } catch {
     return [];
   }
@@ -371,7 +366,6 @@ export const setViewAs = (userId) => {
   window.dispatchEvent(new Event('finance_view_as_changed'));
 };
 
-// Accepts (file, year, categoryId) or (file, { year, type, rowId, categoryId }).
 export const uploadTaxDocument = async (file, yearOrOptions, categoryIdArg) => {
   const { user, effectiveUserId, ownerId } = await getOwnerContext();
   if (!user) throw new Error('Not authenticated');
@@ -396,10 +390,11 @@ export const uploadTaxDocument = async (file, yearOrOptions, categoryIdArg) => {
   }
 
   try {
-    return await saveSpokeEntity('tax_document', withOwner({
+    return await saveFinanceEntity('tax_document', withOwner({
       org_id: membership?.org_id || null,
       user_id: user.id,
       year,
+      tax_year: year,
       category_id: categoryId,
       doc_type: opts.type || 'SUPPORTING',
       row_id: opts.rowId || null,
@@ -419,33 +414,34 @@ export const uploadTaxDocument = async (file, yearOrOptions, categoryIdArg) => {
   }
 };
 
-// Accepts (documentId, categoryId, year) or legacy dashboard calls (cellRef, documentId).
 export const linkDocumentToCell = async (documentId, categoryId, year) => {
   const user = await getUser();
   if (!user) throw new Error('Not authenticated');
   try {
     if (documentId && typeof documentId === 'object' && typeof categoryId === 'string') {
-      return await updateSpokeEntity(categoryId, 'tax_document', { cell_ref: documentId });
+      return await patchFinanceEntityData(categoryId, { cell_ref: documentId });
     }
     const patch = { category_id: categoryId };
-    if (year != null && year !== '') patch.year = Number(year);
-    return await updateSpokeEntity(documentId, 'tax_document', patch);
+    if (year != null && year !== '') {
+      patch.year = Number(year);
+      patch.tax_year = Number(year);
+    }
+    return await patchFinanceEntityData(documentId, patch);
   } catch (error) {
     console.warn('Link doc to cell error:', error);
     return null;
   }
 };
 
-// Links a tax_document to a tax_entry (both directions, merged into data).
 export const linkDocumentToEntry = async (entryId, documentId) => {
-  const { user, ownerId } = await getOwnerContext();
+  const { user } = await getOwnerContext();
   if (!user) throw new Error('Not authenticated');
   if (!entryId || !documentId) return null;
   try {
-    const [entry] = await listOwned('tax_entry', ownerId, { id: entryId, limit: 1 });
+    const [entry] = await listFinance('tax_entry', { id: entryId, limit: 1 });
     const docIds = Array.from(new Set([...(Array.isArray(entry?.doc_ids) ? entry.doc_ids : []), documentId]));
-    const updated = await updateSpokeEntity(entryId, 'tax_entry', { doc_ids: docIds });
-    await updateSpokeEntity(documentId, 'tax_document', { entry_id: entryId }).catch(() => null);
+    const updated = await patchFinanceEntityData(entryId, { doc_ids: docIds });
+    await patchFinanceEntityData(documentId, { entry_id: entryId }).catch(() => null);
     return updated;
   } catch (error) {
     console.warn('Link doc to entry error:', error);
@@ -469,10 +465,10 @@ export const resolveTaxDocumentUrl = async (doc) => {
 };
 
 export const getYearReturnDocument = async (year) => {
-  const { effectiveUserId, ownerId } = await getOwnerContext();
+  const { effectiveUserId } = await getOwnerContext();
   if (!effectiveUserId || year == null || year === '') return null;
   try {
-    const docs = await getTaxDocuments(ownerId, { doc_type: 'RETURN', year: String(year) });
+    const docs = await getTaxDocuments({ doc_type: 'RETURN', year: String(year) });
     if (!docs || docs.length === 0) return null;
     const sorted = [...docs].sort((a, b) =>
       String(b.created_at || b.updated_at || '').localeCompare(String(a.created_at || a.updated_at || ''))
@@ -504,10 +500,10 @@ export const uploadYearReturnDocument = async (file, year) => {
 };
 
 export const getTaxReviewThreads = async (year) => {
-  const { effectiveUserId, ownerId } = await getOwnerContext();
+  const { effectiveUserId } = await getOwnerContext();
   if (!effectiveUserId) return {};
   try {
-    const rows = await listOwned('tax_review_thread', ownerId, {
+    const rows = await listFinance('tax_review_thread', {
       filters: year != null && year !== '' ? { year: String(year) } : undefined,
     });
     const map = {};
@@ -542,7 +538,7 @@ export const saveTaxReviewThread = async (thread) => {
   const membership = await getMembership(effectiveUserId, ownerId);
   const slug = `th-${slugPart(targetType)}-${slugPart(targetId)}-${Number.isFinite(yearNum) ? yearNum : 'all'}`;
   const threadKey = thread.id || `th_${targetType}_${targetId}_${yearNum}`;
-  return saveSpokeEntity(
+  return saveFinanceEntity(
     'tax_review_thread',
     withOwner(
       {
@@ -566,11 +562,11 @@ export const saveTaxReviewThread = async (thread) => {
 };
 
 export const getTaxYearLifecycle = async (year) => {
-  const { effectiveUserId, ownerId } = await getOwnerContext();
+  const { effectiveUserId } = await getOwnerContext();
   if (!effectiveUserId || year == null || year === '') return null;
   const yearNum = Number(year);
   try {
-    const [row] = await listOwned('tax_year_lifecycle', ownerId, {
+    const [row] = await listFinance('tax_year_lifecycle', {
       slug: `lifecycle-${yearNum}`,
       limit: 1,
     });
@@ -592,13 +588,14 @@ export const saveTaxYearLifecycle = async (year, lifecycle = {}) => {
   if (!user || year == null || year === '') return null;
   const yearNum = Number(year);
   const membership = await getMembership(effectiveUserId, ownerId);
-  return saveSpokeEntity(
+  return saveFinanceEntity(
     'tax_year_lifecycle',
     withOwner(
       {
         org_id: membership?.org_id || null,
         user_id: user.id,
         year: yearNum,
+        tax_year: yearNum,
         active_stage: Number(lifecycle.activeStage ?? 0),
         checklist: lifecycle.checklist && typeof lifecycle.checklist === 'object' ? lifecycle.checklist : {},
         is_locked: Boolean(lifecycle.isLocked),
@@ -611,10 +608,10 @@ export const saveTaxYearLifecycle = async (year, lifecycle = {}) => {
 };
 
 export const getTaxAssumptionsMatrix = async () => {
-  const { effectiveUserId, ownerId } = await getOwnerContext();
+  const { effectiveUserId } = await getOwnerContext();
   if (!effectiveUserId) return null;
   try {
-    const [row] = await listOwned('tax_assumptions', ownerId, {
+    const [row] = await listFinance('tax_assumptions', {
       slug: 'tax-assumptions-matrix',
       limit: 1,
     });
@@ -628,7 +625,7 @@ export const saveTaxAssumptionsMatrix = async (matrix) => {
   const { user, effectiveUserId, ownerId } = await getOwnerContext();
   if (!user || !matrix || typeof matrix !== 'object') return null;
   const membership = await getMembership(effectiveUserId, ownerId);
-  return saveSpokeEntity(
+  return saveFinanceEntity(
     'tax_assumptions',
     withOwner(
       {
@@ -640,6 +637,48 @@ export const saveTaxAssumptionsMatrix = async (matrix) => {
       ownerId
     ),
     { slug: 'tax-assumptions-matrix', name: 'Tax Assumptions Matrix' }
+  );
+};
+
+// ─── Form 1040 Baseline Helpers (Household, Subjects, Returns) ───────────────
+
+export const listTaxHousehold = async () => listFinance('person');
+export const listTaxSubjects = async () => listFinance('tax_subject');
+export const listTaxReturns = async () => listFinance('tax_return');
+
+export const getTaxReturn = async (year) => {
+  const yearNum = Number(year);
+  if (!Number.isFinite(yearNum)) return null;
+  const [row] = await listFinance('tax_return', { slug: `return-${yearNum}`, limit: 1 });
+  return row || null;
+};
+
+export const saveTaxReturn = async (year, patch = {}) => {
+  const { user, effectiveUserId, ownerId } = await getOwnerContext();
+  if (!user) throw new Error('Not authenticated');
+  const yearNum = Number(year);
+  if (!Number.isFinite(yearNum)) throw new Error('Valid tax year is required');
+
+  const slug = `return-${yearNum}`;
+  const [existing] = await listFinance('tax_return', { slug, limit: 1 });
+  const membership = existing?.org_id ? { org_id: existing.org_id } : await getMembership(effectiveUserId, ownerId);
+  const cleanPatch = stripForbiddenTaxPii(patch);
+  const prevData = existing?._raw?.data ? stripForbiddenTaxPii(existing._raw.data) : {};
+
+  return saveFinanceEntity(
+    'tax_return',
+    withOwner(
+      {
+        ...prevData,
+        ...cleanPatch,
+        org_id: membership?.org_id || prevData.org_id || null,
+        user_id: user.id,
+        tax_year: yearNum,
+        updated_at: new Date().toISOString(),
+      },
+      ownerId
+    ),
+    { slug, name: `${yearNum} Federal Return (MFJ)` }
   );
 };
 
@@ -673,10 +712,10 @@ const normalizeOptionalAmount = (val) => {
 };
 
 export const getTaxLines = async (year) => {
-  const { effectiveUserId, ownerId } = await getOwnerContext();
+  const { effectiveUserId } = await getOwnerContext();
   if (!effectiveUserId) return {};
   try {
-    const rows = await listOwned('tax_line', ownerId, {
+    const rows = await listFinance('tax_line', {
       filters: year != null && year !== '' ? { tax_year: String(Number(year)) } : undefined,
     });
     const map = {};
@@ -694,6 +733,7 @@ export const getTaxLines = async (year) => {
         label: row.label || row.name || '',
         amount_draft: row.amount_draft != null ? Number(row.amount_draft) : null,
         amount_cpa: row.amount_cpa != null ? Number(row.amount_cpa) : null,
+        lacerte_screen: row.lacerte_screen || null,
         notes: row.notes || '',
         status: row.status || 'pending',
         needs_review: Boolean(row.needs_review),
@@ -717,7 +757,7 @@ export const saveTaxLine = async (year, formCode, lineNo, patch = {}) => {
   }
 
   const slug = `tl-${yearNum}-${slugPart(normForm)}-${slugPart(normLine)}`;
-  const [existing] = await listOwned('tax_line', ownerId, {
+  const [existing] = await listFinance('tax_line', {
     limit: 1,
     filters: { tax_year: String(yearNum), form_code: normForm, line_no: normLine },
   });
@@ -796,7 +836,7 @@ export const saveTaxLine = async (year, formCode, lineNo, patch = {}) => {
     updated_at: new Date().toISOString(),
   };
 
-  const saved = await saveSpokeEntity(
+  const saved = await saveFinanceEntity(
     'tax_line',
     withOwner(mergedPayload, ownerId),
     {
@@ -808,10 +848,10 @@ export const saveTaxLine = async (year, formCode, lineNo, patch = {}) => {
 };
 
 export const getTaxCarryforwards = async (year) => {
-  const { effectiveUserId, ownerId } = await getOwnerContext();
+  const { effectiveUserId } = await getOwnerContext();
   if (!effectiveUserId) return [];
   try {
-    const rows = await listOwned('tax_carryforward', ownerId);
+    const rows = await listFinance('tax_carryforward');
     const mapped = (rows || []).map((r) => ({
       id: r.id,
       slug: r.slug,
@@ -843,7 +883,7 @@ export const saveTaxCarryforward = async ({ kind, fromYear, toYear, amount, note
   }
 
   const slug = `cf-${slugPart(normKind)}-${fromYearNum}-${toYearNum}`;
-  const [existing] = await listOwned('tax_carryforward', ownerId, {
+  const [existing] = await listFinance('tax_carryforward', {
     limit: 1,
     filters: { kind: normKind, from_year: String(fromYearNum), to_year: String(toYearNum) },
   });
@@ -872,10 +912,122 @@ export const saveTaxCarryforward = async ({ kind, fromYear, toYear, amount, note
     updated_at: new Date().toISOString(),
   });
 
-  const saved = await saveSpokeEntity(
+  const saved = await saveFinanceEntity(
     'tax_carryforward',
     withOwner(payload, ownerId),
     { slug: existing?.slug || slug, name: `${normKind} (${fromYearNum} -> ${toYearNum})` }
   );
   return { action: existing ? 'updated' : 'created', entity: saved };
+};
+
+// ─── Taxpayer & CPA (Lacerte) Checklist Persistence (finance.entities) ───────
+
+const stableJson = (val) => {
+  try {
+    return JSON.stringify(val ?? {});
+  } catch {
+    return '{}';
+  }
+};
+
+export const getTaxChecklistState = async (year) => {
+  const { effectiveUserId } = await getOwnerContext();
+  if (!effectiveUserId) return { permState: null, annualState: null, cpaState: null };
+  const yearNum = Number(year);
+  try {
+    const [permRows, yearRows] = await Promise.all([
+      listFinance('tax_checklist_state', { slug: 'checklist-permanent', limit: 1 }).catch(() => []),
+      Number.isFinite(yearNum)
+        ? listFinance('tax_checklist_state', { slug: `checklist-year-${yearNum}`, limit: 1 }).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+    const permRow = permRows?.[0] || null;
+    const yearRow = yearRows?.[0] || null;
+    return {
+      permState: permRow?.perm_state && typeof permRow.perm_state === 'object' ? permRow.perm_state : null,
+      annualState: yearRow?.annual_state && typeof yearRow.annual_state === 'object' ? yearRow.annual_state : null,
+      cpaState: yearRow?.cpa_state && typeof yearRow.cpa_state === 'object' ? yearRow.cpa_state : null,
+      updated_at: yearRow?.updated_at || permRow?.updated_at || null,
+    };
+  } catch {
+    return { permState: null, annualState: null, cpaState: null };
+  }
+};
+
+export const saveTaxChecklistState = async (year, { permState, annualState, cpaState } = {}) => {
+  const { user, effectiveUserId, ownerId } = await getOwnerContext();
+  if (!user) return { action: 'skipped' };
+  const membership = await getMembership(effectiveUserId, ownerId);
+  const results = {};
+
+  if (permState && typeof permState === 'object') {
+    const cleanPerm = stripForbiddenTaxPii(permState);
+    const [existingPerm] = await listFinance('tax_checklist_state', {
+      slug: 'checklist-permanent',
+      limit: 1,
+    }).catch(() => []);
+    if (existingPerm && stableJson(existingPerm.perm_state) === stableJson(cleanPerm)) {
+      results.perm = { action: 'unchanged', entity: existingPerm };
+    } else {
+      const entity = await saveFinanceEntity(
+        'tax_checklist_state',
+        withOwner(
+          {
+            ...(existingPerm?._raw?.data || {}),
+            org_id: membership?.org_id || existingPerm?.org_id || null,
+            user_id: user.id,
+            scope: 'permanent',
+            perm_state: cleanPerm,
+            updated_at: new Date().toISOString(),
+          },
+          ownerId
+        ),
+        { slug: 'checklist-permanent', name: 'Permanent Taxpayer Profile Checklist' }
+      );
+      results.perm = { action: existingPerm ? 'updated' : 'created', entity };
+    }
+  }
+
+  const yearNum = Number(year);
+  if (Number.isFinite(yearNum) && (annualState || cpaState)) {
+    const slug = `checklist-year-${yearNum}`;
+    const [existingYear] = await listFinance('tax_checklist_state', { slug, limit: 1 }).catch(() => []);
+    const nextAnnual =
+      annualState && typeof annualState === 'object'
+        ? stripForbiddenTaxPii(annualState)
+        : stripForbiddenTaxPii(existingYear?.annual_state || {});
+    const nextCpa =
+      cpaState && typeof cpaState === 'object'
+        ? stripForbiddenTaxPii(cpaState)
+        : stripForbiddenTaxPii(existingYear?.cpa_state || {});
+
+    if (
+      existingYear &&
+      stableJson(existingYear.annual_state) === stableJson(nextAnnual) &&
+      stableJson(existingYear.cpa_state) === stableJson(nextCpa)
+    ) {
+      results.year = { action: 'unchanged', entity: existingYear };
+    } else {
+      const entity = await saveFinanceEntity(
+        'tax_checklist_state',
+        withOwner(
+          {
+            ...(existingYear?._raw?.data || {}),
+            org_id: membership?.org_id || existingYear?.org_id || null,
+            user_id: user.id,
+            scope: 'annual',
+            tax_year: yearNum,
+            annual_state: nextAnnual,
+            cpa_state: nextCpa,
+            updated_at: new Date().toISOString(),
+          },
+          ownerId
+        ),
+        { slug, name: `Tax Checklists ${yearNum}` }
+      );
+      results.year = { action: existingYear ? 'updated' : 'created', entity };
+    }
+  }
+
+  return results;
 };

@@ -26,6 +26,7 @@ import {
 } from '@/shared/lib/synolicPrimitives';
 import CorporateEntitiesWorkspace from '@/workspace/shared/CorporateEntitiesWorkspace';
 import BacklogWorkspace from '@/workspace/engineering/BacklogWorkspace';
+import WeeklyStatusReportWorkbench from '@/workspace/engineering/WeeklyStatusReportWorkbench';
 import ScEducationHub from '@/workspace/education/ScEducationHub';
 import ProgramDocsWorkbench from '@/workspace/education/ProgramDocsWorkbench';
 import { useAuth } from '@/shared/contexts/AuthContext';
@@ -574,6 +575,22 @@ export default function SynolicSectionView() {
       : null;
   const subPath = urlWorkspaceSlug ? `/collaboration${wsPrefixMatch[2] || ''}` : currentPath;
   const canonicalSubPath = subPath.replace(/^\/collaboration\/curriculum(?=\/|$)/, '/collaboration/engineering');
+
+  const isBacklogWsr =
+    canonicalSubPath === '/collaboration/engineering/backlog/wsr' ||
+    canonicalSubPath.startsWith('/collaboration/engineering/backlog/wsr/') ||
+    String(activeNode?.nav_key || '') === 'l3_backlog_wsr' ||
+    String(activeNode?.nav_key || '').startsWith('l4_backlog_wsr');
+
+  if (isBacklogWsr) {
+    const wsrWorkspaceSlug = urlWorkspaceSlug || viewAs?.workspace || null;
+    return (
+      <WeeklyStatusReportWorkbench
+        key={wsrWorkspaceSlug || 'cloudbaud'}
+        workspaceSlug={wsrWorkspaceSlug}
+      />
+    );
+  }
 
   const isEngineeringBacklog =
     canonicalSubPath === '/collaboration/engineering/backlog' ||

@@ -6,7 +6,7 @@ import {
   saveTaxAssumptions,
 } from '../data/taxAssumptions';
 
-export const DEFAULT_TAX_YEARS = [2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017];
+export const DEFAULT_TAX_YEARS = [2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017];
 export const TAX_YEARS_UPDATED_EVENT = 'cloudbaud:tax_years_updated';
 
 const CACHE_KEY = 'cloudbaud_tax_years_cache_v1';

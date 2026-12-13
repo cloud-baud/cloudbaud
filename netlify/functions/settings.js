@@ -117,6 +117,8 @@ const CANONICAL_ENV_KEYS = [
   { key: 'CLOUDBAUD_SUPABASE_SPOKE_DB_PASSWORD', group: 'Spoke Proxy', publicSafe: false },
   { key: 'CLOUDBAUD_SUPABASE_PAT', group: 'Application Identity', publicSafe: false },
   { key: 'RESEND_API_KEY', group: 'Application Identity', publicSafe: false },
+  { key: 'HOSTINGER_API_TOKEN', group: 'Application Identity', publicSafe: false },
+  { key: 'HOSTINGER_EMAIL_PASSWORD', group: 'Application Identity', publicSafe: false },
   { key: 'GITHUB_TOKEN', group: 'Application Identity', publicSafe: false },
   { key: 'NETLIFY_AUTH_TOKEN', group: 'Application Identity', publicSafe: false },
 ];

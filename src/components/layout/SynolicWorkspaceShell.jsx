@@ -34,6 +34,7 @@ import {
   PanelLeftOpen,
   PanelRightClose,
   PanelRightOpen,
+  Plus,
   Send,
   Settings,
   ShieldAlert,
@@ -55,9 +56,11 @@ import {
   BrandLogo,
   DEFAULT_MOBILE_SHELL_SPEC,
   MOBILE_SHELL_SCREEN_SLUG,
+  MobileBottomActionBar,
   RecruiterChatWidget,
   ShellFooterStatusBar,
   SynolicChatPanel,
+  buildMobileBottomActionsFromNav,
   resolveDefaultBotName,
   resolveMobileShellSpec,
   useAppearance,
@@ -71,6 +74,7 @@ import {
   L4_COUNTS_EVENT,
   NAV_UPDATED_EVENT,
   TOPBAR_BRAND_SCREEN_SLUG,
+  WSR_LIST_UPDATED_EVENT,
   detectWorkspaceFromPath,
   extractTopbarSearchSpec,
   readAppBranding,
@@ -1056,6 +1060,32 @@ export default function SynolicWorkspaceShell() {
   const [activeWorkspaceName, setActiveWorkspaceName] = useState('');
   const [activeWorkspaceL3Label, setActiveWorkspaceL3Label] = useState('');
   const l3WorkspaceLabel = activeWorkspaceL3Label || activeWorkspaceName;
+  const mobileBottomItems = useMemo(
+    () =>
+      buildMobileBottomActionsFromNav(topbarL1Items, {
+        homeItem: {
+          id: 'home',
+          label: 'Home',
+          href: activeWorkspaceSlug ? `/collaboration/${activeWorkspaceSlug}` : '/collaboration',
+          icon: Home,
+        },
+        primaryAction: {
+          id: 'assistant',
+          label: activeBotName || 'Assistant',
+          icon: Bot,
+          isPrimary: true,
+          onClick: () => setRightOpen(true),
+        },
+        includeMore: true,
+        moreLabel: 'More',
+        onOpenMore: () => {
+          setMobileNavOpen(true);
+          setMobileFilterOpen(false);
+        },
+        maxItems: 5,
+      }),
+    [topbarL1Items, activeWorkspaceSlug, activeBotName]
+  );
 
   useEffect(() => {
     void loadPrimitives();
@@ -1216,6 +1246,11 @@ export default function SynolicWorkspaceShell() {
   );
 
   const matchedNode = useMemo(() => {
+    const curPathNorm = normalizePath(location.pathname);
+    if (curPathNorm.includes('/taxes/by-year') || curPathNorm.includes('/taxes/multi-year')) {
+      const appTaxesNode = appNavItems.find((n) => n.nav_key === 'app_taxes');
+      if (appTaxesNode) return appTaxesNode;
+    }
     const candidates = appNavItems.filter(
       (n) => !n.is_external && matchesRoute(location.pathname, scopeApplyHref(n.href))
     );
@@ -1305,17 +1340,243 @@ export default function SynolicWorkspaceShell() {
     return l3All.filter((item) => item.parent_id === key || item.parent_id === activeL2.id);
   }, [activeL2, l3All]);
 
+  const isTaxAnalyzeRoute = useMemo(() => {
+    const curPathNorm = normalizePath(location.pathname);
+    return !isSettingsRoute && (curPathNorm.includes('/taxes/by-year') || curPathNorm.includes('/taxes/multi-year'));
+  }, [isSettingsRoute, location.pathname]);
+
   const activeL3 = useMemo(() => {
+    if (isTaxAnalyzeRoute) return null;
     const fromMatched = resolveAncestorAtLevel(matchedNode, 3);
     if (fromMatched) return fromMatched;
     return activeL3Items[0] || null;
-  }, [matchedNode, resolveAncestorAtLevel, activeL3Items]);
+  }, [isTaxAnalyzeRoute, matchedNode, resolveAncestorAtLevel, activeL3Items]);
 
   const activeL4Items = useMemo(() => {
     if (!activeL3) return [];
     const key = activeL3.nav_key || activeL3.id;
     return l4All.filter((item) => item.parent_id === key || item.parent_id === activeL3.id);
   }, [activeL3, l4All]);
+
+  const isTaxByYearL3Active = isTaxAnalyzeRoute;
+
+  const isTaxFilingL3Active = useMemo(
+    () =>
+      !isSettingsRoute &&
+      !isTaxByYearL3Active &&
+      (activeL3?.nav_key === 'l3_fin_tax_filing' ||
+        normalizePath(location.pathname).includes('/taxes/filing')),
+    [isSettingsRoute, isTaxByYearL3Active, activeL3?.nav_key, location.pathname]
+  );
+
+  const allTaxYearsFromNav = useMemo(() => {
+    const fromNav = l4All
+      .filter(
+        (item) =>
+          String(item.nav_key || item.slug || '').startsWith('l4_tax_year_') ||
+          item.parent_id === 'l3_fin_tax_by_year'
+      )
+      .map((item) => parseInt(String(item.label || item.slug || ''), 10))
+      .filter((y) => Number.isInteger(y) && y >= 1990 && y <= 2100);
+    const fallback = [2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017];
+    const merged = fromNav.length > 0 ? fromNav : fallback;
+    return Array.from(new Set(merged)).sort((a, b) => b - a);
+  }, [l4All]);
+
+  const selectedTaxYears = useMemo(() => {
+    const params = new URLSearchParams(location.search || '');
+    const rawYears = params.get('years');
+    if (rawYears !== null) {
+      if (rawYears.trim() === 'none' || rawYears.trim() === '') return [];
+      return Array.from(
+        new Set(
+          rawYears
+            .split(',')
+            .map((s) => parseInt(s.trim(), 10))
+            .filter((y) => Number.isInteger(y) && y >= 1990 && y <= 2100)
+        )
+      ).sort((a, b) => b - a);
+    }
+    const singleYear = params.get('year');
+    if (singleYear) {
+      const parsed = parseInt(singleYear, 10);
+      if (Number.isInteger(parsed) && parsed >= 1990 && parsed <= 2100) return [parsed];
+    }
+    try {
+      const saved = localStorage.getItem('cloudbaud_tax_selected_years');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed)) {
+          const clean = parsed.map(Number).filter((y) => Number.isInteger(y) && y >= 1990 && y <= 2100);
+          return Array.from(new Set(clean)).sort((a, b) => b - a);
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return allTaxYearsFromNav.slice(0, 3);
+  }, [location.search, allTaxYearsFromNav]);
+
+  const selectedTaxYearSet = useMemo(() => new Set(selectedTaxYears), [selectedTaxYears]);
+
+  const applySelectedTaxYears = useCallback(
+    (nextYears) => {
+      const sorted = Array.from(
+        new Set((nextYears || []).map(Number).filter((y) => Number.isInteger(y) && y >= 1990 && y <= 2100))
+      ).sort((a, b) => b - a);
+      try {
+        localStorage.setItem('cloudbaud_tax_selected_years', JSON.stringify(sorted));
+      } catch {
+        // Ignore storage errors
+      }
+      const nextParams = new URLSearchParams(location.search || '');
+      nextParams.delete('year');
+      nextParams.set('years', sorted.length > 0 ? sorted.join(',') : 'none');
+      const basePath = normalizePath(location.pathname);
+      const qs = nextParams.toString();
+      navigate(qs ? `${basePath}?${qs}` : basePath);
+    },
+    [location.pathname, location.search, navigate]
+  );
+
+  const activeFilingYear = useMemo(() => {
+    const params = new URLSearchParams(location.search || '');
+    const urlYear = params.get('year');
+    if (urlYear) {
+      const parsed = parseInt(urlYear, 10);
+      if (Number.isInteger(parsed) && parsed >= 1990 && parsed <= 2100) return parsed;
+    }
+    try {
+      const saved = localStorage.getItem('cloudbaud_tax_active_year');
+      if (saved) {
+        const parsed = parseInt(saved, 10);
+        if (Number.isInteger(parsed) && parsed >= 1990 && parsed <= 2100) return parsed;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return allTaxYearsFromNav.includes(2025) ? 2025 : allTaxYearsFromNav[0] || 2025;
+  }, [location.search, allTaxYearsFromNav]);
+
+  const applyFilingYear = useCallback(
+    (nextYear, fallbackHref) => {
+      const num = Number(nextYear);
+      if (!Number.isInteger(num) || num < 1990 || num > 2100) return;
+      try {
+        localStorage.setItem('cloudbaud_tax_active_year', String(num));
+      } catch {
+        // Ignore storage errors
+      }
+      if (isTaxFilingL3Active) {
+        const nextParams = new URLSearchParams(location.search || '');
+        nextParams.set('year', String(num));
+        navigate(`${normalizePath(location.pathname)}?${nextParams.toString()}`);
+        return;
+      }
+      const rawTarget = scopeApplyHref(fallbackHref || '/finance/taxes/filing');
+      const [rawTargetPath, rawTargetQs = ''] = String(rawTarget).split('?');
+      const curPath = normalizePath(location.pathname);
+      const targetPath =
+        curPath.includes('/finance/') && rawTargetPath.startsWith('/finance')
+          ? curPath.replace(/\/finance(?:\/.*)?$/, rawTargetPath)
+          : rawTargetPath;
+      const nextParams = new URLSearchParams(rawTargetQs);
+      nextParams.set('year', String(num));
+      navigate(`${targetPath}?${nextParams.toString()}`);
+    },
+    [isTaxFilingL3Active, location.pathname, location.search, navigate, scopeApplyHref]
+  );
+
+  const isWsrL3Active = useMemo(
+    () =>
+      !isSettingsRoute &&
+      (activeL3?.nav_key === 'l3_backlog_wsr' ||
+        normalizePath(location.pathname).includes('/backlog/wsr')),
+    [isSettingsRoute, activeL3?.nav_key, location.pathname]
+  );
+
+  const [wsrItems, setWsrItems] = useState([]);
+  const [wsrLoading, setWsrLoading] = useState(false);
+
+  const wsrWorkspaceScope = activeWorkspaceSlug || 'cloudbaud';
+
+  const loadWsrItems = useCallback(
+    async ({ forceRefresh = false } = {}) => {
+      if (!isWsrL3Active || !user) return;
+      setWsrLoading(true);
+      try {
+        const rows = await listSpokeEntities('weekly_status_report', {
+          limit: 100,
+          filters: { workspace_slug: wsrWorkspaceScope },
+          forceRefresh,
+        });
+        setWsrItems(Array.isArray(rows) ? rows : []);
+      } catch {
+        setWsrItems([]);
+      } finally {
+        setWsrLoading(false);
+      }
+    },
+    [isWsrL3Active, user, wsrWorkspaceScope]
+  );
+
+  useEffect(() => {
+    setWsrItems([]);
+    if (!isWsrL3Active || !user) return undefined;
+    void loadWsrItems({ forceRefresh: false });
+    const onWsrUpdated = () => void loadWsrItems({ forceRefresh: true });
+    window.addEventListener(WSR_LIST_UPDATED_EVENT, onWsrUpdated);
+    return () => window.removeEventListener(WSR_LIST_UPDATED_EVENT, onWsrUpdated);
+  }, [isWsrL3Active, user, wsrWorkspaceScope, viewAs?.role, loadWsrItems]);
+
+  const wsrBasePath = useMemo(() => {
+    if (activeL3?.href && normalizePath(activeL3.href).includes('/backlog/wsr')) {
+      return normalizePath(activeL3.href);
+    }
+    return normalizePath(location.pathname);
+  }, [activeL3?.href, location.pathname]);
+
+  const effectiveL4Items = useMemo(() => {
+    if (!isWsrL3Active) return activeL4Items;
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const fmtShort = (startIso, endIso) => {
+      const parse = (iso) => {
+        const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
+        return m ? { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) } : null;
+      };
+      const s = parse(startIso);
+      const e = parse(endIso);
+      if (s && e) {
+        if (s.m === e.m && s.y === e.y) return `${months[s.m - 1]} ${s.d}–${e.d}`;
+        return `${months[s.m - 1]} ${s.d}–${months[e.m - 1]} ${e.d}`;
+      }
+      if (e) return `${months[e.m - 1]} ${e.d}`;
+      if (s) return `${months[s.m - 1]} ${s.d}`;
+      return '';
+    };
+    const sorted = [...wsrItems].sort((a, b) => {
+      const endA = String(a?.period_end || '');
+      const endB = String(b?.period_end || '');
+      if (endA !== endB) return endB.localeCompare(endA);
+      return String(b?.created_at || '').localeCompare(String(a?.created_at || ''));
+    });
+    return sorted.map((row) => {
+      const range = fmtShort(row.period_start, row.period_end);
+      const baseTitle = row.week_label || row.name || row.slug;
+      return {
+        id: `wsr:${row.id}`,
+        nav_key: `wsr_${row.slug}`,
+        slug: row.slug,
+        label: range ? `${baseTitle} · ${range}` : baseTitle,
+        href: `${wsrBasePath}?wsr=${encodeURIComponent(row.slug)}`,
+        icon: 'file-text',
+        data: {
+          group: row.sprint_label || 'Weekly Status Reports',
+          wsr_status: row.status || 'Draft',
+        },
+      };
+    });
+  }, [isWsrL3Active, activeL4Items, wsrItems, wsrBasePath]);
 
   const [lastClickedL4Label, setLastClickedL4Label] = useState('');
   const [l4Counts, setL4Counts] = useState({});
@@ -1370,7 +1631,7 @@ export default function SynolicWorkspaceShell() {
       return formatItem(selected) || activeSettingsBladeMeta.label || 'Filters';
     }
 
-    if (activeL4Items.length > 0) {
+    if (effectiveL4Items.length > 0) {
       const currentSearchParams = new URLSearchParams(location.search || '');
       const matchesHref = (href) => {
         if (!href) return false;
@@ -1382,7 +1643,7 @@ export default function SynolicWorkspaceShell() {
         }
         return normalizePath(location.pathname) === normalizePath(href);
       };
-      const selected = activeL4Items.find((item) => matchesHref(item.href)) || activeL4Items[0];
+      const selected = effectiveL4Items.find((item) => matchesHref(item.href)) || effectiveL4Items[0];
       return formatItem(selected) || activeL3?.label || activeL2?.label || 'Filters';
     }
 
@@ -1392,7 +1653,7 @@ export default function SynolicWorkspaceShell() {
     isSettingsRoute,
     activeSettingsBladeMeta,
     activeSettingsFilterSlug,
-    activeL4Items,
+    effectiveL4Items,
     location.search,
     location.pathname,
     fullPath,
@@ -1470,7 +1731,7 @@ export default function SynolicWorkspaceShell() {
 
   const isDark = appearance.config.mode !== 'light';
   const activeMobileHeights = isLandscapeCompact ? mobileShellSpec.landscape : mobileShellSpec.portrait;
-  const showMobileFilterButton = isCompactViewport && (isSettingsRoute || activeL4Items.length > 0);
+  const showMobileFilterButton = isCompactViewport && (isSettingsRoute || isTaxByYearL3Active || activeL4Items.length > 0);
   const showMobileL1Bar =
     isCompactViewport &&
     mobileShellSpec.showTopL1Bar &&
@@ -1625,32 +1886,70 @@ export default function SynolicWorkspaceShell() {
                   );
                 }
                 const isActive = activeL3?.id === item.id || activeL2?.id === item.id;
+                const isFilingNavItem = item.nav_key === 'l3_fin_tax_filing';
                 return (
-                  <Link
-                    key={item.id}
-                    to={scopeApplyHref(item.href)}
-                    onClick={() => setMobileNavOpen(false)}
-                    className={`flex items-center gap-2 px-2 py-1.5 rounded font-medium ${
-                      collapsedState ? 'justify-center' : ''
-                    }`}
-                    style={
-                      isActive
-                        ? {
-                            fontSize: 'var(--font-l3-size, 13px)',
-                            fontWeight: 600,
-                            background: 'var(--accent-soft)',
-                            color: 'var(--accent)',
-                          }
-                        : {
-                            fontSize: 'var(--font-l3-size, 13px)',
-                            color: 'color-mix(in srgb, currentColor 76%, transparent)',
-                          }
-                    }
-                    title={collapsedState ? item.label : undefined}
-                  >
-                    <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
-                    {!collapsedState && <span className="truncate">{item.label}</span>}
-                  </Link>
+                  <React.Fragment key={item.id}>
+                    <Link
+                      to={scopeApplyHref(item.href)}
+                      onClick={() => setMobileNavOpen(false)}
+                      className={`flex items-center gap-2 px-2 py-1.5 rounded font-medium ${
+                        collapsedState ? 'justify-center' : ''
+                      }`}
+                      style={
+                        isActive
+                          ? {
+                              fontSize: 'var(--font-l3-size, 13px)',
+                              fontWeight: 600,
+                              background: 'var(--accent-soft)',
+                              color: 'var(--accent)',
+                            }
+                          : {
+                              fontSize: 'var(--font-l3-size, 13px)',
+                              color: 'color-mix(in srgb, currentColor 76%, transparent)',
+                            }
+                      }
+                      title={collapsedState ? item.label : undefined}
+                    >
+                      <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
+                      {!collapsedState && <span className="truncate">{item.label}</span>}
+                    </Link>
+                    {isFilingNavItem && !collapsedState && (
+                      <div
+                        className="ml-5 pl-2 border-l space-y-0.5 py-0.5"
+                        style={{ borderColor: 'color-mix(in srgb, currentColor 16%, transparent)' }}
+                      >
+                        {allTaxYearsFromNav.map((yr) => {
+                          const isYrActive = isTaxFilingL3Active && activeFilingYear === yr;
+                          return (
+                            <button
+                              key={yr}
+                              type="button"
+                              onClick={() => {
+                                applyFilingYear(yr, item.href);
+                                setMobileNavOpen(false);
+                              }}
+                              className="w-full text-left flex items-center justify-between px-2 py-1 rounded font-mono cursor-pointer transition-colors"
+                              style={
+                                isYrActive
+                                  ? {
+                                      fontSize: 'var(--font-l4-size, 12px)',
+                                      fontWeight: 600,
+                                      background: 'var(--accent-soft)',
+                                      color: 'var(--accent)',
+                                    }
+                                  : {
+                                      fontSize: 'var(--font-l4-size, 12px)',
+                                      color: 'color-mix(in srgb, currentColor 65%, transparent)',
+                                    }
+                              }
+                            >
+                              <span>{yr}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </React.Fragment>
                 );
               })
             )}
@@ -1770,7 +2069,129 @@ export default function SynolicWorkspaceShell() {
               );
             })}
           </div>
-        ) : activeL4Items.length === 0 ? (
+        ) : isWsrL3Active && effectiveL4Items.length === 0 ? (
+          <div className="px-2 py-2 space-y-2">
+            <div
+              style={{
+                fontSize: 'var(--font-l4-size, 12px)',
+                color: 'var(--text-muted)',
+              }}
+            >
+              {wsrLoading ? 'Loading reports...' : 'No WSRs yet.'}
+            </div>
+            {!wsrLoading && (
+              <Link
+                to={`${wsrBasePath}?wsr=new`}
+                onClick={() => setMobileFilterOpen(false)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium"
+                style={{
+                  borderColor: 'var(--accent)',
+                  background: 'var(--accent-soft)',
+                  color: 'var(--accent)',
+                }}
+              >
+                <Plus className="w-3 h-3" />
+                <span>New WSR</span>
+              </Link>
+            )}
+          </div>
+        ) : isTaxByYearL3Active ? (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-1 px-1.5 pb-1.5 border-b" style={{ borderColor: 'var(--border)' }}>
+              <span
+                className="font-mono font-semibold"
+                style={{ fontSize: 'var(--font-meta-size, 10px)', color: 'var(--text-muted)' }}
+              >
+                {selectedTaxYearSet.size}/{allTaxYearsFromNav.length} selected
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => applySelectedTaxYears(allTaxYearsFromNav)}
+                  className="px-1.5 py-0.5 rounded font-semibold cursor-pointer hover:opacity-85"
+                  style={{
+                    fontSize: 'var(--font-meta-size, 10px)',
+                    background: 'var(--accent-soft)',
+                    color: 'var(--accent)',
+                  }}
+                  title="Select all tax years"
+                >
+                  All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applySelectedTaxYears([])}
+                  className="px-1.5 py-0.5 rounded font-semibold cursor-pointer hover:opacity-85"
+                  style={{
+                    fontSize: 'var(--font-meta-size, 10px)',
+                    background: 'color-mix(in srgb, currentColor 8%, transparent)',
+                    color: 'var(--text-muted)',
+                  }}
+                  title="Clear all selected years"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+            <div className="space-y-1">
+              {allTaxYearsFromNav.map((yr) => {
+                const isChecked = selectedTaxYearSet.has(yr);
+                const toggleYr = () => {
+                  const next = new Set(selectedTaxYearSet);
+                  if (next.has(yr)) next.delete(yr);
+                  else next.add(yr);
+                  applySelectedTaxYears(Array.from(next));
+                };
+                return (
+                  <div
+                    key={yr}
+                    onClick={toggleYr}
+                    className="group flex items-center gap-2 px-2.5 py-1.5 rounded font-medium cursor-pointer transition-colors"
+                    style={
+                      isChecked
+                        ? {
+                            fontSize: 'var(--font-l4-size, 12px)',
+                            background: 'var(--accent-soft)',
+                            color: 'var(--accent)',
+                            fontWeight: 600,
+                          }
+                        : {
+                            fontSize: 'var(--font-l4-size, 12px)',
+                            color: 'var(--text-muted)',
+                          }
+                    }
+                  >
+                    <input
+                      type="checkbox"
+                      checked={isChecked}
+                      onChange={toggleYr}
+                      onClick={(e) => e.stopPropagation()}
+                      aria-label={`Select tax year ${yr}`}
+                      className="w-3.5 h-3.5 rounded shrink-0 cursor-pointer accent-blue-500"
+                    />
+                    <span className="flex-1 min-w-0 truncate tabular-nums">{yr}</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        applySelectedTaxYears([yr]);
+                        setMobileFilterOpen(false);
+                      }}
+                      className="opacity-0 group-hover:opacity-100 px-1.5 py-0.5 rounded text-[10px] font-semibold transition-opacity cursor-pointer"
+                      style={{
+                        background: 'color-mix(in srgb, currentColor 12%, transparent)',
+                        color: 'var(--text-primary)',
+                      }}
+                      title={`View only ${yr}`}
+                    >
+                      Only
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : effectiveL4Items.length === 0 ? (
           <div
             className="px-2 py-2"
             style={{
@@ -1798,10 +2219,17 @@ export default function SynolicWorkspaceShell() {
                 }
                 return normalizePath(location.pathname) === normalizePath(href);
               };
-              const hasExactMatch = activeL4Items.some((item) => matchesItemHref(scopeApplyHref(item.href)));
+              const hasExactMatch = effectiveL4Items.some((item) => matchesItemHref(scopeApplyHref(item.href)));
               let lastGroup = null;
-              return activeL4Items.map((f, idx) => {
+              return effectiveL4Items.map((f, idx) => {
                 const scopedHref = scopeApplyHref(f.href);
+                let targetHref = scopedHref;
+                if (isTaxFilingL3Active) {
+                  const [rawPath, rawQs = ''] = String(scopedHref || '').split('?');
+                  const p = new URLSearchParams(rawQs);
+                  p.set('year', String(activeFilingYear));
+                  targetHref = `${rawPath}?${p.toString()}`;
+                }
                 const isMatched = matchesItemHref(scopedHref);
                 const isExact = isMatched || (!hasExactMatch && idx === 0);
                 const count = getL4ItemCount(f);
@@ -1822,7 +2250,7 @@ export default function SynolicWorkspaceShell() {
                       </div>
                     )}
                     <Link
-                      to={scopedHref}
+                      to={targetHref}
                       onClick={() => {
                         setLastClickedL4Label(
                           typeof count === 'number' && !String(f.label || '').endsWith(String(count))
@@ -1853,6 +2281,26 @@ export default function SynolicWorkspaceShell() {
                         ) : null;
                       })()}
                       <span className="truncate flex-1 min-w-0">{f.label}</span>
+                      {f.data?.wsr_status && (
+                        <span
+                          className="shrink-0 px-1.5 py-0.5 rounded-full leading-none"
+                          style={
+                            isExact
+                              ? {
+                                  fontSize: 'var(--font-meta-size, 10px)',
+                                  background: 'color-mix(in srgb, var(--accent) 18%, transparent)',
+                                  color: 'var(--accent)',
+                                }
+                              : {
+                                  fontSize: 'var(--font-meta-size, 10px)',
+                                  background: 'color-mix(in srgb, currentColor 8%, transparent)',
+                                  color: 'var(--text-muted)',
+                                }
+                          }
+                        >
+                          {f.data.wsr_status}
+                        </span>
+                      )}
                       {typeof count === 'number' && (
                         <span
                           className="shrink-0 font-mono px-1.5 py-0.5 rounded-full leading-none"
@@ -2420,42 +2868,49 @@ export default function SynolicWorkspaceShell() {
                     (l2.nav_key === 'app_home_portal' || l2.label === 'Home Workspace')
                   )
               );
+              const isRightAlignedL2 = (l2) =>
+                String(l2.l2_align || l2.data?.l2_align || l2.data?.align || '')
+                  .trim()
+                  .toLowerCase() === 'right';
+              const leftInternalL2 = visibleInternalL2.filter((l2) => !isRightAlignedL2(l2));
+              const rightInternalL2 = visibleInternalL2.filter(isRightAlignedL2);
               const showExternalDivider =
-                visibleInternalL2.length > 0 || (isApplyRoute && Boolean(applyWorkspaceSlug));
+                leftInternalL2.length > 0 || (isApplyRoute && Boolean(applyWorkspaceSlug));
+              const renderInternalL2Tab = (l2) => {
+                const isActive = activeL2?.id === l2.id;
+                const isHomePortalTab = l2.nav_key === 'app_home_portal' || l2.label === 'Home Workspace';
+                const tabLabel = isHomePortalTab && activeWorkspaceName ? activeWorkspaceName : l2.label;
+                const tabHref =
+                  isHomePortalTab && isApplyRoute && applyWorkspaceSlug
+                    ? `/apply/${applyWorkspaceSlug}`
+                    : scopeApplyHref(l2.href);
+                return (
+                  <Link
+                    key={l2.id}
+                    to={tabHref}
+                    className="px-3 py-1 rounded-md font-medium transition-all whitespace-nowrap shrink-0"
+                    style={
+                      isActive
+                        ? {
+                            fontSize: 'var(--font-l2-size, 14px)',
+                            fontWeight: 600,
+                            color: 'var(--accent)',
+                            background: 'var(--accent-soft)',
+                            border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
+                          }
+                        : {
+                            fontSize: 'var(--font-l2-size, 14px)',
+                            color: 'var(--text-secondary)',
+                          }
+                    }
+                  >
+                    {tabLabel}
+                  </Link>
+                );
+              };
               return (
                 <>
-                  {visibleInternalL2.map((l2) => {
-                    const isActive = activeL2?.id === l2.id;
-                    const isHomePortalTab = l2.nav_key === 'app_home_portal' || l2.label === 'Home Workspace';
-                    const tabLabel = isHomePortalTab && activeWorkspaceName ? activeWorkspaceName : l2.label;
-                    const tabHref =
-                      isHomePortalTab && isApplyRoute && applyWorkspaceSlug
-                        ? `/apply/${applyWorkspaceSlug}`
-                        : scopeApplyHref(l2.href);
-                    return (
-                      <Link
-                        key={l2.id}
-                        to={tabHref}
-                        className="px-3 py-1 rounded-md font-medium transition-all whitespace-nowrap"
-                        style={
-                          isActive
-                            ? {
-                                fontSize: 'var(--font-l2-size, 14px)',
-                                fontWeight: 600,
-                                color: 'var(--accent)',
-                                background: 'var(--accent-soft)',
-                                border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
-                              }
-                            : {
-                                fontSize: 'var(--font-l2-size, 14px)',
-                                color: 'var(--text-secondary)',
-                              }
-                        }
-                      >
-                        {tabLabel}
-                      </Link>
-                    );
-                  })}
+                  {leftInternalL2.map(renderInternalL2Tab)}
                   {externalL2Portals.length > 0 && (
                     <>
                       {showExternalDivider && (
@@ -2472,7 +2927,7 @@ export default function SynolicWorkspaceShell() {
                           target="_blank"
                           rel="noopener noreferrer"
                           title={portal.data?.portal_role ? `${portal.label} — ${portal.data.portal_role}` : portal.href}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-all whitespace-nowrap hover:opacity-85"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-all whitespace-nowrap shrink-0 hover:opacity-85"
                           style={{
                             fontSize: 'var(--font-l3-size, 13px)',
                             background: 'var(--bg-elevated)',
@@ -2485,6 +2940,20 @@ export default function SynolicWorkspaceShell() {
                         </a>
                       ))}
                     </>
+                  )}
+                  {rightInternalL2.length > 0 && (
+                    <div className="ml-auto pl-2 flex items-center gap-1 shrink-0">
+                      {(leftInternalL2.length > 0 ||
+                        externalL2Portals.length > 0 ||
+                        (isApplyRoute && Boolean(applyWorkspaceSlug))) && (
+                        <span
+                          className="h-4 w-px mr-1 shrink-0"
+                          style={{ background: 'var(--border)' }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      {rightInternalL2.map(renderInternalL2Tab)}
+                    </div>
                   )}
                 </>
               );
@@ -2621,17 +3090,36 @@ export default function SynolicWorkspaceShell() {
                       className="font-semibold truncate"
                       style={{ fontSize: 'var(--font-l4-size, 12px)' }}
                     >
-                      {isSettingsRoute ? activeSettingsBladeMeta.label : activeL3?.label || activeL2?.label || 'Filters'}
+                      {isSettingsRoute
+                        ? activeSettingsBladeMeta.label
+                        : isTaxFilingL3Active
+                        ? `${activeFilingYear} Filing`
+                        : isTaxByYearL3Active
+                        ? 'Tax Years'
+                        : activeL3?.label || activeL2?.label || 'Filters'}
                     </span>
-                    <button
-                      type="button"
-                      onClick={toggleL4}
-                      className="p-1 rounded cursor-pointer hover:opacity-80"
-                      style={{ color: 'var(--text-muted)' }}
-                      title="Collapse Filters pane"
-                    >
-                      <PanelLeftClose className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {isWsrL3Active && (
+                        <Link
+                          to={`${wsrBasePath}?wsr=new`}
+                          className="p-1 rounded cursor-pointer hover:opacity-80"
+                          style={{ color: 'var(--accent)' }}
+                          title="New Weekly Status Report"
+                          aria-label="New Weekly Status Report"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </Link>
+                      )}
+                      <button
+                        type="button"
+                        onClick={toggleL4}
+                        className="p-1 rounded cursor-pointer hover:opacity-80"
+                        style={{ color: 'var(--text-muted)' }}
+                        title="Collapse Filters pane"
+                      >
+                        <PanelLeftClose className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                   {renderL4BodyContent()}
                 </aside>
@@ -2657,7 +3145,7 @@ export default function SynolicWorkspaceShell() {
 
         {/* OFFICE-FLUSH CENTER CANVAS */}
         <main
-          className={`flex-1 min-w-0 min-h-0 flex flex-col overflow-auto rounded-none border-0 ${
+          className={`flex-1 min-w-0 min-h-0 flex flex-col overflow-auto rounded-none border-0 pb-[var(--mobile-bottom-bar-height,0px)] lg:pb-0 ${
             resizingPane ? 'pointer-events-none select-none' : ''
           }`}
           style={{ background: 'var(--bg-primary)' }}
@@ -2865,7 +3353,13 @@ export default function SynolicWorkspaceShell() {
               style={{ borderColor: 'var(--border)' }}
             >
               <span className="font-semibold truncate" style={{ fontSize: 'var(--font-l3-size, 13px)' }}>
-                {isSettingsRoute ? activeSettingsBladeMeta.label : activeL3?.label || activeL2?.label || 'Sections'}
+                {isSettingsRoute
+                  ? activeSettingsBladeMeta.label
+                  : isTaxFilingL3Active
+                  ? `${activeFilingYear} Filing`
+                  : isTaxByYearL3Active
+                  ? 'Tax Years'
+                  : activeL3?.label || activeL2?.label || 'Sections'}
               </span>
               <button
                 type="button"
@@ -2923,6 +3417,21 @@ export default function SynolicWorkspaceShell() {
             />
           </div>
         </div>
+      )}
+
+      {/* MOBILE BOTTOM ACTION BAR (Policy shell.mobile_bottom_action_bar) */}
+      {!navAccessDenied && (
+        <MobileBottomActionBar
+          items={mobileBottomItems}
+          activePath={location.pathname}
+          onNavigate={(href) => navigate(href)}
+          onOpenMore={() => {
+            setMobileNavOpen(true);
+            setMobileFilterOpen(false);
+          }}
+          breakpoint="lg"
+          ariaLabel="Mobile navigation"
+        />
       )}
 
       {/* 40px FOOTER STATUS BAR (Policy shell.footer_status_bar: canonical ShellFooterStatusBar from synolic.core/blueprints) */}

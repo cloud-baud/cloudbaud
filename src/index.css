@@ -2,11 +2,13 @@
 @import "synolic.core/typography.css";
 /* Shared UI comes ONLY from Synolic.Core (policy factory.components_from_synolic_only) */
 @source "../../Synolic.Core/lib/10-clients/web-app/src/components/blueprints";
+@source "../../Synolic.Core/lib/560-business-finance";
 
 @theme inline {
   --color-brand-primary: rgb(var(--tw-accent));
   --color-brand-accentFg: rgb(var(--tw-accent-fg));
   --color-brand-softAccent: var(--accent-soft);
+  --color-brand-bg: rgb(var(--tw-bg-primary));
   --color-brand-background: rgb(var(--tw-bg-primary));
   --color-brand-secondary: rgb(var(--tw-bg-secondary));
   --color-brand-surface: rgb(var(--tw-bg-surface));
@@ -18,6 +20,7 @@
   --color-status-ok: rgb(var(--tw-status-ok));
   --color-status-warn: rgb(var(--tw-status-warn));
   --color-status-error: rgb(var(--tw-status-error));
+  --color-status-err: rgb(var(--tw-status-error));
   --color-status-info: rgb(var(--tw-status-info));
 }
 

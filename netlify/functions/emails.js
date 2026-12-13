@@ -1,13 +1,32 @@
+/* global process */
 // Server-side /api/emails endpoint for the CloudBaud Unified Inbox (Netlify Functions v2 + Vite dev middleware).
-// Talks to Resend directly with the server-only RESEND_API_KEY. Every call requires a valid Hub session JWT.
+// Supports both Resend (default, with virtual @cloudbaud.com accounts in saas.entities) and
+// Hostinger Business Email (IMAP + SMTP via ?provider=hostinger).
+// Every call requires a valid Hub session JWT.
 //
-//   GET  /api/emails?action=list&type=inbox|sent&limit=N   -> { ok, emails: [...] }
-//   GET  /api/emails?action=get&id=...&type=inbox|sent     -> { ok, email: {...text, html} }
-//   POST /api/emails { action: 'send', to, subject, text, html?, inReplyTo?, from? } -> { ok, id }
+//   GET  /api/emails?action=providers
+//   GET  /api/emails?action=folders&provider=hostinger&mailbox=...
+//   GET  /api/emails?action=list&type=inbox|sent|trash&limit=N&provider=resend|hostinger&account=...&mailbox=...
+//   GET  /api/emails?action=get&id=...&type=inbox|sent|trash&provider=resend|hostinger&mailbox=...
+//   POST /api/emails { provider?, mailbox?, action: 'send'|'mark_read'|'mark_unread'|'flag'|'unflag'|'delete'|'move', ... }
+
+import {
+  getHostingerMessage,
+  listConfiguredHostingerMailboxes,
+  listHostingerFolders,
+  listHostingerMessages,
+  loadHostingerConnectorConfig,
+  moveOrDeleteHostingerMessages,
+  resolveMailboxCredentials,
+  sendHostingerMessage,
+  updateHostingerFlags,
+} from './_hostingerMailClient.js';
+import { loadEmailAccounts, visibleAccountsForCaller } from './email-accounts.js';
 
 const RESEND_API = 'https://api.resend.com';
 const ALLOWED_FROM_DOMAIN = 'cloudbaud.com';
 const DEFAULT_FROM = 'CloudBaud Team <team@cloudbaud.com>';
+const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
 
 function getHeader(headers, name) {
   if (!headers) return '';
@@ -21,8 +40,12 @@ function getHeader(headers, name) {
 
 function resolveEnv(env = process.env) {
   return {
+    appSlug: String(env.APP_SLUG || env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase(),
+    appDomain: String(env.APP_DOMAIN || env.VITE_APP_DOMAIN || ALLOWED_FROM_DOMAIN).trim().toLowerCase(),
     hubUrl: String(env.VITE_CLOUDBAUD_SUPABASE_HUB_URL || env.VITE_SUPABASE_HUB_URL || '').trim().replace(/\/$/, ''),
     hubKey: String(env.VITE_CLOUDBAUD_SUPABASE_HUB_PUBLISHABLE_KEY || env.VITE_SUPABASE_HUB_PUBLISHABLE_KEY || '').trim(),
+    spokeUrl: String(env.CLOUDBAUD_SUPABASE_SPOKE_URL || '').trim().replace(/\/$/, ''),
+    spokeKey: String(env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY || '').trim(),
     resendKey: String(env.RESEND_API_KEY || '').trim(),
   };
 }
@@ -38,7 +61,48 @@ async function verifyHubCaller(headers, cfg) {
   const user = await res.json();
   const email = String(user?.email || '').trim().toLowerCase();
   if (!email) return { ok: false, status: 401, error: 'Hub session user has no email.' };
-  return { ok: true, email };
+
+  let roles = [];
+  try {
+    const rpcRes = await fetch(`${cfg.hubUrl}/rest/v1/rpc/current_roles`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.hubKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Profile': 'udm',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_app_slug: cfg.appSlug }),
+    });
+    if (rpcRes.ok) {
+      const parsed = await rpcRes.json();
+      if (Array.isArray(parsed)) roles = parsed.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean);
+    }
+  } catch { /* fallback below */ }
+
+  if (roles.length === 0) {
+    if (email === `admin@${cfg.appDomain}`) roles = ['app_admin'];
+    else if (email === 'admin@synolic.tech') roles = ['sys_admin'];
+  }
+
+  return {
+    ok: true,
+    email,
+    roles,
+    isAdmin: roles.some((r) => ADMIN_ROLES.has(r)),
+  };
+}
+
+async function getSpokeAccountsForCaller(cfg, caller) {
+  if (!cfg.spokeUrl || !cfg.spokeKey) return { allActive: [], visible: [] };
+  try {
+    const loaded = await loadEmailAccounts(cfg, cfg.appSlug, cfg.appDomain);
+    const allActive = loaded.filter((a) => a.status === 'ACTIVE' && a.is_active !== false);
+    const visible = visibleAccountsForCaller(allActive, caller);
+    return { allActive, visible };
+  } catch {
+    return { allActive: [], visible: [] };
+  }
 }
 
 async function resend(cfg, path, init = {}) {
@@ -79,6 +143,17 @@ async function listAll(cfg, basePath, limit) {
 
 const toArray = (v) => (Array.isArray(v) ? v : v ? [v] : []);
 
+function bareEmail(raw) {
+  const s = String(raw || '').trim();
+  const match = s.match(/<([^>]+)>/);
+  return (match ? match[1] : s).trim().toLowerCase();
+}
+
+function addressesForAccount(acct) {
+  if (!acct) return [];
+  return [acct.address, ...(acct.aliases || [])].map((x) => String(x || '').trim().toLowerCase()).filter(Boolean);
+}
+
 // Resend returns both ISO strings and Postgres-style timestamps ("2026-12-08 21:38:06.334000+00").
 function toIso(raw) {
   if (!raw) return null;
@@ -109,68 +184,283 @@ function pickFrom(requested, callerEmail) {
   const candidates = [requested, callerEmail];
   for (const c of candidates) {
     const s = String(c || '').trim();
-    const addr = (s.match(/<([^>]+)>/)?.[1] || s).toLowerCase();
+    const addr = bareEmail(s);
     if (addr.endsWith(`@${ALLOWED_FROM_DOMAIN}`)) return s;
   }
   return DEFAULT_FROM;
 }
 
+function normalizeHostingerType(rawType) {
+  const t = String(rawType || 'inbox').trim().toLowerCase();
+  if (t === 'sent' || t === 'trash' || t === 'drafts' || t === 'spam') return t;
+  return 'inbox';
+}
+
 export async function handleEmailsRequest({ method, url, headers, body, env = process.env }) {
   const cfg = resolveEnv(env);
   if (!cfg.hubUrl || !cfg.hubKey) return { status: 500, body: { ok: false, error: 'Hub credentials are not configured on the server.' } };
-  if (!cfg.resendKey) return { status: 500, body: { ok: false, error: 'RESEND_API_KEY is not configured on the server.' } };
 
   const caller = await verifyHubCaller(headers, cfg);
   if (!caller.ok) return { status: caller.status, body: { ok: false, error: caller.error } };
 
   const parsed = new URL(url || '/api/emails', 'http://localhost');
   const upper = String(method || 'GET').toUpperCase();
+  const input = body && typeof body === 'object' ? body : {};
+  const provider = String(
+    upper === 'GET'
+      ? parsed.searchParams.get('provider') || 'resend'
+      : input.provider || parsed.searchParams.get('provider') || 'resend'
+  ).trim().toLowerCase();
 
   try {
     if (upper === 'GET') {
-      const action = parsed.searchParams.get('action') || 'list';
+      const action = String(parsed.searchParams.get('action') || 'list').trim().toLowerCase();
+
+      if (action === 'providers') {
+        const [connectorCfg, spokeAccounts] = await Promise.all([
+          loadHostingerConnectorConfig(env),
+          getSpokeAccountsForCaller(cfg, caller),
+        ]);
+        const hostingerMeta = listConfiguredHostingerMailboxes(env, connectorCfg);
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            providers: [
+              {
+                id: 'resend',
+                label: 'Resend',
+                configured: Boolean(cfg.resendKey),
+                mailboxes: ['cloudbaud.com'],
+                accounts: spokeAccounts.visible.map((a) => ({
+                  id: a.id,
+                  address: a.address,
+                  display_name: a.display_name,
+                  account_type: a.account_type,
+                  aliases: a.aliases || [],
+                  status: a.status,
+                })),
+              },
+              {
+                id: 'hostinger',
+                label: 'Hostinger Email',
+                configured: hostingerMeta.configured,
+                defaultMailbox: hostingerMeta.defaultMailbox,
+                mailboxes: hostingerMeta.mailboxes,
+              },
+            ],
+          },
+        };
+      }
+
+      if (provider === 'hostinger') {
+        const requestedMailbox = parsed.searchParams.get('mailbox') || '';
+        const connectorCfg = await loadHostingerConnectorConfig(env);
+        const creds = resolveMailboxCredentials(env, connectorCfg, requestedMailbox);
+        const type = normalizeHostingerType(parsed.searchParams.get('type'));
+        const folder = parsed.searchParams.get('folder') || '';
+
+        if (action === 'folders') {
+          const folders = await listHostingerFolders(creds);
+          return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, folders } };
+        }
+
+        if (action === 'list') {
+          const limit = Math.min(Math.max(Number(parsed.searchParams.get('limit') || 100), 1), 250);
+          const result = await listHostingerMessages(creds, { type, folder, limit });
+          return {
+            status: 200,
+            body: { ok: true, provider: 'hostinger', mailbox: creds.email, type, folder: result.folder, emails: result.emails },
+          };
+        }
+
+        if (action === 'get') {
+          const id = String(parsed.searchParams.get('id') || '').trim();
+          if (!/^\d{1,12}$/.test(id)) return { status: 400, body: { ok: false, error: 'Valid numeric Hostinger message UID is required.' } };
+          const markSeenParam = parsed.searchParams.get('markSeen');
+          const markSeen = markSeenParam === null ? true : markSeenParam !== '0' && markSeenParam !== 'false';
+          const email = await getHostingerMessage(creds, { uid: id, type, folder, markSeen });
+          return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, email } };
+        }
+
+        return { status: 400, body: { ok: false, error: `Unknown Hostinger GET action: ${action}` } };
+      }
+
+      if (provider !== 'resend') {
+        return { status: 400, body: { ok: false, error: `Unknown email provider: ${provider}` } };
+      }
+      if (!cfg.resendKey) return { status: 500, body: { ok: false, error: 'RESEND_API_KEY is not configured on the server.' } };
+
       const type = parsed.searchParams.get('type') === 'sent' ? 'sent' : 'inbox';
       const base = type === 'sent' ? '/emails' : '/emails/receiving';
       const direction = type === 'sent' ? 'outbound' : 'inbound';
 
       if (action === 'list') {
         const limit = Math.min(Math.max(Number(parsed.searchParams.get('limit') || 200), 1), 1000);
+        const requestedAccountRaw = String(parsed.searchParams.get('account') || '').trim();
+        const requestedAccount = requestedAccountRaw && requestedAccountRaw.toLowerCase() !== 'all'
+          ? bareEmail(requestedAccountRaw)
+          : '';
+
+        const { allActive, visible } = await getSpokeAccountsForCaller(cfg, caller);
+
+        let targetSet = null;
+        if (requestedAccount) {
+          const matchVisible = visible.find((a) => addressesForAccount(a).includes(requestedAccount));
+          if (!caller.isAdmin && !matchVisible) {
+            return { status: 403, body: { ok: false, error: `You do not have access to account ${requestedAccount}.` } };
+          }
+          const matchAny = matchVisible || allActive.find((a) => addressesForAccount(a).includes(requestedAccount));
+          targetSet = new Set(matchAny ? addressesForAccount(matchAny) : [requestedAccount]);
+        } else if (!caller.isAdmin && visible.length > 0) {
+          targetSet = new Set(visible.flatMap((a) => addressesForAccount(a)));
+        }
+
         const rows = await listAll(cfg, base, limit);
-        return { status: 200, body: { ok: true, type, emails: rows.map((m) => normalize(m, direction)) } };
+        let emails = rows.map((m) => normalize(m, direction));
+        if (targetSet) {
+          emails = emails.filter((m) => {
+            if (direction === 'outbound') {
+              return targetSet.has(bareEmail(m.from));
+            }
+            const recipients = [...(m.to || []), ...(m.cc || [])].map(bareEmail);
+            return recipients.some((addr) => targetSet.has(addr));
+          });
+        }
+
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            provider: 'resend',
+            ...(requestedAccount ? { account: requestedAccount } : {}),
+            type,
+            emails,
+          },
+        };
       }
 
       if (action === 'get') {
         const id = String(parsed.searchParams.get('id') || '').trim();
         if (!/^[0-9a-zA-Z-]{8,64}$/.test(id)) return { status: 400, body: { ok: false, error: 'Valid id is required.' } };
         const m = await resend(cfg, `${base}/${encodeURIComponent(id)}`);
-        return { status: 200, body: { ok: true, email: normalize(m, direction) } };
+        return { status: 200, body: { ok: true, provider: 'resend', email: normalize(m, direction) } };
       }
 
       return { status: 400, body: { ok: false, error: `Unknown action: ${action}` } };
     }
 
     if (upper === 'POST') {
-      const input = body && typeof body === 'object' ? body : {};
-      if (input.action !== 'send') return { status: 400, body: { ok: false, error: `Unknown action: ${input.action}` } };
+      const action = String(input.action || '').trim().toLowerCase();
+
+      if (provider === 'hostinger') {
+        const connectorCfg = await loadHostingerConnectorConfig(env);
+        const creds = resolveMailboxCredentials(env, connectorCfg, input.mailbox || '');
+        const type = normalizeHostingerType(input.type);
+        const folder = String(input.folder || '').trim();
+
+        if (action === 'send') {
+          const sent = await sendHostingerMessage(creds, {
+            to: input.to,
+            cc: input.cc,
+            bcc: input.bcc,
+            subject: input.subject,
+            text: input.text,
+            html: input.html,
+            inReplyTo: input.inReplyTo,
+            attachments: input.attachments,
+          });
+          return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, id: sent.id, from: sent.from } };
+        }
+
+        if (action === 'mark_read' || action === 'mark_unread' || action === 'flag' || action === 'unflag') {
+          const result = await updateHostingerFlags(creds, {
+            ids: input.ids,
+            type,
+            folder,
+            ...(action === 'mark_read' ? { seen: true } : {}),
+            ...(action === 'mark_unread' ? { seen: false } : {}),
+            ...(action === 'flag' ? { flagged: true } : {}),
+            ...(action === 'unflag' ? { flagged: false } : {}),
+          });
+          return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, ...result } };
+        }
+
+        if (action === 'delete' || action === 'move') {
+          const result = await moveOrDeleteHostingerMessages(creds, {
+            ids: input.ids,
+            type,
+            folder,
+            action,
+            targetFolder: input.targetFolder || '',
+          });
+          return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, ...result } };
+        }
+
+        return { status: 400, body: { ok: false, error: `Unknown Hostinger POST action: ${action}` } };
+      }
+
+      if (provider !== 'resend') {
+        return { status: 400, body: { ok: false, error: `Unknown email provider: ${provider}` } };
+      }
+      if (!cfg.resendKey) return { status: 500, body: { ok: false, error: 'RESEND_API_KEY is not configured on the server.' } };
+
+      if (action !== 'send') return { status: 400, body: { ok: false, error: `Unknown action: ${input.action}` } };
       const to = toArray(input.to).map((s) => String(s).trim()).filter(Boolean);
       const cc = toArray(input.cc).map((s) => String(s).trim()).filter(Boolean);
-      const text = String(input.text || '').trim();
-      if (!to.length || !text) return { status: 400, body: { ok: false, error: '`to` and `text` are required.' } };
+      const rawText = String(input.text || '').trim();
+      if (!to.length || !rawText) return { status: 400, body: { ok: false, error: '`to` and `text` are required.' } };
+
+      const { allActive, visible } = await getSpokeAccountsForCaller(cfg, caller);
+      const requestedFromBare = input.from ? bareEmail(input.from) : '';
+      if (requestedFromBare && !requestedFromBare.endsWith(`@${ALLOWED_FROM_DOMAIN}`)) {
+        return { status: 400, body: { ok: false, error: `From address must use @${ALLOWED_FROM_DOMAIN}.` } };
+      }
+      if (requestedFromBare && !caller.isAdmin && visible.length > 0) {
+        const allowed = visible.some((a) => addressesForAccount(a).includes(requestedFromBare));
+        if (!allowed) {
+          return { status: 403, body: { ok: false, error: `You do not have permission to send as ${requestedFromBare}.` } };
+        }
+      }
+
+      let fromHeader = pickFrom(input.from, caller.email);
+      const bareSending = bareEmail(fromHeader);
+      const matchedAccount =
+        visible.find((a) => addressesForAccount(a).includes(bareSending)) ||
+        (caller.isAdmin ? allActive.find((a) => addressesForAccount(a).includes(bareSending)) : null) ||
+        null;
+
+      if (matchedAccount) {
+        if (!String(input.from || '').includes('<') && matchedAccount.display_name) {
+          fromHeader = `${matchedAccount.display_name.replace(/"/g, '')} <${bareSending}>`;
+        }
+      }
+
+      let finalText = rawText;
+      if (matchedAccount?.signature && !rawText.endsWith(matchedAccount.signature)) {
+        finalText = `${rawText}\n\n--\n${matchedAccount.signature}`;
+      }
 
       const inReplyTo = input.inReplyTo ? String(input.inReplyTo).trim() : '';
+      const replyToAddress = bareSending.endsWith(`@${ALLOWED_FROM_DOMAIN}`)
+        ? bareSending
+        : caller.email.endsWith(`@${ALLOWED_FROM_DOMAIN}`)
+        ? caller.email
+        : undefined;
+
       const payload = {
-        from: pickFrom(input.from, caller.email),
+        from: fromHeader,
         to,
         ...(cc.length ? { cc } : {}),
         subject: String(input.subject || '(no subject)').slice(0, 900),
-        text,
+        text: finalText,
         ...(input.html ? { html: String(input.html) } : {}),
         ...(Array.isArray(input.attachments) && input.attachments.length ? { attachments: input.attachments } : {}),
-        reply_to: caller.email.endsWith(`@${ALLOWED_FROM_DOMAIN}`) ? caller.email : undefined,
+        ...(replyToAddress ? { reply_to: replyToAddress } : {}),
         ...(inReplyTo ? { headers: { 'In-Reply-To': inReplyTo, References: inReplyTo } } : {}),
       };
       const sent = await resend(cfg, '/emails', { method: 'POST', body: JSON.stringify(payload) });
-      return { status: 200, body: { ok: true, id: sent?.id || null, from: payload.from } };
+      return { status: 200, body: { ok: true, provider: 'resend', id: sent?.id || null, from: payload.from } };
     }
 
     return { status: 405, body: { ok: false, error: `Method ${upper} not allowed.` } };

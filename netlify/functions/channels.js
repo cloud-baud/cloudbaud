@@ -11,6 +11,11 @@
 //     for "Test connection".
 
 import crypto from 'crypto';
+import {
+  listConfiguredHostingerMailboxes,
+  resolveMailboxCredentials,
+  testHostingerImapSmtp,
+} from './_hostingerMailClient.js';
 
 const ENTITY_TYPE = 'channel_connector';
 const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
@@ -35,6 +40,29 @@ export const CHANNEL_CATALOG = [
           { key: 'reply_to', label: 'Reply-to', type: 'email' },
         ],
         secrets: [{ key: 'api_key', label: 'API key', env: 'RESEND_API_KEY' }],
+        testable: true,
+      },
+      {
+        key: 'hostinger',
+        label: 'Hostinger Email (IMAP / SMTP + hPanel Admin)',
+        description: 'Hostinger Business Email via IMAP/SMTP plus hPanel mailbox, alias & forwarder management.',
+        docsUrl: 'https://developers.hostinger.com',
+        fields: [
+          { key: 'username', label: 'Default mailbox (email)', type: 'email', required: true, placeholder: 'team@cloudbaud.com' },
+          { key: 'from_name', label: 'From name', type: 'text', placeholder: 'CloudBaud' },
+          { key: 'domain', label: 'Domain', type: 'text', placeholder: 'cloudbaud.com' },
+          { key: 'imap_host', label: 'IMAP host', type: 'text', required: true, default: 'imap.hostinger.com' },
+          { key: 'imap_port', label: 'IMAP port', type: 'number', default: 993 },
+          { key: 'smtp_host', label: 'SMTP host', type: 'text', required: true, default: 'smtp.hostinger.com' },
+          { key: 'smtp_port', label: 'SMTP port', type: 'number', default: 465 },
+          { key: 'smtp_security', label: 'SMTP security', type: 'select', options: ['ssl', 'starttls'], default: 'ssl' },
+          { key: 'mailboxes', label: 'Additional mailboxes (comma-separated)', type: 'text', placeholder: 'team@cloudbaud.com, info@cloudbaud.com' },
+        ],
+        secrets: [
+          { key: 'api_token', label: 'Hostinger hPanel API token', env: 'HOSTINGER_API_TOKEN', optional: true },
+          { key: 'email_password', label: 'Default mailbox password', env: 'HOSTINGER_EMAIL_PASSWORD', optional: true },
+          { key: 'mailbox_credentials', label: 'Multi-mailbox password map (JSON)', env: 'HOSTINGER_MAILBOX_CREDENTIALS_JSON', optional: true },
+        ],
         testable: true,
       },
       {
@@ -450,6 +478,59 @@ async function runProviderTest(channelKey, providerKey, config, env) {
       const r = await call('https://api.resend.com/domains', { headers: { Authorization: `Bearer ${s('RESEND_API_KEY')}` } });
       const domains = Array.isArray(r.json?.data) ? r.json.data.map((d) => `${d.name} (${d.status})`) : [];
       return { ...r, message: r.passed ? `Authenticated. Domains: ${domains.join(', ') || 'none'}` : 'Resend rejected the API key.' };
+    }
+    case 'email.hostinger': {
+      const apiToken = s('HOSTINGER_API_TOKEN');
+      const connectorCfg = {
+        ...config,
+        mailboxes: String(config.mailboxes || '')
+          .split(/[\s,;]+/)
+          .map((x) => x.trim().toLowerCase())
+          .filter((x) => x.includes('@')),
+      };
+      const mbMeta = listConfiguredHostingerMailboxes(env, connectorCfg);
+      if (!apiToken && !mbMeta.configured) {
+        return {
+          passed: false,
+          message: 'Set HOSTINGER_API_TOKEN and/or HOSTINGER_EMAIL_PASSWORD in server env.',
+        };
+      }
+
+      const parts = [];
+      let allPassed = true;
+      let httpStatus = null;
+
+      if (apiToken) {
+        const r = await call('https://developers.hostinger.com/api/mail/v1/orders', {
+          headers: { Authorization: `Bearer ${apiToken}`, Accept: 'application/json' },
+        });
+        httpStatus = r.httpStatus;
+        if (r.passed) {
+          const orders = Array.isArray(r.json) ? r.json : Array.isArray(r.json?.data) ? r.json.data : [];
+          parts.push(`hPanel API OK (${orders.length} mail order${orders.length === 1 ? '' : 's'})`);
+        } else {
+          allPassed = false;
+          parts.push(`hPanel API failed (HTTP ${r.httpStatus})`);
+        }
+      }
+
+      if (mbMeta.configured) {
+        try {
+          const creds = resolveMailboxCredentials(env, connectorCfg);
+          const probe = await testHostingerImapSmtp(creds);
+          if (probe.imapOk && probe.smtpOk) {
+            parts.push(`IMAP OK (${probe.folderCount} folders) · SMTP OK (${creds.email})`);
+          } else {
+            allPassed = false;
+            parts.push(probe.error || 'IMAP/SMTP test failed');
+          }
+        } catch (err) {
+          allPassed = false;
+          parts.push(err?.message || 'IMAP/SMTP credential error');
+        }
+      }
+
+      return { passed: allPassed, httpStatus, message: parts.join(' · ') };
     }
     case 'email.sendgrid': {
       const r = await call('https://api.sendgrid.com/v3/scopes', { headers: { Authorization: `Bearer ${s('SENDGRID_API_KEY')}` } });

@@ -519,7 +519,7 @@
 
     async function hydratePresetsFromScreenEntity() {
       try {
-        const res = await fetch('/api/entities?entity_type=screen&slug=component-mobile-shell&publicRead=1&limit=1', {
+        const res = await fetch('/api/entities?entity_type=screen&slug=component-mobile-shell&limit=1', {
           credentials: 'omit',
           cache: 'no-store',
         });
@@ -545,6 +545,7 @@
         if (keys.length === 0) return;
         for (const k of Object.keys(PRESETS)) delete PRESETS[k];
         Object.assign(PRESETS, nextPresets);
+        document.documentElement.dataset.screenPresetSource = 'supabase:component-mobile-shell';
         if (!PRESETS[state.preset]) state.preset = keys[0];
         renderPresetButtons();
         render();

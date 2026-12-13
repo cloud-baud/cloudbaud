@@ -740,7 +740,7 @@ export default function FinanceThreePane() {
               className="h-6 px-2.5 rounded border text-xs font-medium cursor-pointer"
               style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
             >
-              Indian Expenses &amp; GST (BharatBooks)
+              Indian Expenses &amp; GST (Synolic.in)
             </button>
           </div>
         </div>

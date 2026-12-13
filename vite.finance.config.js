@@ -7,8 +7,6 @@ import { fileURLToPath } from 'url';
 import { handleTaxYearsRequest } from './netlify/functions/tax-years.js';
 import { handleEntitiesRequest } from './netlify/functions/entities.js';
 import { handleFinanceRequest } from './netlify/functions/finance.js';
-import { handleCloudBaudBankFeedRequest } from './netlify/functions/bank-feeds.js';
-import { handleCloudBaudBankFeedWebhook } from './netlify/functions/bank-feeds-webhook.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -222,7 +220,8 @@ function cloudbaudFinanceTaxYearsPlugin(env) {
             for await (const chunk of req) chunks.push(chunk);
             rawBody = Buffer.concat(chunks).toString('utf8');
           }
-          const result = await handleCloudBaudBankFeedWebhook({
+          const mod = await server.ssrLoadModule('/netlify/functions/bank-feeds-webhook.js');
+          const result = await mod.handleCloudBaudBankFeedWebhook({
             method: req.method,
             url: `/api/finance/bank-feeds/webhook${req.url === '/' ? '' : req.url}`,
             headers: req.headers,
@@ -250,7 +249,8 @@ function cloudbaudFinanceTaxYearsPlugin(env) {
             const raw = Buffer.concat(chunks).toString('utf8');
             if (raw.trim()) body = JSON.parse(raw);
           }
-          const result = await handleCloudBaudBankFeedRequest({
+          const mod = await server.ssrLoadModule('/netlify/functions/bank-feeds.js');
+          const result = await mod.handleCloudBaudBankFeedRequest({
             method: req.method,
             url: `/api/finance/bank-feeds${req.url === '/' ? '' : req.url}`,
             headers: req.headers,
@@ -325,6 +325,7 @@ export default defineConfig(({ mode }) => {
       { find: '@/shared', replacement: path.resolve(__dirname, 'src/shared') },
       { find: /^synolic\.core\/blueprints$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/blueprints.ts') },
       { find: /^synolic\.core\/finance$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/finance.ts') },
+      { find: /^synolic\.core\/finance-server$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/finance-server.ts') },
       { find: /^synolic\.core\/ai$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/ai.ts') },
       { find: /^synolic\.core\/auth$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/auth.ts') },
       { find: /^synolic\.core\/footer$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/footer.ts') },
@@ -337,7 +338,10 @@ export default defineConfig(({ mode }) => {
     ],
     extensions: ['.js', '.jsx', '.ts', '.tsx', '.json'],
   },
-  optimizeDeps: { exclude: [] },
+  optimizeDeps: { exclude: ['synolic.core', '@synolic/core'] },
+  ssr: {
+    noExternal: ['synolic.core', '@synolic/core'],
+  },
   server: { 
     port: 17118, 
     strictPort: true, 

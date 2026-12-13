@@ -87,8 +87,6 @@ export const TAX_DOCUMENTS_BY_YEAR = {
 
 export default function SupportingDocsViewerPane({
   year = 2022,
-  years,
-  onYearChange,
   selectedCat,
   selectedDoc,
   setSelectedDoc,
@@ -394,7 +392,7 @@ export default function SupportingDocsViewerPane({
           ) : (
             <div className="flex items-center gap-2">
               <ListChecks className="size-4 text-blue-400" />
-              <span className="font-bold text-sm tracking-tight">Checklist Panel</span>
+              <span className="font-bold text-sm tracking-tight">Checklist</span>
               <span className="text-[10px] text-blue-300 bg-blue-500/10 px-2 py-0.5 rounded border border-blue-500/20 font-mono">
                 {year}
               </span>
@@ -588,8 +586,7 @@ export default function SupportingDocsViewerPane({
         ) : (
           <TaxChecklist
             year={year}
-            years={years}
-            onYearChange={onYearChange}
+            compact
             availableDocs={allAvailableDocs}
             onViewDocument={handleOpenDoc}
             onTriggerUpload={(item) => triggerUpload({ id: item.id, name: `${item.label}.pdf`, category: item.label })}

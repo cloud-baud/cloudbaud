@@ -19,6 +19,12 @@ const Header = () => {
   const { user } = useAuth();
   const { resolvedTheme } = useTheme();
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+
+  useEffect(() => {
+    const onOpenMobileMenu = () => setIsMenuOpen((prev) => !prev);
+    window.addEventListener('open-mobile-menu', onOpenMobileMenu);
+    return () => window.removeEventListener('open-mobile-menu', onOpenMobileMenu);
+  }, []);
   const [industries, setIndustries] = useState([]);
   const [services, setServices] = useState([
     { name: 'Data Engineering', href: '/capabilities/data-engineering' },

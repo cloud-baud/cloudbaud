@@ -1,7 +1,7 @@
 // Server-side /api/nav endpoint for CloudBaud (Netlify Functions v2 + Vite dev middleware)
 // Policies: nav.source_is_primitives, nav.every_item_requires_landing_page, security.api_routes_hub_auth_required,
 // security.sysadmin_no_business_data, preserve_existing_content, events.immutable_append_only,
-// perf.workspace_switch_and_api_hydration.
+// perf.workspace_switch_and_api_hydration, workspace.cross_app_transparency.
 
 import crypto from 'crypto';
 
@@ -71,6 +71,7 @@ function resolveEnv(env = process.env) {
       .trim()
       .replace(/\/$/, ''),
     hubKey: String(env.VITE_CLOUDBAUD_SUPABASE_HUB_PUBLISHABLE_KEY || env.VITE_SUPABASE_HUB_PUBLISHABLE_KEY || '').trim(),
+    hubServiceKey: String(env.CLOUDBAUD_SUPABASE_HUB_SERVICE_ROLE_KEY || env.SUPABASE_HUB_SERVICE_ROLE_KEY || '').trim(),
     spokeUrl: String(env.CLOUDBAUD_SUPABASE_SPOKE_URL || '')
       .trim()
       .replace(/\/$/, ''),
@@ -78,19 +79,36 @@ function resolveEnv(env = process.env) {
   };
 }
 
-function spokeHeaders(spokeKey, write = false) {
-  return {
-    apikey: spokeKey,
-    Authorization: `Bearer ${spokeKey}`,
-    'Accept-Profile': 'saas',
-    ...(write
-      ? {
-          'Content-Profile': 'saas',
-          'Content-Type': 'application/json',
-          Prefer: 'return=representation',
-        }
-      : {}),
+function hubServiceHeaders(hubServiceKey, write = false) {
+  const headers = {
+    apikey: hubServiceKey,
+    'Accept-Profile': 'udm',
   };
+  if (!String(hubServiceKey || '').startsWith('sb_secret_')) {
+    headers.Authorization = `Bearer ${hubServiceKey}`;
+  }
+  if (write) {
+    headers['Content-Profile'] = 'udm';
+    headers['Content-Type'] = 'application/json';
+    headers.Prefer = 'return=representation';
+  }
+  return headers;
+}
+
+function spokeHeaders(spokeKey, write = false) {
+  const headers = {
+    apikey: spokeKey,
+    'Accept-Profile': 'saas',
+  };
+  if (!String(spokeKey || '').startsWith('sb_secret_')) {
+    headers.Authorization = `Bearer ${spokeKey}`;
+  }
+  if (write) {
+    headers['Content-Profile'] = 'saas';
+    headers['Content-Type'] = 'application/json';
+    headers.Prefer = 'return=representation';
+  }
+  return headers;
 }
 
 function extractBearerToken(headers) {
@@ -265,7 +283,79 @@ async function fetchTargetAppRoles(cfg, token, targetAppSlug) {
   }
 }
 
-async function fetchWorkspaceMembership(cfg, caller, workspaceSlug) {
+async function fetchHubWorkspaceMembership(cfg, caller, workspaceSlug, targetAppSlug = null) {
+  const empty = { isMember: false, access: null, roles: [], allowedApps: null };
+  const wsSlug = String(workspaceSlug || '').trim().toLowerCase();
+  if (!cfg.hubUrl || !cfg.hubServiceKey || !wsSlug || !caller?.email) return empty;
+  try {
+    const h = hubServiceHeaders(cfg.hubServiceKey, false);
+    const [acctRes, wsRes] = await Promise.all([
+      fetch(`${cfg.hubUrl}/rest/v1/entities?entity_type=eq.account&is_active=eq.true&select=id,slug,data`, { headers: h }),
+      fetch(
+        `${cfg.hubUrl}/rest/v1/entities?app_slug=eq.synolic-hub&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&select=id,slug,data&limit=1`,
+        { headers: h }
+      ),
+    ]);
+    if (!acctRes.ok || !wsRes.ok) return empty;
+    const accounts = (await acctRes.json()) || [];
+    const acct = accounts.find(
+      (a) =>
+        String(a?.data?.email || '').trim().toLowerCase() === caller.email ||
+        (caller.userId && String(a?.data?.user_id || '') === String(caller.userId))
+    );
+    const ws = ((await wsRes.json()) || [])[0] || null;
+    if (!acct?.id || !ws?.id) return empty;
+
+    const relRes = await fetch(
+      `${cfg.hubUrl}/rest/v1/relationships?app_slug=eq.synolic-hub&from_entity_id=eq.${encodeURIComponent(acct.id)}&to_entity_id=eq.${encodeURIComponent(ws.id)}&relationship_type=eq.member_of&is_active=eq.true&select=id,metadata`,
+      { headers: h }
+    );
+    if (!relRes.ok) return empty;
+    const rels = (await relRes.json()) || [];
+    if (!Array.isArray(rels) || rels.length === 0) return empty;
+
+    const matchApps = [APP_SLUG, targetAppSlug]
+      .map((x) => String(x || '').trim().toLowerCase())
+      .filter(Boolean);
+
+    let access = null;
+    const roleList = [];
+    let matchedAnyEdge = false;
+    for (const r of rels) {
+      const meta = r?.metadata && typeof r.metadata === 'object' ? r.metadata : {};
+      const allowedApps = Array.isArray(meta.allowed_apps)
+        ? meta.allowed_apps.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+        : [];
+      if (allowedApps.length > 0 && !allowedApps.some((a) => matchApps.includes(a))) {
+        continue;
+      }
+      matchedAnyEdge = true;
+      const edgeAccess = String(meta.access || 'member').trim().toLowerCase();
+      if (access !== 'owner') access = edgeAccess;
+      if (typeof meta.role === 'string') {
+        const clean = meta.role.trim().toLowerCase();
+        if (clean && SLUG_RE.test(clean)) roleList.push(clean);
+      }
+      if (Array.isArray(meta.roles)) {
+        for (const item of meta.roles) {
+          const clean = String(item || '').trim().toLowerCase();
+          if (clean && SLUG_RE.test(clean)) roleList.push(clean);
+        }
+      }
+    }
+    if (!matchedAnyEdge) return empty;
+    return {
+      isMember: true,
+      access: access || 'member',
+      roles: [...new Set(roleList)],
+      allowedApps: null,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+async function fetchSpokeWorkspaceMembership(cfg, caller, workspaceSlug) {
   const empty = { isMember: false, access: null, roles: [] };
   const wsSlug = String(workspaceSlug || '').trim().toLowerCase();
   if (!wsSlug || (!caller?.email && !caller?.userId)) return empty;
@@ -325,6 +415,20 @@ async function fetchWorkspaceMembership(cfg, caller, workspaceSlug) {
   } catch {
     return empty;
   }
+}
+
+async function fetchWorkspaceMembership(cfg, caller, workspaceSlug, targetAppSlug = null) {
+  const [spokeMem, hubMem] = await Promise.all([
+    fetchSpokeWorkspaceMembership(cfg, caller, workspaceSlug),
+    fetchHubWorkspaceMembership(cfg, caller, workspaceSlug, targetAppSlug),
+  ]);
+  const isMember = Boolean(spokeMem.isMember || hubMem.isMember);
+  const access =
+    spokeMem.access === 'owner' || hubMem.access === 'owner'
+      ? 'owner'
+      : spokeMem.access || hubMem.access || null;
+  const roles = [...new Set([...(spokeMem.roles || []), ...(hubMem.roles || [])])];
+  return { isMember, access, roles };
 }
 
 async function resolveViewAs(headers, cfg, caller, { isolatedContext = null } = {}) {
@@ -648,7 +752,7 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
       const token = extractBearerToken(headers);
       const [targetAppRoles, wsMembership] = await Promise.all([
         fetchTargetAppRoles(cfg, token, targetAppSlug),
-        fetchWorkspaceMembership(cfg, caller, activeWorkspace),
+        fetchWorkspaceMembership(cfg, caller, activeWorkspace, targetAppSlug),
       ]);
       isolatedRoles = [...new Set([...targetAppRoles, ...(wsMembership?.roles || [])])];
       if (isolatedRoles.length === 0) {

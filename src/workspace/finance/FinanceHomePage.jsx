@@ -34,8 +34,8 @@ import './FinanceHomePage.css';
 const LAYOUT_STORAGE_KEY = 'cloudbaud_finance_home_layout';
 
 const LAYOUT_OPTIONS = [
-  { id: 'notion-home', label: '1 · Notion Home' },
-  { id: 'teamspace', label: '2 · Teamspace Hub' },
+  { id: 'overview', label: '1 · Overview' },
+  { id: 'hub', label: '2 · Workspace Hub' },
   { id: 'cockpit', label: '3 · Executive Cockpit' },
 ];
 
@@ -61,9 +61,9 @@ const FINANCE_KEYWORDS = [
 
 function normalizeLayoutId(raw) {
   const s = String(raw || '').trim().toLowerCase();
-  if (s === '2' || s === 'teamspace') return 'teamspace';
+  if (s === '2' || s === 'teamspace' || s === 'hub') return 'hub';
   if (s === '3' || s === 'cockpit') return 'cockpit';
-  return 'notion-home';
+  return 'overview';
 }
 
 function readSavedLayout(searchParams) {
@@ -75,7 +75,7 @@ function readSavedLayout(searchParams) {
   } catch {
     // ignore storage access errors
   }
-  return 'notion-home';
+  return 'overview';
 }
 
 function isDoneStatus(status) {
@@ -957,8 +957,8 @@ export default function FinanceHomePage() {
     );
   };
 
-  /* ── LAYOUT 1: NOTION HOME ───────────────────────────────────────────── */
-  const renderNotionHome = () => (
+  /* ── LAYOUT 1: OVERVIEW ─────────────────────────────────────────────── */
+  const renderOverview = () => (
     <div className="max-w-4xl mx-auto py-4 space-y-8">
       <section className="text-center space-y-3.5">
         <div className="space-y-1">
@@ -1136,8 +1136,8 @@ export default function FinanceHomePage() {
     </div>
   );
 
-  /* ── LAYOUT 2: TEAMSPACE HUB ─────────────────────────────────────────── */
-  const renderTeamspaceHub = () => (
+  /* ── LAYOUT 2: WORKSPACE HUB ─────────────────────────────────────────── */
+  const renderWorkspaceHub = () => (
     <div className="max-w-5xl mx-auto py-2 space-y-6">
       <section className="fh-surface rounded-2xl overflow-hidden">
         <div className="h-20 fh-hero-wash" />
@@ -1152,7 +1152,7 @@ export default function FinanceHomePage() {
                   {financeHub?.label || 'Finance'}
                 </h1>
                 <span className="px-2 py-0.5 rounded-full text-xs font-medium fh-tag-accent">
-                  {isViewingAs ? 'Shared view' : 'Teamspace hub'}
+                  {isViewingAs ? 'Shared view' : 'Workspace hub'}
                 </span>
               </div>
               <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
@@ -1573,6 +1573,18 @@ export default function FinanceHomePage() {
             <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
+
+          <Link
+            to={
+              detectedWorkspace
+                ? `/collaboration/${detectedWorkspace}/finance/accounting/expenses`
+                : '/collaboration/finance/accounting/expenses'
+            }
+            className="h-7 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1"
+            style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
+          >
+            <span>Indian Books (Synolic.in)</span>
+          </Link>
         </div>
       </div>
 
@@ -1590,10 +1602,10 @@ export default function FinanceHomePage() {
 
       {/* Container-Responsive Center Canvas */}
       <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-4 fh-canvas">
-        {layoutId === 'notion-home'
-          ? renderNotionHome()
-          : layoutId === 'teamspace'
-            ? renderTeamspaceHub()
+        {layoutId === 'overview'
+          ? renderOverview()
+          : layoutId === 'hub'
+            ? renderWorkspaceHub()
             : renderCockpit()}
       </div>
     </div>

@@ -278,7 +278,7 @@ export default function Form1040ReturnPane({
       formCode: '1040',
       number: 'Form 1040',
       title: 'U.S. Individual Income Tax Return',
-      cpaStatus: amounts.rules.verifyIrsPub ? 'Projected IRS Rules' : 'Reviewed by David Ramsey',
+      cpaStatus: amounts.rules.verifyIrsPub ? 'Projected IRS Rules' : 'Reviewed by David Rumsey CPA',
       lines: [
         { lineNo: '1a', label: 'Line 1a — Total amount from Form(s) W-2, box 1', value: amounts.w2Wages, cat: 'W2 Wages', namedCellPrefix: 'W2_WAGES' },
         { lineNo: '2b', label: 'Line 2b — Taxable interest (Schedule B)', value: amounts.taxableInterest, cat: '1099-DIV/INT', namedCellPrefix: 'INC_1099_INT' },
@@ -422,7 +422,7 @@ export default function Form1040ReturnPane({
       formCode: 'SCHC',
       number: 'Schedule C',
       title: 'Profit or Loss From Business (CloudBaud LLC)',
-      cpaStatus: 'Reviewed by David Ramsey',
+      cpaStatus: 'Reviewed by David Rumsey CPA',
       lines: [
         { lineNo: '1', label: `Line 1 — Gross receipts or sales (${amounts.rules.nonemployeeCompForm} / Direct revenue)`, value: amounts.cloudbaud, cat: 'CloudBaud LLC', namedCellPrefix: 'CLOUDBAUD_GROSS' },
         { lineNo: '7', label: 'Line 7 — Gross income', value: amounts.cloudbaud, isTotal: true, namedCellPrefix: 'CLOUDBAUD_GROSS' },
@@ -478,7 +478,7 @@ export default function Form1040ReturnPane({
       formCode: '8995',
       number: 'Form 8995',
       title: 'Qualified Business Income (QBI) Deduction Simplified Computation',
-      cpaStatus: amounts.rules.qbiActive ? 'Reviewed by David Ramsey' : 'Pre-TCJA (N/A for 2017)',
+      cpaStatus: amounts.rules.qbiActive ? 'Reviewed by David Rumsey CPA' : 'Pre-TCJA (N/A for 2017)',
       lines: [
         { lineNo: '1i', label: 'Line 1(i) — CloudBaud LLC Qualified Business Income', value: amounts.rules.qbiActive ? Math.max(0, amounts.scheduleCNet) : 0 },
         { lineNo: '2', label: 'Line 2 — Total qualified business income', value: amounts.rules.qbiActive ? Math.max(0, amounts.scheduleCNet) : 0 },

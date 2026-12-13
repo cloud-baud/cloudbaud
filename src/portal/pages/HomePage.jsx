@@ -7,7 +7,7 @@ import { Button } from '@/shared/ui/button';
 import { useTheme } from 'next-themes';
 import { useContent } from '@/context/ContentContext';
 import SEO from '@/components/common/SEO';
-import { AutoFitSection } from 'synolic.core/blueprints';
+import { AutoFitSection, ResponsiveCopy } from 'synolic.core/blueprints';
 import TechnologyStack from '@/components/common/TechnologyStack';
 import TrustedBy from '@/components/home/TrustedBy';
 
@@ -73,27 +73,37 @@ const HomePage = () => {
     {
       icon: Activity,
       title: 'Platform Operations',
-      description: 'Ensuring 99.9% availability for mission-critical Databricks environments through proactive monitoring and RCA.'
+      mobileTitle: 'Operations',
+      description: 'Ensuring 99.9% availability for mission-critical Databricks environments through proactive monitoring and RCA.',
+      mobileDescription: '99.9% Databricks uptime & monitoring.'
     },
     {
       icon: TrendingUp,
       title: 'Cost & Performance',
-      description: 'Optimizing cluster configurations and Spark jobs to reduce TCO while maximizing throughput.'
+      mobileTitle: 'Cost & Speed',
+      description: 'Optimizing cluster configurations and Spark jobs to reduce TCO while maximizing throughput.',
+      mobileDescription: 'Faster Spark jobs with lower cloud TCO.'
     },
     {
       icon: Shield,
       title: 'Security & Governance',
-      description: 'Implementing Unity Catalog for robust access control, lineage, and compliance in healthcare data.'
+      mobileTitle: 'Governance',
+      description: 'Implementing Unity Catalog for robust access control, lineage, and compliance in healthcare data.',
+      mobileDescription: 'Unity Catalog access, lineage & compliance.'
     },
     {
       icon: Terminal,
       title: 'Developer Enablement',
-      description: 'Building CI/CD pipelines (Terraform) and tooling to empower data engineering teams.'
+      mobileTitle: 'Dev Enablement',
+      description: 'Building CI/CD pipelines (Terraform) and tooling to empower data engineering teams.',
+      mobileDescription: 'Terraform CI/CD and engineering tooling.'
     },
     {
       icon: Database,
       title: 'Healthcare Intelligence',
-      description: 'Expert handling of healthcare insurance feeds, claims data, and regulatory compliance requirements.'
+      mobileTitle: 'Healthcare Data',
+      description: 'Expert handling of healthcare insurance feeds, claims data, and regulatory compliance requirements.',
+      mobileDescription: 'Compliant claims & insurance data feeds.'
     }
   ];
 
@@ -134,14 +144,40 @@ const HomePage = () => {
 
         <AutoFitSection fitHeight topOffsetPx={72} minScale={0.5} className="w-full relative z-10">
         <div className="max-w-5xl mx-auto w-full relative z-10 flex flex-col items-center">
-          <h1 className="text-3xl sm:text-5xl md:text-6xl lg:text-7xl font-bold mb-5 sm:mb-6 leading-tight text-foreground break-words animate-in fade-in slide-in-from-bottom-8 duration-700 delay-100">
-            Architecting <span className="text-brand-blue drop-shadow-[0_0_8px_rgba(0,210,255,0.5)]">Mission-Critical</span> Data Platforms
+          <h1 className="text-[28px] sm:text-5xl md:text-6xl lg:text-7xl font-bold mb-4 sm:mb-6 leading-[1.15] sm:leading-tight text-foreground break-words animate-in fade-in slide-in-from-bottom-8 duration-700 delay-100">
+            <ResponsiveCopy
+              as="span"
+              desktop={
+                <>
+                  Architecting <span className="text-brand-blue drop-shadow-[0_0_8px_rgba(0,210,255,0.5)]">Mission-Critical</span> Data Platforms
+                </>
+              }
+              mobile={
+                <>
+                  <span className="text-brand-blue drop-shadow-[0_0_8px_rgba(0,210,255,0.5)] block">Mission-Critical</span>
+                  <span className="block">Data Platforms</span>
+                </>
+              }
+            />
           </h1>
 
-          <p className="text-base sm:text-xl md:text-2xl text-slate-600 dark:text-slate-300 mb-7 sm:mb-10 leading-relaxed max-w-3xl mx-auto animate-in fade-in slide-in-from-bottom-8 duration-700 delay-200">
-            Balancing operational excellence, governance, and developer enablement on Azure Databricks.
-            <br className="hidden sm:inline" />
-            <span className="text-sm sm:text-base text-slate-500 dark:text-slate-400 mt-2 block">Specializing in Healthcare Data & Insurance Feeds.</span>
+          <p className="text-[15px] sm:text-xl md:text-2xl text-slate-600 dark:text-slate-300 mb-6 sm:mb-10 leading-snug sm:leading-relaxed max-w-3xl mx-auto animate-in fade-in slide-in-from-bottom-8 duration-700 delay-200">
+            <ResponsiveCopy
+              as="span"
+              desktop={
+                <>
+                  Balancing operational excellence, governance, and developer enablement on Azure Databricks.
+                  <br className="hidden sm:inline" />
+                  <span className="text-sm sm:text-base text-slate-500 dark:text-slate-400 mt-2 block">Specializing in Healthcare Data &amp; Insurance Feeds.</span>
+                </>
+              }
+              mobile={
+                <>
+                  Azure Databricks governance &amp; delivery
+                  <span className="text-sm text-slate-500 dark:text-slate-400 mt-1 block">for Healthcare &amp; Insurance platforms.</span>
+                </>
+              }
+            />
           </p>
 
           <div className="w-full sm:w-auto flex flex-col sm:flex-row gap-3 sm:gap-4 justify-center animate-in fade-in slide-in-from-bottom-8 duration-700 delay-300 mb-8 sm:mb-12">
@@ -151,7 +187,7 @@ const HomePage = () => {
               className="w-full sm:w-auto h-auto bg-brand-blue hover:bg-brand-blue/80 text-black px-6 py-3.5 sm:px-8 sm:py-5 text-base sm:text-lg rounded-lg shadow-lg shadow-brand-blue/20 transition-all font-bold"
             >
               <Link to="/contact">
-                Start Your Transformation
+                <ResponsiveCopy as="span" desktop="Start Your Transformation" mobile="Get Started" />
                 <ArrowRight className="ml-2 h-5 w-5" />
               </Link>
             </Button>
@@ -161,7 +197,9 @@ const HomePage = () => {
               size="lg"
               className="w-full sm:w-auto h-auto border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-white/5 px-6 py-3.5 sm:px-8 sm:py-5 text-base sm:text-lg rounded-lg transition-all"
             >
-              <Link to="/capabilities">Platform Expertise</Link>
+              <Link to="/capabilities">
+                <ResponsiveCopy as="span" desktop="Platform Expertise" mobile="Capabilities" />
+              </Link>
             </Button>
           </div>
 
@@ -289,12 +327,15 @@ const HomePage = () => {
         <div className="max-w-7xl mx-auto">
           <div className="text-center mb-10 sm:mb-16">
             <h2 className="text-2xl sm:text-4xl md:text-5xl font-bold text-foreground mb-4 sm:mb-6 font-serif">
-              Core Responsibilities
+              <ResponsiveCopy as="span" desktop="Core Responsibilities" mobile="What We Deliver" />
             </h2>
             <div className="w-20 h-1 bg-brand-aqua mx-auto mb-6 sm:mb-8 shadow-[0_0_10px_rgba(41,255,126,0.5)]"></div>
-            <p className="text-slate-600 dark:text-slate-300 text-base sm:text-xl max-w-2xl mx-auto">
-              Delivering stability and innovation across the entire data platform lifecycle.
-            </p>
+            <ResponsiveCopy
+              as="p"
+              className="text-slate-600 dark:text-slate-300 text-base sm:text-xl max-w-2xl mx-auto"
+              desktop="Delivering stability and innovation across the entire data platform lifecycle."
+              mobile="Reliability and speed across your data stack."
+            />
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 lg:gap-10">
@@ -307,11 +348,15 @@ const HomePage = () => {
                   <service.icon className="h-6 w-6 sm:h-7 sm:w-7 text-brand-blue" />
                 </div>
                 <h3 className="text-xl sm:text-2xl font-bold text-foreground mb-2.5 sm:mb-4">
-                  {service.title}
+                  <ResponsiveCopy as="span" desktop={service.title} mobile={service.mobileTitle} />
                 </h3>
-                <p className="text-slate-600 dark:text-slate-400 leading-relaxed text-sm sm:text-lg">
-                  {service.description}
-                </p>
+                <ResponsiveCopy
+                  as="p"
+                  className="text-slate-600 dark:text-slate-400 leading-relaxed text-sm sm:text-lg"
+                  desktop={service.description}
+                  mobile={service.mobileDescription}
+                  expandable
+                />
               </div>
             ))}
           </div>
@@ -331,11 +376,26 @@ const HomePage = () => {
         <AutoFitSection fitHeight topOffsetPx={72} minScale={0.58} className="w-full">
         <div className="max-w-4xl mx-auto text-center">
           <h2 className="text-2xl sm:text-4xl md:text-5xl font-bold text-foreground mb-6 sm:mb-8 leading-tight">
-            Ready to build the future of <br className="hidden sm:inline" /><span className="text-brand-aqua underline decoration-brand-blue/50 underline-offset-8">your business?</span>
+            <ResponsiveCopy
+              as="span"
+              desktop={
+                <>
+                  Ready to build the future of <br className="hidden sm:inline" /><span className="text-brand-aqua underline decoration-brand-blue/50 underline-offset-8">your business?</span>
+                </>
+              }
+              mobile={
+                <>
+                  Ready to scale <span className="text-brand-aqua">your platform?</span>
+                </>
+              }
+            />
           </h2>
-          <p className="text-base sm:text-xl text-slate-600 dark:text-slate-300 mb-8 sm:mb-12 max-w-2xl mx-auto">
-            Contact us today to discuss your vision and learn how our engineering prowess can turn it into reality.
-          </p>
+          <ResponsiveCopy
+            as="p"
+            className="text-base sm:text-xl text-slate-600 dark:text-slate-300 mb-8 sm:mb-12 max-w-2xl mx-auto"
+            desktop="Contact us today to discuss your vision and learn how our engineering prowess can turn it into reality."
+            mobile="Talk to our engineers about your roadmap."
+          />
           <div className="w-full sm:w-auto flex flex-col sm:flex-row gap-3 sm:gap-6 justify-center">
             <Button
               asChild
@@ -343,7 +403,7 @@ const HomePage = () => {
               className="w-full sm:w-auto h-auto bg-brand-blue hover:bg-brand-blue/80 text-black px-6 py-4 sm:px-10 sm:py-6 text-base sm:text-xl rounded-lg shadow-xl shadow-brand-blue/20 font-bold"
             >
               <Link to="/contact">
-                Get in Touch
+                <ResponsiveCopy as="span" desktop="Get in Touch" mobile="Contact Us" />
                 <ArrowRight className="ml-2 h-5 w-5 sm:h-6 sm:w-6" />
               </Link>
             </Button>
@@ -353,7 +413,9 @@ const HomePage = () => {
               size="lg"
               className="w-full sm:w-auto h-auto border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-white/5 px-6 py-4 sm:px-10 sm:py-6 text-base sm:text-xl rounded-lg font-bold transition-all"
             >
-              <Link to="/about">Our Company</Link>
+              <Link to="/about">
+                <ResponsiveCopy as="span" desktop="Our Company" mobile="About" />
+              </Link>
             </Button>
           </div>
         </div>

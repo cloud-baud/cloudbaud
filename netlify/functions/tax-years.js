@@ -7,7 +7,7 @@ import crypto from 'crypto';
 const APP_SLUG = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
 const APP_DOMAIN = String(process.env.APP_DOMAIN || process.env.VITE_APP_DOMAIN || 'cloudbaud.com').trim().toLowerCase();
 const ENTITY_TYPE = 'tax_year';
-export const DEFAULT_TAX_YEARS = [2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017];
+export const DEFAULT_TAX_YEARS = [2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function getHeader(headers, name) {
@@ -206,16 +206,17 @@ async function appendSpokeTaxYearEvent(cfg, eventType, actor, entityId, entitySl
 }
 
 async function mirrorTaxYearNavItem(cfg, year, nowIso) {
+  const taxRoles = ['app_admin', 'sys_admin', 'client_admin', 'accountant', 'cpa_external'];
   try {
-    // 1. Locate existing Finance -> Tax Filings L3 nav_item first (falling back to legacy l3_fin_taxes / app_taxes)
+    // 1. Locate existing Finance -> By Year (1040) L3 nav_item first
     const lookupRes = await fetch(
-      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${APP_SLUG}&entity_type=eq.nav_item&is_active=eq.true&or=(slug.eq.l3_fin_tax_filings,data->>nav_key.eq.l3_fin_tax_filings,slug.eq.l3_fin_taxes,data->>nav_key.eq.l3_fin_taxes,slug.eq.shell-l3-tax-years,slug.eq.l3_taxes)&select=id,slug,data&limit=5`,
+      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${APP_SLUG}&entity_type=eq.nav_item&is_active=eq.true&or=(slug.eq.l3_fin_tax_by_year,data->>nav_key.eq.l3_fin_tax_by_year,slug.eq.l3_fin_tax_workbench,data->>nav_key.eq.l3_fin_tax_workbench,slug.eq.l3_fin_tax_filings,data->>nav_key.eq.l3_fin_tax_filings)&select=id,slug,data&limit=5`,
       { headers: spokeHeaders(cfg.spokeKey, false) }
     );
     const l3Rows = lookupRes.ok ? await lookupRes.json().catch(() => []) : [];
     const l3List = Array.isArray(l3Rows) ? l3Rows : [];
     let l3Taxes =
-      l3List.find((r) => r.slug === 'l3_fin_tax_filings' || r.data?.nav_key === 'l3_fin_tax_filings') ||
+      l3List.find((r) => r.slug === 'l3_fin_tax_by_year' || r.data?.nav_key === 'l3_fin_tax_by_year') ||
       l3List[0] ||
       null;
 
@@ -239,21 +240,21 @@ async function mirrorTaxYearNavItem(cfg, year, nowIso) {
           body: JSON.stringify({
             app_slug: APP_SLUG,
             entity_type: 'nav_item',
-            slug: 'l3_fin_tax_filings',
-            name: 'Tax Filings',
+            slug: 'l3_fin_tax_by_year',
+            name: 'By Year',
             parent_id: l2Parent.id,
             status: 'ACTIVE',
             is_active: true,
             data: {
               kind: 'left_nav_item',
-              nav_key: 'l3_fin_tax_filings',
-              slug: 'filings',
-              label: 'Tax Filings',
+              nav_key: 'l3_fin_tax_by_year',
+              slug: 'by-year',
+              label: 'By Year',
               level: 3,
-              rank: 10,
-              roles: ['app_admin', 'sys_admin', 'client_admin'],
+              rank: 30,
+              roles: taxRoles,
               parent_id: l2Key,
-              landing_page: '/finance/taxes/filings',
+              landing_page: '/finance/taxes/by-year',
             },
             updated_at: nowIso,
           }),
@@ -276,7 +277,7 @@ async function mirrorTaxYearNavItem(cfg, year, nowIso) {
                   metadata: {
                     kind: 'nav_contains',
                     parent_nav_key: l2Key,
-                    child_nav_key: 'l3_fin_tax_filings',
+                    child_nav_key: 'l3_fin_tax_by_year',
                     level: 3,
                     app_domain: APP_DOMAIN,
                   },
@@ -309,10 +310,10 @@ async function mirrorTaxYearNavItem(cfg, year, nowIso) {
           slug: String(year),
           label: String(year),
           level: 4,
-          rank: 3000 - year,
-          roles: ['app_admin', 'sys_admin', 'client_admin'],
+          rank: 3000 - Number(year),
+          roles: taxRoles,
           parent_id: l3NavKey,
-          landing_page: `/finance/taxes/filings?year=${year}`,
+          landing_page: `/finance/taxes/by-year?years=${year}`,
         },
         updated_at: nowIso,
       }),

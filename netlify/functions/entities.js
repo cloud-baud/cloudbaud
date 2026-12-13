@@ -2,7 +2,7 @@
 // Policies: only_four_primitives, canonical_plural_primitives, db.no_public_schema,
 // security.api_routes_hub_auth_required, preserve_existing_content, events.immutable_append_only,
 // idempotency_must_be_synolic_level, workspace.strict_boundary_isolation,
-// data.no_noop_writes_and_create_update_semantics.
+// workspace.cross_app_transparency, data.no_noop_writes_and_create_update_semantics.
 
 import crypto from 'crypto';
 import {
@@ -35,6 +35,10 @@ const PUBLIC_READ_ENTITY_TYPES = new Set([
   'naics_code',
   'job_application',
   'candidate_profile',
+]);
+const PUBLIC_READ_SCREEN_SLUGS = new Set([
+  'component-topbar-brand',
+  'component-mobile-shell',
 ]);
 const PUBLIC_WRITE_ENTITY_TYPES = new Set(['calendar_event']);
 const PUBLIC_EVENT_TYPES = new Set([
@@ -195,10 +199,99 @@ async function resolveIsolatedWorkspaceAccess(cfg, headers, caller, membership, 
 }
 
 /**
- * Resolves workspace memberships for a caller via saas.relationships (member_of -> workspace).
+ * Resolves cross-app workspace memberships from Synolic Hub (udm.relationships member_of -> synolic-hub workspace).
+ */
+async function fetchHubMemberWorkspaces(cfg, appSlug, caller) {
+  const empty = { all: [], owned: [], accessBySlug: new Map(), rolesBySlug: new Map() };
+  if (!cfg.hubUrl || !cfg.hubServiceKey || !caller?.email) return empty;
+  try {
+    const h = hubServiceHeaders(cfg.hubServiceKey, false);
+    const acctRes = await fetch(
+      `${cfg.hubUrl}/rest/v1/entities?entity_type=eq.account&is_active=eq.true&select=id,slug,data`,
+      { headers: h }
+    );
+    if (!acctRes.ok) return empty;
+    const accounts = (await acctRes.json()) || [];
+    const acct = accounts.find(
+      (a) =>
+        String(a?.data?.email || '').trim().toLowerCase() === caller.email ||
+        (caller.userId && String(a?.data?.user_id || '') === String(caller.userId))
+    );
+    if (!acct?.id) return empty;
+
+    const [relRes, wsRes] = await Promise.all([
+      fetch(
+        `${cfg.hubUrl}/rest/v1/relationships?app_slug=eq.synolic-hub&from_entity_id=eq.${encodeURIComponent(acct.id)}&relationship_type=eq.member_of&is_active=eq.true&select=to_entity_id,metadata`,
+        { headers: h }
+      ),
+      fetch(
+        `${cfg.hubUrl}/rest/v1/entities?app_slug=eq.synolic-hub&entity_type=eq.workspace&is_active=eq.true&select=id,slug,data`,
+        { headers: h }
+      ),
+    ]);
+    if (!relRes.ok || !wsRes.ok) return empty;
+    const rels = (await relRes.json()) || [];
+    const workspaces = (await wsRes.json()) || [];
+    const wsById = new Map(workspaces.map((w) => [w.id, w]));
+
+    const all = [];
+    const owned = [];
+    const accessBySlug = new Map();
+    const rolesBySlug = new Map();
+    const cleanApp = String(appSlug || '').trim().toLowerCase();
+
+    for (const r of rels) {
+      const ws = wsById.get(r?.to_entity_id);
+      const slug = String(ws?.slug || '').trim().toLowerCase();
+      if (!slug) continue;
+
+      const meta = r?.metadata && typeof r.metadata === 'object' ? r.metadata : {};
+      const allowedApps = Array.isArray(meta.allowed_apps)
+        ? meta.allowed_apps.map((x) => String(x || '').trim().toLowerCase()).filter(Boolean)
+        : [];
+      const mountedApps = Array.isArray(ws?.data?.mounted_apps)
+        ? ws.data.mounted_apps.map((m) => String(m?.app_slug || m || '').trim().toLowerCase()).filter(Boolean)
+        : [];
+      const targetApp = String(ws?.data?.target_app_slug || '').trim().toLowerCase();
+
+      const appMatches =
+        allowedApps.length > 0
+          ? allowedApps.includes(cleanApp) || (targetApp && allowedApps.includes(targetApp))
+          : mountedApps.length === 0 || mountedApps.includes(cleanApp);
+      if (!appMatches) continue;
+
+      if (!all.includes(slug)) all.push(slug);
+      const access = String(meta.access || 'member').trim().toLowerCase();
+      if (accessBySlug.get(slug) !== 'owner') {
+        accessBySlug.set(slug, access);
+      }
+      if (access === 'owner' && !owned.includes(slug)) owned.push(slug);
+
+      const list = rolesBySlug.get(slug) || [];
+      if (typeof meta.role === 'string') {
+        const clean = meta.role.trim().toLowerCase();
+        if (clean && SLUG_RE.test(clean) && !list.includes(clean)) list.push(clean);
+      }
+      if (Array.isArray(meta.roles)) {
+        for (const item of meta.roles) {
+          const clean = String(item || '').trim().toLowerCase();
+          if (clean && SLUG_RE.test(clean) && !list.includes(clean)) list.push(clean);
+        }
+      }
+      rolesBySlug.set(slug, list);
+    }
+
+    return { all, owned, accessBySlug, rolesBySlug };
+  } catch {
+    return empty;
+  }
+}
+
+/**
+ * Resolves workspace memberships for a caller via Spoke saas.relationships + Hub udm.relationships (member_of -> workspace).
  * Returns { all: string[], owned: string[], accessBySlug: Map<string, string>, rolesBySlug: Map<string, string[]> }.
  */
-async function resolveMemberWorkspaces(cfg, appSlug, caller) {
+async function resolveSpokeMemberWorkspaces(cfg, appSlug, caller) {
   const empty = { all: [], owned: [], accessBySlug: new Map(), rolesBySlug: new Map() };
   if (!caller?.email && !caller?.userId) return empty;
   try {
@@ -269,6 +362,24 @@ async function resolveMemberWorkspaces(cfg, appSlug, caller) {
   } catch {
     return empty;
   }
+}
+
+async function resolveMemberWorkspaces(cfg, appSlug, caller) {
+  const [spokeMem, hubMem] = await Promise.all([
+    resolveSpokeMemberWorkspaces(cfg, appSlug, caller),
+    fetchHubMemberWorkspaces(cfg, appSlug, caller),
+  ]);
+  const all = [...new Set([...(spokeMem.all || []), ...(hubMem.all || [])])];
+  const owned = [...new Set([...(spokeMem.owned || []), ...(hubMem.owned || [])])];
+  const accessBySlug = new Map(spokeMem.accessBySlug);
+  for (const [slug, acc] of hubMem.accessBySlug.entries()) {
+    if (accessBySlug.get(slug) !== 'owner') accessBySlug.set(slug, acc);
+  }
+  const rolesBySlug = new Map(spokeMem.rolesBySlug);
+  for (const [slug, rList] of hubMem.rolesBySlug.entries()) {
+    rolesBySlug.set(slug, [...new Set([...(rolesBySlug.get(slug) || []), ...(rList || [])])]);
+  }
+  return { all, owned, accessBySlug, rolesBySlug };
 }
 
 function resolveViewAs(headers, caller, membership, { isolatedAccess = null } = {}) {
@@ -506,6 +617,7 @@ function resolveEnv(env = process.env) {
       .trim()
       .replace(/\/$/, ''),
     hubKey: String(env.VITE_CLOUDBAUD_SUPABASE_HUB_PUBLISHABLE_KEY || env.VITE_SUPABASE_HUB_PUBLISHABLE_KEY || '').trim(),
+    hubServiceKey: String(env.CLOUDBAUD_SUPABASE_HUB_SERVICE_ROLE_KEY || env.SUPABASE_HUB_SERVICE_ROLE_KEY || '').trim(),
     spokeUrl: String(env.CLOUDBAUD_SUPABASE_SPOKE_URL || '')
       .trim()
       .replace(/\/$/, ''),
@@ -513,19 +625,36 @@ function resolveEnv(env = process.env) {
   };
 }
 
-function spokeHeaders(spokeKey, write = false, prefer = 'return=representation') {
-  return {
-    apikey: spokeKey,
-    Authorization: `Bearer ${spokeKey}`,
-    'Accept-Profile': 'saas',
-    ...(write
-      ? {
-          'Content-Profile': 'saas',
-          'Content-Type': 'application/json',
-          Prefer: prefer,
-        }
-      : {}),
+function hubServiceHeaders(hubServiceKey, write = false, prefer = 'return=representation') {
+  const headers = {
+    apikey: hubServiceKey,
+    'Accept-Profile': 'udm',
   };
+  if (!String(hubServiceKey || '').startsWith('sb_secret_')) {
+    headers.Authorization = `Bearer ${hubServiceKey}`;
+  }
+  if (write) {
+    headers['Content-Profile'] = 'udm';
+    headers['Content-Type'] = 'application/json';
+    headers.Prefer = prefer;
+  }
+  return headers;
+}
+
+function spokeHeaders(spokeKey, write = false, prefer = 'return=representation') {
+  const headers = {
+    apikey: spokeKey,
+    'Accept-Profile': 'saas',
+  };
+  if (!String(spokeKey || '').startsWith('sb_secret_')) {
+    headers.Authorization = `Bearer ${spokeKey}`;
+  }
+  if (write) {
+    headers['Content-Profile'] = 'saas';
+    headers['Content-Type'] = 'application/json';
+    headers.Prefer = prefer;
+  }
+  return headers;
 }
 
 function sha256Prefix32(raw) {
@@ -813,6 +942,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
 
       const items = [];
       const seenKey = new Set();
+      const itemByKey = new Map();
       for (const rel of rels) {
         const ent = entityById.get(rel.from_entity_id);
         const email = String(ent?.data?.email || rel.metadata?.email || '').trim().toLowerCase();
@@ -825,14 +955,85 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         if (!dedupeKey || seenKey.has(dedupeKey)) continue;
         seenKey.add(dedupeKey);
         const access = String(rel.metadata?.access || (rel.relationship_type === 'invited_to' ? 'invited' : 'member')).toLowerCase();
-        items.push({
+        const allowedApps = Array.isArray(rel.metadata?.allowed_apps) ? rel.metadata.allowed_apps : undefined;
+        const invitedFromApp = rel.metadata?.invited_from_app || undefined;
+        const memberItem = {
           id: ent?.id || rel.from_entity_id,
           name: displayName,
           email: includeEmail ? email : undefined,
           access,
           role: String(rel.metadata?.role || ent?.data?.role || access),
           status: rel.relationship_type === 'invited_to' ? 'INVITED' : String(ent?.status || 'ACTIVE'),
-        });
+          ...(allowedApps ? { allowed_apps: allowedApps } : {}),
+          ...(invitedFromApp ? { invited_from_app: invitedFromApp } : {}),
+        };
+        items.push(memberItem);
+        itemByKey.set(dedupeKey, memberItem);
+      }
+
+      // Merge canonical Hub workspace collaborators (synolic-hub workspace member_of / invited_to)
+      if (cfg.hubUrl && cfg.hubServiceKey) {
+        try {
+          const h = hubServiceHeaders(cfg.hubServiceKey, false);
+          const hubWsRes = await fetch(
+            `${cfg.hubUrl}/rest/v1/entities?app_slug=eq.synolic-hub&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&select=id&limit=1`,
+            { headers: h }
+          );
+          const hubWs = hubWsRes.ok ? ((await hubWsRes.json()) || [])[0] : null;
+          if (hubWs?.id) {
+            const hubRelRes = await fetch(
+              `${cfg.hubUrl}/rest/v1/relationships?app_slug=eq.synolic-hub&to_entity_id=eq.${encodeURIComponent(hubWs.id)}&relationship_type=in.(member_of,invited_to)&is_active=eq.true&select=from_entity_id,relationship_type,metadata`,
+              { headers: h }
+            );
+            const hubRels = hubRelRes.ok ? ((await hubRelRes.json()) || []) : [];
+            const hubMemberIds = [...new Set(hubRels.map((r) => r.from_entity_id).filter(Boolean))];
+            const hubEntById = new Map();
+            if (hubMemberIds.length > 0) {
+              const hubEntRes = await fetch(
+                `${cfg.hubUrl}/rest/v1/entities?id=in.(${hubMemberIds.join(',')})&is_active=eq.true&select=id,entity_type,slug,name,status,data`,
+                { headers: h }
+              );
+              if (hubEntRes.ok) {
+                for (const e of (await hubEntRes.json()) || []) hubEntById.set(e.id, e);
+              }
+            }
+            for (const rel of hubRels) {
+              const ent = hubEntById.get(rel.from_entity_id);
+              const email = String(ent?.data?.email || rel.metadata?.email || '').trim().toLowerCase();
+              const dedupeKey = email || ent?.id || rel.from_entity_id;
+              if (!dedupeKey) continue;
+              const allowedApps = Array.isArray(rel.metadata?.allowed_apps) ? rel.metadata.allowed_apps : undefined;
+              const invitedFromApp = rel.metadata?.invited_from_app || undefined;
+              const existingItem = itemByKey.get(dedupeKey);
+              if (existingItem) {
+                if (allowedApps && !existingItem.allowed_apps) existingItem.allowed_apps = allowedApps;
+                if (invitedFromApp && !existingItem.invited_from_app) existingItem.invited_from_app = invitedFromApp;
+                continue;
+              }
+              seenKey.add(dedupeKey);
+              const rawName = String(ent?.data?.full_name || ent?.data?.display_name || ent?.name || email || '').trim();
+              const displayName =
+                !includeEmail && rawName.includes('@')
+                  ? rawName.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
+                  : rawName || 'Workspace Member';
+              const access = String(rel.metadata?.access || (rel.relationship_type === 'invited_to' ? 'invited' : 'member')).toLowerCase();
+              const memberItem = {
+                id: ent?.id || rel.from_entity_id,
+                name: displayName,
+                email: includeEmail ? email : undefined,
+                access,
+                role: String(rel.metadata?.workspace_role || rel.metadata?.role || ent?.data?.role || access),
+                status: rel.relationship_type === 'invited_to' ? 'INVITED' : String(ent?.status || 'ACTIVE'),
+                ...(allowedApps ? { allowed_apps: allowedApps } : {}),
+                ...(invitedFromApp ? { invited_from_app: invitedFromApp } : {}),
+              };
+              items.push(memberItem);
+              itemByKey.set(dedupeKey, memberItem);
+            }
+          }
+        } catch {
+          // Non-blocking Hub collaborator merge
+        }
       }
 
       // Also include pending invite entities strictly scoped to this workspace slug
@@ -1587,7 +1788,10 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
           ? headerWsRaw
           : null;
 
-    const isPublicRead = PUBLIC_READ_ENTITY_TYPES.has(entityType);
+    const requestedSlug = String(parsedUrl.searchParams.get('slug') || '').trim();
+    const isPublicRead =
+      PUBLIC_READ_ENTITY_TYPES.has(entityType) ||
+      (entityType === 'screen' && PUBLIC_READ_SCREEN_SLUGS.has(requestedSlug));
     let caller = null;
     let viewAs = null;
     let effectiveIsAdmin = false;
@@ -1685,17 +1889,42 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
 
     let items = (await res.json()) || [];
     if (entityType === 'workspace' && !isPublicRead) {
+      let hubWsBySlug = new Map();
+      if (cfg.hubUrl && cfg.hubServiceKey) {
+        try {
+          const hubWsRes = await fetch(
+            `${cfg.hubUrl}/rest/v1/entities?app_slug=eq.synolic-hub&entity_type=eq.workspace&is_active=eq.true&select=slug,data&limit=200`,
+            { headers: hubServiceHeaders(cfg.hubServiceKey, false) }
+          );
+          if (hubWsRes.ok) {
+            for (const hw of (await hubWsRes.json()) || []) {
+              const s = String(hw?.slug || '').trim().toLowerCase();
+              if (s) hubWsBySlug.set(s, hw);
+            }
+          }
+        } catch {
+          // Non-blocking Hub workspace manifest enrichment
+        }
+      }
       const wsSet = !effectiveIsAdmin && Array.isArray(allowedWorkspaces) ? new Set(allowedWorkspaces) : null;
       const evaluated = await Promise.all(
         items.map(async (row) => {
           const wsSlug = String(row.slug || '').trim().toLowerCase();
+          const hubManifest = hubWsBySlug.get(wsSlug)?.data || {};
+          const mergedData = {
+            ...(row.data || {}),
+            ...(!row.data?.workspace_uid && hubManifest.workspace_uid ? { workspace_uid: hubManifest.workspace_uid } : {}),
+            ...(!row.data?.mounted_apps && hubManifest.mounted_apps ? { mounted_apps: hubManifest.mounted_apps } : {}),
+            ...(!row.data?.subject_asset_refs && hubManifest.subject_asset_refs ? { subject_asset_refs: hubManifest.subject_asset_refs } : {}),
+            ...(!row.data?.custodian_app_slug && hubManifest.custodian_app_slug ? { custodian_app_slug: hubManifest.custodian_app_slug } : {}),
+          };
           if (isIsolatedWorkspace(row)) {
             const iso = await resolveIsolatedWorkspaceAccess(cfg, headers, caller, membership, row);
             if (!iso.hasAccess) return null;
             return {
               ...row,
               data: {
-                ...(row.data || {}),
+                ...mergedData,
                 caller_access: iso.memberAccess || (iso.isTargetAppAdmin ? 'owner' : iso.isTargetClientAdmin ? 'tenant_admin' : 'member'),
                 caller_roles: iso.isolatedRoles,
               },
@@ -1705,7 +1934,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
           const callerAccess = isAdmin(caller)
             ? 'owner'
             : (membership?.accessBySlug?.get(wsSlug) || 'member');
-          return { ...row, data: { ...(row.data || {}), caller_access: callerAccess } };
+          return { ...row, data: { ...mergedData, caller_access: callerAccess } };
         })
       );
       items = evaluated.filter(Boolean);

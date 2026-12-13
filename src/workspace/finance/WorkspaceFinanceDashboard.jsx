@@ -451,7 +451,7 @@ export default function WorkspaceFinanceDashboard() {
             className="h-7 px-2.5 rounded border text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
             style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
           >
-            <span>Indian Expenses (BharatBooks)</span>
+            <span>Indian Expenses (Synolic.in)</span>
           </Link>
 
           <button

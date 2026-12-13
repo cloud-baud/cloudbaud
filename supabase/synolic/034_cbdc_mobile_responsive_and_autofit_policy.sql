@@ -4,6 +4,7 @@
 --   1. shell.mobile_responsive_from_screen_primitive
 --   2. ui.mobile_auto_fit_subsections
 --   3. ui.mobile_device_preview
+--   4. ui.mobile_concise_copy_budget
 -- Screen Primitive (CBDC-SPOKE saas.entities):
 --   - entity_type = 'screen', slug = 'component-mobile-shell'
 -- Mode: ADDITIVE & IDEMPOTENT (safe on re-run, zero DDL)
@@ -73,6 +74,28 @@ insert into udm.policies (app_slug, policy_type, scope, rule, is_active) values
     "promoted_from": "synolic-hub"
   }'::jsonb,
   true
+),
+(
+  'cloudbaud',
+  'ui.mobile_concise_copy_budget',
+  'ui',
+  '{
+    "description": "Mobile viewports (<=639px portrait or <=500px landscape height) must keep headlines and section intros concise (<=2 lines, CTAs/nav 1 line) by authoring compact mobile copy variants (headline_mobile, subtitle_mobile, summary_mobile) rendered via ResponsiveCopy imported from synolic.core/blueprints, preferring authored mobile wording over CSS ellipsis truncation, with inline expandable More/Less for detailed copy.",
+    "app_domain": "cloudbaud.com",
+    "blueprint_component": "ResponsiveCopy",
+    "import_path": "synolic.core/blueprints",
+    "screen_slug": "component-mobile-shell",
+    "mobile_max_width_px": 639,
+    "landscape_max_height_px": 500,
+    "max_hero_headline_lines": 2,
+    "max_section_headline_lines": 2,
+    "max_subtitle_lines": 2,
+    "max_cta_label_lines": 1,
+    "prefer_authored_mobile_copy_over_truncation": true,
+    "allow_expandable_detail": true,
+    "promoted_from": "synolic-hub"
+  }'::jsonb,
+  true
 )
 on conflict (app_slug, policy_type) do update
   set scope = excluded.scope,
@@ -93,16 +116,17 @@ select
     'policy_types', jsonb_build_array(
       'shell.mobile_responsive_from_screen_primitive',
       'ui.mobile_auto_fit_subsections',
-      'ui.mobile_device_preview'
+      'ui.mobile_device_preview',
+      'ui.mobile_concise_copy_budget'
     ),
     'source', '034_cbdc_mobile_responsive_and_autofit_policy',
-    'operation_key', 'cbdc-hub:policy:mobile_responsive_and_autofit:v1'
+    'operation_key', 'cbdc-hub:policy:mobile_responsive_and_autofit:v2'
   )
 where not exists (
   select 1
   from udm.events
   where app_slug = 'cloudbaud'
-    and payload->>'operation_key' = 'cbdc-hub:policy:mobile_responsive_and_autofit:v1'
+    and payload->>'operation_key' = 'cbdc-hub:policy:mobile_responsive_and_autofit:v2'
 );
 
 commit;
@@ -171,6 +195,28 @@ insert into saas.policies (app_slug, policy_type, scope, rule, is_active) values
     "promoted_from": "synolic-hub"
   }'::jsonb,
   true
+),
+(
+  'cloudbaud',
+  'ui.mobile_concise_copy_budget',
+  'ui',
+  '{
+    "description": "Mobile viewports (<=639px portrait or <=500px landscape height) must keep headlines and section intros concise (<=2 lines, CTAs/nav 1 line) by authoring compact mobile copy variants (headline_mobile, subtitle_mobile, summary_mobile) rendered via ResponsiveCopy imported from synolic.core/blueprints, preferring authored mobile wording over CSS ellipsis truncation, with inline expandable More/Less for detailed copy.",
+    "app_domain": "cloudbaud.com",
+    "blueprint_component": "ResponsiveCopy",
+    "import_path": "synolic.core/blueprints",
+    "screen_slug": "component-mobile-shell",
+    "mobile_max_width_px": 639,
+    "landscape_max_height_px": 500,
+    "max_hero_headline_lines": 2,
+    "max_section_headline_lines": 2,
+    "max_subtitle_lines": 2,
+    "max_cta_label_lines": 1,
+    "prefer_authored_mobile_copy_over_truncation": true,
+    "allow_expandable_detail": true,
+    "promoted_from": "synolic-hub"
+  }'::jsonb,
+  true
 )
 on conflict (app_slug, policy_type) do update
   set scope = excluded.scope,
@@ -213,6 +259,14 @@ insert into saas.entities (app_slug, entity_type, slug, name, status, is_active,
       "minContentWidthTerminalPx": 420,
       "coverLetterWidthPx": 740
     },
+    "copyBudget": {
+      "mobileMaxWidthPx": 639,
+      "landscapeMaxHeightPx": 500,
+      "maxHeroHeadlineLines": 2,
+      "maxSectionHeadlineLines": 2,
+      "maxSubtitleLines": 2,
+      "maxCtaLabelLines": 1
+    },
     "devicePresets": [
       { "id": "s24", "name": "Galaxy S24", "widthPx": 360, "heightPx": 800, "kind": "samsung" },
       { "id": "s24u", "name": "Galaxy S24 Ultra", "widthPx": 412, "heightPx": 915, "kind": "samsung" },
@@ -239,14 +293,20 @@ select
     'app_domain', 'cloudbaud.com',
     'app_slug', 'cloudbaud',
     'screen_slug', 'component-mobile-shell',
+    'policy_types', jsonb_build_array(
+      'shell.mobile_responsive_from_screen_primitive',
+      'ui.mobile_auto_fit_subsections',
+      'ui.mobile_device_preview',
+      'ui.mobile_concise_copy_budget'
+    ),
     'source', '034_cbdc_mobile_responsive_and_autofit_policy',
-    'operation_key', 'cbdc-spoke:screen:component-mobile-shell:v1'
+    'operation_key', 'cbdc-spoke:screen:component-mobile-shell:v2'
   )
 where not exists (
   select 1
   from saas.events
   where app_slug = 'cloudbaud'
-    and payload->>'operation_key' = 'cbdc-spoke:screen:component-mobile-shell:v1'
+    and payload->>'operation_key' = 'cbdc-spoke:screen:component-mobile-shell:v2'
 );
 
 commit;
