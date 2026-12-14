@@ -920,6 +920,299 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
     };
   }
 
+  const isReorderRequest =
+    upperMethod === 'PUT' ||
+    (upperMethod === 'PATCH' && String(body?.action || '').trim().toLowerCase() === 'reorder');
+
+  if (isReorderRequest) {
+    const rawItems = Array.isArray(body?.items) ? body.items : null;
+    if (!rawItems || rawItems.length === 0 || rawItems.length > 200) {
+      return {
+        status: 400,
+        body: { ok: false, error: 'items must be a non-empty array of 1 to 200 nav items.' },
+      };
+    }
+
+    const validatedEntries = [];
+    for (const raw of rawItems) {
+      const id = String(raw?.id || '').trim();
+      const rawRank = raw?.rank ?? raw?.sort_order;
+      const rank = Number(rawRank);
+      if (!id || !Number.isFinite(rank)) {
+        return {
+          status: 400,
+          body: { ok: false, error: 'Each reorder item requires a string id and a finite numeric rank.' },
+        };
+      }
+      validatedEntries.push({
+        id,
+        rank,
+        nav_key: raw?.nav_key ? String(raw.nav_key).trim() : null,
+        label: raw?.label ? String(raw.label).trim() : null,
+        slug: raw?.slug ? String(raw.slug).trim() : null,
+        level: raw?.level !== undefined ? Math.max(1, Math.min(4, Number(raw.level))) : null,
+        parent_id: raw?.parent_id ? String(raw.parent_id).trim() : null,
+        landing_page: raw?.landing_page ? String(raw.landing_page).trim() : null,
+        roles: Array.isArray(raw?.roles) ? raw.roles.map((r) => String(r).trim().toLowerCase()).filter(Boolean) : null,
+        data: raw?.data && typeof raw.data === 'object' ? raw.data : null,
+      });
+    }
+
+    const uuidIds = [...new Set(validatedEntries.filter((e) => UUID_RE.test(e.id)).map((e) => e.id))];
+    const pinnedEntries = validatedEntries.filter((e) => e.id.startsWith('pinned:'));
+    const invalidIds = validatedEntries
+      .filter((e) => !UUID_RE.test(e.id) && !e.id.startsWith('pinned:'))
+      .map((e) => e.id);
+    if (invalidIds.length > 0) {
+      return {
+        status: 400,
+        body: { ok: false, error: `Invalid nav_item id(s) for reorder: ${invalidIds.join(', ')}` },
+      };
+    }
+
+    const existingById = new Map();
+    if (uuidIds.length > 0) {
+      const fetchRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}&id=in.(${uuidIds
+          .map((id) => encodeURIComponent(id))
+          .join(',')})&select=id,slug,name,parent_id,data`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      if (!fetchRes.ok) {
+        const txt = await fetchRes.text();
+        return {
+          status: fetchRes.status,
+          body: { ok: false, error: `Failed to fetch nav items for reorder: ${txt.slice(0, 200)}` },
+        };
+      }
+      const fetched = (await fetchRes.json()) || [];
+      for (const row of fetched) {
+        existingById.set(String(row.id), row);
+      }
+      for (const id of uuidIds) {
+        if (!existingById.has(id)) {
+          return {
+            status: 404,
+            body: { ok: false, error: `nav_item "${id}" not found in saas.entities.` },
+          };
+        }
+      }
+    }
+
+    const existingPinnedBySlug = new Map();
+    if (pinnedEntries.length > 0) {
+      const pinnedKeys = [
+        ...new Set(
+          pinnedEntries.map((e) => e.nav_key || e.id.slice('pinned:'.length)).filter(Boolean)
+        ),
+      ];
+      if (pinnedKeys.length > 0) {
+        const pinnedRes = await fetch(
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}&slug=in.(${pinnedKeys
+            .map((k) => encodeURIComponent(k))
+            .join(',')})&select=id,slug,name,parent_id,data`,
+          { headers: spokeHeaders(cfg.spokeKey, false) }
+        );
+        if (pinnedRes.ok) {
+          const rows = (await pinnedRes.json()) || [];
+          for (const row of rows) {
+            const key = String(row.data?.nav_key || row.slug || '').trim();
+            if (key) existingPinnedBySlug.set(key, row);
+            if (row.slug) existingPinnedBySlug.set(String(row.slug).trim(), row);
+          }
+        }
+      }
+    }
+
+    const parentEntityCache = new Map();
+    const resolveCachedParent = async (parentRef) => {
+      if (!parentRef) return null;
+      if (parentEntityCache.has(parentRef)) return parentEntityCache.get(parentRef);
+      const ent = await resolveParentEntity(cfg, parentRef);
+      parentEntityCache.set(parentRef, ent);
+      return ent;
+    };
+
+    const ops = [];
+    for (const entry of validatedEntries) {
+      if (UUID_RE.test(entry.id)) {
+        const existing = existingById.get(entry.id);
+        const curRank = Number(existing.data?.rank);
+        const curSort = Number(existing.data?.sort_order);
+        if (curRank === entry.rank && curSort === entry.rank) continue;
+        ops.push(async () => {
+          const updRes = await fetch(
+            `${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(existing.id)}&app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}`,
+            {
+              method: 'PATCH',
+              headers: spokeHeaders(cfg.spokeKey, true),
+              body: JSON.stringify({
+                data: {
+                  ...(existing.data || {}),
+                  rank: entry.rank,
+                  sort_order: entry.rank,
+                },
+              }),
+            }
+          );
+          if (!updRes.ok) {
+            const txt = await updRes.text();
+            throw Object.assign(new Error(`Nav reorder failed: ${txt.slice(0, 200)}`), { status: updRes.status });
+          }
+          const rows = await updRes.json();
+          return rows?.[0] || existing;
+        });
+      } else {
+        const navKey = entry.nav_key || entry.id.slice('pinned:'.length);
+        const existing = existingPinnedBySlug.get(navKey);
+        if (existing) {
+          const curRank = Number(existing.data?.rank);
+          const curSort = Number(existing.data?.sort_order);
+          if (curRank === entry.rank && curSort === entry.rank) continue;
+          ops.push(async () => {
+            const updRes = await fetch(
+              `${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(existing.id)}&app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}`,
+              {
+                method: 'PATCH',
+                headers: spokeHeaders(cfg.spokeKey, true),
+                body: JSON.stringify({
+                  data: {
+                    ...(existing.data || {}),
+                    rank: entry.rank,
+                    sort_order: entry.rank,
+                  },
+                }),
+              }
+            );
+            if (!updRes.ok) {
+              const txt = await updRes.text();
+              throw Object.assign(new Error(`Nav reorder failed: ${txt.slice(0, 200)}`), { status: updRes.status });
+            }
+            const rows = await updRes.json();
+            return rows?.[0] || existing;
+          });
+        } else if (entry.label && entry.landing_page && /^(\/|https?:\/\/)/i.test(entry.landing_page)) {
+          ops.push(async () => {
+            const level = entry.level ?? Number(entry.data?.level ?? 4);
+            const parentRef = entry.parent_id || entry.data?.parent_id || null;
+            const parentEntity = await resolveCachedParent(parentRef);
+            const parentNavKey = parentEntity ? String(parentEntity.data?.nav_key || parentEntity.slug) : parentRef;
+            const parentUuid = parentEntity ? parentEntity.id : null;
+            const routeSlug = entry.slug || String(entry.data?.slug || navKey);
+            const entityData = {
+              ...(entry.data || {}),
+              kind: kindForNavLevel(level),
+              nav_key: navKey,
+              slug: routeSlug,
+              label: entry.label,
+              level,
+              rank: entry.rank,
+              sort_order: entry.rank,
+              parent_id: parentNavKey,
+              landing_page: entry.landing_page,
+              roles: entry.roles && entry.roles.length > 0
+                ? entry.roles
+                : Array.isArray(entry.data?.roles) && entry.data.roles.length > 0
+                  ? entry.data.roles
+                  : ['app_admin', 'sys_admin'],
+            };
+            const createRes = await fetch(
+              `${cfg.spokeUrl}/rest/v1/entities?on_conflict=app_slug,entity_type,slug`,
+              {
+                method: 'POST',
+                headers: {
+                  ...spokeHeaders(cfg.spokeKey, true),
+                  Prefer: 'resolution=merge-duplicates,return=representation',
+                },
+                body: JSON.stringify({
+                  app_slug: APP_SLUG,
+                  entity_type: ENTITY_TYPE,
+                  slug: navKey,
+                  name: entry.label,
+                  parent_id: parentUuid,
+                  status: 'ACTIVE',
+                  is_active: true,
+                  data: entityData,
+                }),
+              }
+            );
+            if (!createRes.ok) {
+              const txt = await createRes.text();
+              throw Object.assign(new Error(`Nav pinned materialize failed: ${txt.slice(0, 200)}`), {
+                status: createRes.status,
+              });
+            }
+            const rows = await createRes.json();
+            const savedRow = rows?.[0] || null;
+            if (parentUuid && savedRow?.id) {
+              await fetch(
+                `${cfg.spokeUrl}/rest/v1/relationships?on_conflict=app_slug,from_entity_id,to_entity_id,relationship_type`,
+                {
+                  method: 'POST',
+                  headers: {
+                    ...spokeHeaders(cfg.spokeKey, true),
+                    Prefer: 'resolution=merge-duplicates,return=minimal',
+                  },
+                  body: JSON.stringify({
+                    app_slug: APP_SLUG,
+                    from_entity_id: parentUuid,
+                    to_entity_id: savedRow.id,
+                    relationship_type: 'nav_contains',
+                    is_active: true,
+                    metadata: {
+                      kind: 'nav_contains',
+                      parent_nav_key: parentNavKey,
+                      child_nav_key: navKey,
+                      level,
+                      app_domain: APP_DOMAIN,
+                    },
+                  }),
+                }
+              ).catch(() => {});
+            }
+            return savedRow;
+          });
+        }
+      }
+    }
+
+    let updatedRows = [];
+    try {
+      updatedRows = (await Promise.all(ops.map((fn) => fn()))).filter(Boolean);
+    } catch (err) {
+      return {
+        status: err?.status || 500,
+        body: { ok: false, error: err?.message || 'Failed to persist reordered nav items.' },
+      };
+    }
+
+    if (updatedRows.length > 0) {
+      const summary = updatedRows.map((r) => ({
+        id: r.id,
+        nav_key: r.data?.nav_key || r.slug,
+        rank: r.data?.rank ?? null,
+      }));
+      await appendSpokeNavEvent(
+        cfg,
+        'nav_item.reordered',
+        caller.email,
+        updatedRows[0]?.id || null,
+        null,
+        {
+          level: body?.level ?? null,
+          parent_id: body?.parent_id ?? null,
+          count: updatedRows.length,
+          order: summary,
+        }
+      );
+    }
+
+    return {
+      status: 200,
+      body: { ok: true, updated: updatedRows.length, items: updatedRows },
+    };
+  }
+
   if (upperMethod === 'POST') {
     const input = body || {};
     const label = String(input.label || '').trim();

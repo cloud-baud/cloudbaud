@@ -3,8 +3,6 @@ import { useLocation, useNavigate, useParams, useSearchParams } from 'react-rout
 import {
     AlertTriangle,
     CalendarRange,
-    Check,
-    CheckCircle2,
     ChevronLeft,
     ChevronRight,
     ExternalLink,
@@ -12,9 +10,9 @@ import {
     FileText,
     ListChecks,
     Loader2,
-    Pencil,
     Plus,
     Search,
+    Sparkles,
     Upload,
     X,
     ZoomIn,
@@ -23,22 +21,28 @@ import {
 import { L4_COUNTS_EVENT } from '@/shared/lib/synolicPrimitives';
 import { TAX_DRIVE_FOLDER_URL } from '@/shared/lib/appConfig';
 import HighlightablePdfViewer from './components/HighlightablePdfViewer';
+import PdfExtractionModal from './components/PdfExtractionModal';
 import SpreadsheetPreview from './components/SpreadsheetPreview';
 import { TAX_DOCUMENTS_BY_YEAR } from './components/SupportingDocsViewerPane';
 import {
+    applyExtractedPlanToForm1040,
     getChartOfAccounts,
     getMyDocuments,
     getTaxCarryforwards,
+    getTaxChecklistState,
     getTaxEntries,
     getTaxLines,
     resolveTaxDocumentUrl,
-    saveTaxLine,
+    saveTaxChecklistState,
     uploadTaxDocument,
 } from './api/taxService';
 import { useTaxYears } from './hooks/useTaxYears';
 import { calculateForm1040ForYear } from './utils/irsTaxCalculator';
 import { build1040FormsForYear } from './data/form1040Catalog';
+import { WORKFLOW_STATUS } from './data/taxChecklistsModel';
 import { resolveDocumentUrl, saveTaxDocumentBlob } from './utils/taxDocumentStorage';
+import { computeForm1040PopulationPlan } from './utils/taxForm1040Mapper';
+import { extractTaxDocumentFromBlobOrUrl, extractTaxDocumentFromFile } from './utils/taxPdfExtractor';
 
 const SECTION_LABELS = {
     income: 'Income',
@@ -58,12 +62,6 @@ function formatUsd(val) {
         maximumFractionDigits: 2,
     });
     return num < 0 ? `($${abs})` : `$${abs}`;
-}
-
-function formatSearchAmount(val) {
-    const num = Math.abs(Number(val || 0));
-    if (!num) return '';
-    return Math.round(num).toLocaleString();
 }
 
 export default function TaxFilingPage({ defaultSection = 'income' }) {
@@ -159,11 +157,6 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
     const [taxLinesMap, setTaxLinesMap] = useState({});
     const [carryforwards, setCarryforwards] = useState([]);
 
-    // Left Form inline edit state
-    const [editingKey, setEditingKey] = useState(null);
-    const [cpaInput, setCpaInput] = useState('');
-    const [cpaNote, setCpaNote] = useState('');
-    const [savingKey, setSavingKey] = useState(null);
     const [banner, setBanner] = useState(null);
 
     // Right PDF Viewer state
@@ -180,6 +173,21 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
     const fileInputRef = useRef(null);
     const uploadTargetRef = useRef(null);
     const activeBlobUrlRef = useRef(null);
+
+    // PDF Extraction & Multi-Section Population state
+    const [extractModal, setExtractModal] = useState({
+        isOpen: false,
+        fileName: '',
+        docId: null,
+        remoteDocId: null,
+        extraction: null,
+        isExtracting: false,
+        progress: '',
+        error: '',
+    });
+    const [recentlyPopulatedKeys, setRecentlyPopulatedKeys] = useState(() => new Set());
+    const [lastPopulatedSummary, setLastPopulatedSummary] = useState(null);
+    const [isDragOver, setIsDragOver] = useState(false);
 
     // Resizable split divider state
     const splitContainerRef = useRef(null);
@@ -228,11 +236,27 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
         }
     }, [year]);
 
+    const reloadTaxData = useCallback(async (targetYear = year) => {
+        const [accs, ents, lines, cfs, docs] = await Promise.all([
+            getChartOfAccounts().catch(() => []),
+            getTaxEntries(targetYear).catch(() => []),
+            getTaxLines(targetYear).catch(() => ({})),
+            getTaxCarryforwards(targetYear).catch(() => []),
+            getMyDocuments(targetYear).catch(() => []),
+        ]);
+        setAccounts(Array.isArray(accs) ? accs : []);
+        setEntries(Array.isArray(ents) ? ents : []);
+        setTaxLinesMap(lines || {});
+        setCarryforwards(Array.isArray(cfs) ? cfs : []);
+        setSpokeDocs(Array.isArray(docs) ? docs : []);
+    }, [year]);
+
     useEffect(() => {
         let cancelled = false;
         setLoading(true);
-        setEditingKey(null);
         setBanner(null);
+        setLastPopulatedSummary(null);
+        setRecentlyPopulatedKeys(new Set());
 
         try {
             const saved = localStorage.getItem(`cloudbaud_tax_custom_docs_${year}`);
@@ -403,21 +427,126 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
         fileInputRef.current?.click();
     };
 
-    const handleFileUpload = async (e) => {
-        const file = e.target.files?.[0];
+    const [isAutoExtracting, setIsAutoExtracting] = useState(false);
+
+    const tryAutoPopulateOrOpenModal = async ({ extraction, fileName, docId, remoteDocId = null, autoApply = true }) => {
+        const plan = computeForm1040PopulationPlan({
+            extraction,
+            year,
+            entries,
+            accounts,
+            carryforwards,
+            docId,
+            fileName,
+        });
+        const yearMatches = !extraction?.detectedYear || Number(extraction.detectedYear) === Number(year);
+        const safeToAutoPopulate =
+            autoApply &&
+            plan.entryMutations.length > 0 &&
+            (extraction?.confidence || 0) >= 0.75 &&
+            yearMatches &&
+            plan.suggestedApplyMode === 'replace';
+
+        if (safeToAutoPopulate) {
+            const mappableCount = (extraction?.fields || []).filter((f) => !f.informational).length;
+            const result = await applyExtractedPlanToForm1040({
+                year,
+                plan,
+                docMeta: {
+                    docId,
+                    remoteDocId,
+                    fileName,
+                    formType: extraction?.formType || 'TAX_DOC',
+                    detectedYear: extraction?.detectedYear || year,
+                    payerName: extraction?.payerName || '',
+                    fieldCount: mappableCount,
+                },
+            });
+            setExtractModal({
+                isOpen: false,
+                fileName,
+                docId,
+                remoteDocId,
+                extraction,
+                isExtracting: false,
+                progress: '',
+                error: '',
+            });
+            await handleApplyExtractionSuccess({
+                ...result,
+                markChecklistReady: Boolean(plan.checklistItemId),
+                checklistItemId: plan.checklistItemId,
+                targetYear: year,
+                formType: extraction?.formType || 'TAX_DOC',
+                fileName,
+            });
+            return;
+        }
+
+        setExtractModal({
+            isOpen: true,
+            fileName,
+            docId,
+            remoteDocId,
+            extraction,
+            isExtracting: false,
+            progress: '',
+            error: '',
+        });
+    };
+
+    const runExtractionForFile = async (file, { docId, remoteDocId = null, autoApply = true } = {}) => {
+        setIsAutoExtracting(true);
+        setExtractModal({
+            isOpen: !autoApply,
+            fileName: file.name,
+            docId,
+            remoteDocId,
+            extraction: null,
+            isExtracting: true,
+            progress: 'Reading PDF text layer…',
+            error: '',
+        });
+        try {
+            const extraction = await extractTaxDocumentFromFile(file, {
+                onProgress: (msg) =>
+                    setExtractModal((prev) => ({ ...prev, progress: msg })),
+            });
+            await tryAutoPopulateOrOpenModal({
+                extraction,
+                fileName: file.name,
+                docId,
+                remoteDocId,
+                autoApply,
+            });
+        } catch (err) {
+            setExtractModal((prev) => ({
+                ...prev,
+                isOpen: true,
+                isExtracting: false,
+                progress: '',
+                error: err?.message || 'Failed to parse document.',
+            }));
+        } finally {
+            setIsAutoExtracting(false);
+        }
+    };
+
+    const processUploadedFile = async (file, target = null) => {
         if (!file) return;
         setIsUploading(true);
+        const docId = target?.id || `doc_custom_${Date.now()}`;
+        let remoteDocId = null;
+        let docType = 'PDF';
         try {
             const localUrl = URL.createObjectURL(file);
             const lower = file.name.toLowerCase();
-            const docType =
+            docType =
                 lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')
                     ? 'XLSX'
                     : lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.webp')
                     ? 'IMAGE'
                     : 'PDF';
-            const target = uploadTargetRef.current;
-            const docId = target?.id || `doc_custom_${Date.now()}`;
             const newDoc = {
                 id: docId,
                 name: file.name,
@@ -443,7 +572,8 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
             });
 
             try {
-                await uploadTaxDocument(file, year, activeSection);
+                const uploadedRecord = await uploadTaxDocument(file, year, activeSection);
+                remoteDocId = uploadedRecord?.id || null;
                 await loadSpokeDocs();
             } catch {
                 // Local IndexedDB cache already saved
@@ -463,10 +593,95 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
             setTimeout(() => setUploadMessage(''), 4000);
         } catch (err) {
             setBanner({ type: 'error', text: err?.message || 'Upload failed.' });
+            return;
         } finally {
             setIsUploading(false);
             if (fileInputRef.current) fileInputRef.current.value = '';
         }
+
+        if (docType === 'PDF' || docType === 'IMAGE') {
+            await runExtractionForFile(file, { docId, remoteDocId });
+        }
+    };
+
+    const handleFileUpload = async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        await processUploadedFile(file, uploadTargetRef.current);
+    };
+
+    const handleExtractActiveDoc = async ({ autoApply = false } = {}) => {
+        if (!activeDocUrl || !selectedDoc) return;
+        setIsAutoExtracting(true);
+        setExtractModal({
+            isOpen: !autoApply,
+            fileName: selectedDoc.name,
+            docId: selectedDoc.id,
+            remoteDocId: selectedDoc.isRemote ? selectedDoc.id : null,
+            extraction: null,
+            isExtracting: true,
+            progress: 'Loading document for extraction…',
+            error: '',
+        });
+        try {
+            const extraction = await extractTaxDocumentFromBlobOrUrl(activeDocUrl, selectedDoc.name, {
+                onProgress: (msg) => setExtractModal((prev) => ({ ...prev, progress: msg })),
+            });
+            if (autoApply) {
+                await tryAutoPopulateOrOpenModal({
+                    extraction,
+                    fileName: selectedDoc.name,
+                    docId: selectedDoc.id,
+                    remoteDocId: selectedDoc.isRemote ? selectedDoc.id : null,
+                    autoApply: true,
+                });
+            } else {
+                setExtractModal((prev) => ({
+                    ...prev,
+                    isOpen: true,
+                    extraction,
+                    isExtracting: false,
+                    progress: '',
+                }));
+            }
+        } catch (err) {
+            setExtractModal((prev) => ({
+                ...prev,
+                isOpen: true,
+                isExtracting: false,
+                progress: '',
+                error: err?.message || 'Could not extract fields from this PDF.',
+            }));
+        } finally {
+            setIsAutoExtracting(false);
+        }
+    };
+
+    const handleApplyExtractionSuccess = async (result) => {
+        const appliedYear = Number(result?.targetYear || year);
+        if (appliedYear !== year) {
+            setYear(appliedYear);
+        }
+        if (result?.markChecklistReady && result?.checklistItemId) {
+            try {
+                const state = await getTaxChecklistState(appliedYear);
+                const nextAnnual = {
+                    ...(state?.annualState || {}),
+                    [result.checklistItemId]: WORKFLOW_STATUS.READY_FOR_CPA,
+                };
+                await saveTaxChecklistState(appliedYear, { annualState: nextAnnual });
+            } catch {
+                // Non-fatal if checklist update fails offline
+            }
+        }
+        await reloadTaxData(appliedYear);
+        setRecentlyPopulatedKeys(new Set(result?.changedLineKeys || []));
+        setLastPopulatedSummary(result);
+        const secNames = (result?.touchedSections || []).map((s) => SECTION_LABELS[s] || s).join(', ');
+        setBanner({
+            type: 'ok',
+            text: `Populated ${result?.linesSaved || 0} Form 1040 line(s) across ${secNames || 'Form 1040'} from ${result?.fileName || 'PDF'}.`,
+        });
     };
 
     // Deterministic Form 1040 + Schedule tree for the active filing year
@@ -506,9 +721,20 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
         return sectionForms.find((f) => f.id === urlForm) || sectionForms[0];
     }, [sectionForms, urlForm]);
 
+    const setActiveSectionParam = useCallback(
+        (secId) => {
+            setSearchParams((prev) => {
+                const next = new URLSearchParams(prev);
+                next.set('year', String(year));
+                next.set('section', secId);
+                return next;
+            });
+        },
+        [setSearchParams, year]
+    );
+
     const setActiveFormId = useCallback(
         (formId) => {
-            setEditingKey(null);
             setSearchParams((prev) => {
                 const next = new URLSearchParams(prev);
                 next.set('year', String(year));
@@ -519,64 +745,6 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
         },
         [setSearchParams, year, activeSection]
     );
-
-    const handleStartEdit = (formCode, line, saved) => {
-        const key = `${formCode}:${line.lineNo}`;
-        setEditingKey(key);
-        setCpaInput(saved?.amount_cpa != null ? String(saved.amount_cpa) : '');
-        setCpaNote(saved?.notes || '');
-    };
-
-    const handleSaveLine = async (formCode, line) => {
-        const key = `${formCode}:${line.lineNo}`;
-        const trimmed = String(cpaInput ?? '').trim();
-        const parsedCpa = trimmed === '' ? null : Number(trimmed);
-        if (trimmed !== '' && !Number.isFinite(parsedCpa)) {
-            setBanner({ type: 'error', text: 'Enter a valid numeric CPA amount or leave blank.' });
-            return;
-        }
-        setSavingKey(key);
-        setBanner(null);
-        try {
-            const res = await saveTaxLine(year, formCode, line.lineNo, {
-                label: line.label,
-                amount_draft: Math.round((Number(line.value) || 0) * 100) / 100,
-                amount_cpa: parsedCpa,
-                notes: cpaNote,
-                status: parsedCpa != null ? 'reconciled' : 'pending',
-            });
-            if (res?.entity) {
-                setTaxLinesMap((prev) => ({
-                    ...prev,
-                    [key]: {
-                        id: res.entity.id,
-                        slug: res.entity.slug,
-                        tax_year: Number(year),
-                        form_code: formCode,
-                        line_no: line.lineNo,
-                        label: res.entity.label || line.label,
-                        amount_draft:
-                            res.entity.amount_draft != null ? Number(res.entity.amount_draft) : Number(line.value) || 0,
-                        amount_cpa: res.entity.amount_cpa != null ? Number(res.entity.amount_cpa) : parsedCpa,
-                        notes: res.entity.notes ?? cpaNote,
-                        status: res.entity.status || 'reconciled',
-                    },
-                }));
-            }
-            setEditingKey(null);
-            setBanner({
-                type: 'ok',
-                text:
-                    res?.action === 'unchanged'
-                        ? `${formCode} Line ${line.lineNo} unchanged.`
-                        : `Saved CPA amount for ${formCode} Line ${line.lineNo}.`,
-            });
-        } catch (err) {
-            setBanner({ type: 'error', text: err?.message || 'Failed to save line.' });
-        } finally {
-            setSavingKey(null);
-        }
-    };
 
     const rules = amounts.rules || {};
     const lowerUrl = String(activeDocUrl || '').toLowerCase();
@@ -715,19 +883,87 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
                     <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 text-xs">
                         {banner && (
                             <div
-                                className={`px-3 py-2 rounded-lg border flex items-center justify-between text-xs ${
+                                className={`px-3 py-2 rounded-lg border space-y-2 text-xs ${
                                     banner.type === 'error'
                                         ? 'bg-red-950/40 border-red-500/40 text-red-200'
                                         : 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
                                 }`}
                             >
-                                <span>{banner.text}</span>
+                                <div className="flex items-center justify-between gap-2">
+                                    <span>{banner.text}</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setBanner(null);
+                                            setLastPopulatedSummary(null);
+                                        }}
+                                        className="text-white/60 hover:text-white cursor-pointer"
+                                    >
+                                        <X className="size-3.5" />
+                                    </button>
+                                </div>
+                                {lastPopulatedSummary?.touchedSections?.length > 0 && banner.type !== 'error' && (
+                                    <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-emerald-500/20">
+                                        <span className="text-[10px] text-emerald-200/80 font-semibold">
+                                            Inspect sections:
+                                        </span>
+                                        {lastPopulatedSummary.touchedSections.map((secId) => (
+                                            <button
+                                                key={secId}
+                                                type="button"
+                                                onClick={() => setActiveSectionParam(secId)}
+                                                className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition cursor-pointer ${
+                                                    activeSection === secId
+                                                        ? 'bg-emerald-500 text-black border-emerald-300'
+                                                        : 'bg-emerald-500/15 hover:bg-emerald-500/30 border-emerald-400/40 text-emerald-100'
+                                                }`}
+                                            >
+                                                {SECTION_LABELS[secId] || secId}
+                                            </button>
+                                        ))}
+                                        <button
+                                            type="button"
+                                            onClick={() => setActiveSectionParam('all')}
+                                            className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition cursor-pointer ${
+                                                activeSection === 'all'
+                                                    ? 'bg-cyan-400 text-black border-cyan-200'
+                                                    : 'bg-white/10 hover:bg-white/20 border-white/20 text-white'
+                                            }`}
+                                        >
+                                            View All Sections
+                                        </button>
+                                        {extractModal.extraction && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setExtractModal((prev) => ({ ...prev, isOpen: true }))}
+                                                className="px-2 py-0.5 rounded text-[10px] font-semibold border border-white/20 bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+                                            >
+                                                Review / Edit Fields
+                                            </button>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        )}
+
+                        {activeDocUrl && !isSpreadsheetDoc && !loading && amounts.totalIncome === 0 && !lastPopulatedSummary && (
+                            <div className="px-3 py-2 rounded-lg border border-cyan-500/35 bg-cyan-950/30 text-cyan-100 text-xs flex items-center justify-between gap-2 flex-wrap">
+                                <div className="flex items-center gap-2 min-w-0">
+                                    <Sparkles className="size-3.5 text-cyan-300 shrink-0" />
+                                    <span className="truncate">
+                                        {isAutoExtracting
+                                            ? `Extracting fields from ${selectedDoc?.name || 'PDF'}…`
+                                            : `Populate Form 1040 automatically from ${selectedDoc?.name || 'this PDF'}`}
+                                    </span>
+                                </div>
                                 <button
                                     type="button"
-                                    onClick={() => setBanner(null)}
-                                    className="text-white/60 hover:text-white cursor-pointer"
+                                    onClick={() => handleExtractActiveDoc({ autoApply: true })}
+                                    disabled={isAutoExtracting}
+                                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
                                 >
-                                    <X className="size-3.5" />
+                                    {isAutoExtracting ? <Loader2 className="size-3 animate-spin" /> : <Sparkles className="size-3" />}
+                                    <span>{isAutoExtracting ? 'Extracting…' : 'Auto-Fill 1040 from PDF'}</span>
                                 </button>
                             </div>
                         )}
@@ -765,20 +1001,13 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
                                                 <th className="py-2 px-3 w-16">Line</th>
                                                 <th className="py-2 px-3">Description</th>
                                                 <th className="py-2 px-3 text-right w-28">Draft (Calc)</th>
-                                                <th className="py-2 px-3 text-right w-36">CPA (Filed)</th>
-                                                <th className="py-2 px-3 text-right w-24">Variance</th>
-                                                <th className="py-2 px-3 text-right w-20">PDF</th>
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-white/5">
                                             {activeForm.lines.map((line) => {
                                                 const key = `${activeForm.formCode}:${line.lineNo}`;
                                                 const saved = taxLinesMap[key];
-                                                const isEditing = editingKey === key;
                                                 const draftNum = Number(line.value) || 0;
-                                                const cpaNum = saved?.amount_cpa != null ? Number(saved.amount_cpa) : null;
-                                                const diff = cpaNum != null ? cpaNum - draftNum : null;
-                                                const searchVal = formatSearchAmount(cpaNum != null ? cpaNum : draftNum);
 
                                                 return (
                                                     <tr
@@ -795,8 +1024,18 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
                                                             {line.lineNo}
                                                         </td>
                                                         <td className="py-2 px-3 text-white/85 align-top">
-                                                            <div>{line.label}</div>
-                                                            {saved?.notes && !isEditing && (
+                                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                                                <span>{line.label}</span>
+                                                                {recentlyPopulatedKeys.has(key) && (
+                                                                    <span
+                                                                        className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-mono font-bold text-emerald-200"
+                                                                        title="Populated from uploaded PDF"
+                                                                    >
+                                                                        PDF
+                                                                    </span>
+                                                                )}
+                                                            </div>
+                                                            {saved?.notes && (
                                                                 <div className="text-[10px] text-amber-300/80 mt-0.5">
                                                                     Note: {saved.notes}
                                                                 </div>
@@ -812,83 +1051,6 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
                                                             }`}
                                                         >
                                                             {formatUsd(draftNum)}
-                                                        </td>
-                                                        <td className="py-2 px-3 text-right font-mono align-top">
-                                                            {isEditing ? (
-                                                                <div className="flex flex-col items-end gap-1">
-                                                                    <input
-                                                                        type="text"
-                                                                        value={cpaInput}
-                                                                        onChange={(e) => setCpaInput(e.target.value)}
-                                                                        placeholder="CPA $"
-                                                                        className="w-28 px-2 py-0.5 rounded bg-[#050811] border border-blue-400 text-right text-xs text-white outline-none"
-                                                                        autoFocus
-                                                                    />
-                                                                    <input
-                                                                        type="text"
-                                                                        value={cpaNote}
-                                                                        onChange={(e) => setCpaNote(e.target.value)}
-                                                                        placeholder="Optional note"
-                                                                        className="w-36 px-2 py-0.5 rounded bg-[#050811] border border-white/20 text-right text-[10px] text-white/80 outline-none"
-                                                                    />
-                                                                    <div className="flex items-center gap-1">
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() => handleSaveLine(activeForm.formCode, line)}
-                                                                            disabled={savingKey === key}
-                                                                            className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
-                                                                        >
-                                                                            <Check className="size-3" />
-                                                                            Save
-                                                                        </button>
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() => setEditingKey(null)}
-                                                                            className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-white/75 text-[10px] cursor-pointer"
-                                                                        >
-                                                                            Cancel
-                                                                        </button>
-                                                                    </div>
-                                                                </div>
-                                                            ) : (
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() => handleStartEdit(activeForm.formCode, line, saved)}
-                                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 hover:bg-white/15 border border-white/10 text-xs transition cursor-pointer"
-                                                                >
-                                                                    <span className={cpaNum != null ? 'text-purple-200' : 'text-white/40'}>
-                                                                        {cpaNum != null ? formatUsd(cpaNum) : 'Enter'}
-                                                                    </span>
-                                                                    <Pencil className="size-2.5 text-white/45" />
-                                                                </button>
-                                                            )}
-                                                        </td>
-                                                        <td className="py-2 px-3 text-right font-mono align-top">
-                                                            {diff == null ? (
-                                                                <span className="text-white/30">—</span>
-                                                            ) : Math.abs(diff) < 0.01 ? (
-                                                                <span className="inline-flex items-center gap-1 text-emerald-300 text-[11px]">
-                                                                    <CheckCircle2 className="size-3" /> $0
-                                                                </span>
-                                                            ) : (
-                                                                <span className="text-amber-300">{formatUsd(diff)}</span>
-                                                            )}
-                                                        </td>
-                                                        <td className="py-2 px-3 text-right align-top">
-                                                            <button
-                                                                type="button"
-                                                                onClick={() => setPdfSearchTerm(searchVal)}
-                                                                disabled={!searchVal}
-                                                                title={
-                                                                    searchVal
-                                                                        ? `Highlight ${searchVal} in attached PDF`
-                                                                        : 'Amount is $0'
-                                                                }
-                                                                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-white/10 bg-white/5 hover:bg-cyan-500/20 hover:border-cyan-400/50 text-[10px] text-cyan-300 disabled:opacity-30 cursor-pointer"
-                                                            >
-                                                                <Search className="size-2.5" />
-                                                                <span>Find</span>
-                                                            </button>
                                                         </td>
                                                     </tr>
                                                 );
@@ -922,7 +1084,24 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
                 />
 
                 {/* RIGHT PANEL: PDF VIEWER */}
-                <section className="flex-1 min-w-[260px] h-full flex flex-col overflow-hidden bg-[#070b14]">
+                <section
+                    onDragOver={(e) => {
+                        e.preventDefault();
+                        setIsDragOver(true);
+                    }}
+                    onDragLeave={() => setIsDragOver(false)}
+                    onDrop={async (e) => {
+                        e.preventDefault();
+                        setIsDragOver(false);
+                        const droppedFile = e.dataTransfer?.files?.[0];
+                        if (droppedFile) {
+                            await processUploadedFile(droppedFile, selectedDoc && !selectedDoc.hasFile ? selectedDoc : null);
+                        }
+                    }}
+                    className={`flex-1 min-w-[260px] h-full flex flex-col overflow-hidden bg-[#070b14] relative ${
+                        isDragOver ? 'ring-2 ring-inset ring-emerald-400 bg-emerald-950/15' : ''
+                    }`}
+                >
                     {/* PDF Toolbar */}
                     <div className="px-3 py-2 border-b border-white/10 bg-[#0b1120] shrink-0 space-y-2">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -965,6 +1144,18 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
                             </div>
 
                             <div className="flex items-center gap-1.5 shrink-0">
+                                {activeDocUrl && !isSpreadsheetDoc && (
+                                    <button
+                                        type="button"
+                                        onClick={() => handleExtractActiveDoc({ autoApply: false })}
+                                        disabled={extractModal.isExtracting || isAutoExtracting}
+                                        title="Extract fields from this PDF and populate all Form 1040 sections"
+                                        className="px-2.5 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                    >
+                                        <Sparkles className="size-3" />
+                                        <span>Extract to 1040</span>
+                                    </button>
+                                )}
                                 <button
                                     type="button"
                                     onClick={() => triggerUpload(selectedDoc && !selectedDoc.hasFile ? selectedDoc : null)}
@@ -1144,6 +1335,25 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
                     </div>
                 </section>
             </div>
+
+            <PdfExtractionModal
+                isOpen={extractModal.isOpen}
+                onClose={() => setExtractModal((prev) => ({ ...prev, isOpen: false }))}
+                fileName={extractModal.fileName}
+                extraction={extractModal.extraction}
+                isExtracting={extractModal.isExtracting}
+                extractProgress={extractModal.progress}
+                extractError={extractModal.error}
+                activeYear={year}
+                onSwitchYear={(nextYr) => setYear(nextYr)}
+                entries={entries}
+                accounts={accounts}
+                carryforwards={carryforwards}
+                docId={extractModal.docId}
+                remoteDocId={extractModal.remoteDocId}
+                onSearchPdf={(term) => setPdfSearchTerm(term)}
+                onApplySuccess={handleApplyExtractionSuccess}
+            />
         </div>
     );
 }

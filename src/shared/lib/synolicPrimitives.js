@@ -670,6 +670,152 @@ export async function softArchiveNavItem(id) {
 }
 
 /**
+ * Pure helper to compute a sibling reorder and rank assignments after dragging `sourceId`
+ * before or after `targetId`. Preserves existing rank slots when strictly increasing.
+ */
+export function computeReorderedSiblings(siblings, sourceId, targetId, placement = 'after') {
+  const list = Array.isArray(siblings) ? siblings : [];
+  const srcKey = String(sourceId ?? '');
+  const tgtKey = String(targetId ?? '');
+  if (!srcKey || !tgtKey || srcKey === tgtKey) {
+    return { changed: false, nextSiblings: list, updates: [] };
+  }
+
+  const fromIdx = list.findIndex((item) => String(item?.id) === srcKey);
+  const tgtOrigIdx = list.findIndex((item) => String(item?.id) === tgtKey);
+  if (fromIdx === -1 || tgtOrigIdx === -1) {
+    return { changed: false, nextSiblings: list, updates: [] };
+  }
+
+  const nextSiblings = [...list];
+  const [moved] = nextSiblings.splice(fromIdx, 1);
+  const adjustedTargetIdx = nextSiblings.findIndex((item) => String(item?.id) === tgtKey);
+  if (adjustedTargetIdx === -1) {
+    return { changed: false, nextSiblings: list, updates: [] };
+  }
+  const insertIdx = placement === 'before' ? adjustedTargetIdx : adjustedTargetIdx + 1;
+  nextSiblings.splice(insertIdx, 0, moved);
+
+  const prevOrder = list.map((x) => String(x?.id)).join(',');
+  const nextOrder = nextSiblings.map((x) => String(x?.id)).join(',');
+  if (prevOrder === nextOrder) {
+    return { changed: false, nextSiblings: list, updates: [] };
+  }
+
+  const rawRanks = list
+    .map((item) => Number(item?.rank ?? item?.sort_order ?? item?.data?.rank ?? item?.data?.sort_order))
+    .filter((n) => Number.isFinite(n));
+  const sortedRanks = [...rawRanks].sort((a, b) => a - b);
+  const strictlyIncreasing =
+    sortedRanks.length === list.length &&
+    sortedRanks.every((val, idx) => idx === 0 || val > sortedRanks[idx - 1]);
+
+  const targetRanks = strictlyIncreasing
+    ? sortedRanks
+    : nextSiblings.map((_, idx) => (idx + 1) * 10);
+
+  const updates = nextSiblings.map((item, idx) => {
+    const rank = targetRanks[idx];
+    const idStr = String(item.id);
+    const base = {
+      id: idStr,
+      nav_key: item.nav_key || item.slug || null,
+      rank,
+      sort_order: rank,
+    };
+    if (idStr.startsWith('pinned:')) {
+      return {
+        ...base,
+        label: item.label || item.name || item.slug || '',
+        slug: item.slug || item.nav_key || '',
+        level: Number(item.level ?? 4),
+        parent_id: item.parent_id || null,
+        landing_page: item.landing_page || item.data?.landing_page || item.href || null,
+        roles: Array.isArray(item.roles) ? item.roles : [],
+        data: item.data && typeof item.data === 'object' ? item.data : {},
+      };
+    }
+    return base;
+  });
+
+  return { changed: true, nextSiblings, updates };
+}
+
+/**
+ * Immutably applies reordered rank values onto a flat navItems list and re-sorts it.
+ */
+export function applyReorderedRanksToNavList(navItems, updates) {
+  if (!Array.isArray(navItems) || !Array.isArray(updates) || updates.length === 0) {
+    return Array.isArray(navItems) ? navItems : [];
+  }
+  const byId = new Map();
+  const byNavKey = new Map();
+  for (const u of updates) {
+    if (u?.id !== undefined && u?.id !== null) byId.set(String(u.id), u);
+    if (u?.nav_key) byNavKey.set(String(u.nav_key), u);
+  }
+  return navItems
+    .map((item) => {
+      const upd =
+        byId.get(String(item?.id)) ||
+        (item?.nav_key ? byNavKey.get(String(item.nav_key)) : undefined);
+      if (!upd) return item;
+      const nextRank = Number(upd.rank);
+      return {
+        ...item,
+        rank: nextRank,
+        sort_order: nextRank,
+        data: {
+          ...(item.data || {}),
+          rank: nextRank,
+          sort_order: nextRank,
+        },
+      };
+    })
+    .sort(
+      (a, b) =>
+        Number(a.level ?? 1) - Number(b.level ?? 1) ||
+        Number(a.rank ?? 100) - Number(b.rank ?? 100) ||
+        String(a.label || '').localeCompare(String(b.label || ''))
+    );
+}
+
+/**
+ * Persists a batch of reordered nav_item ranks to Spoke saas.entities via PATCH /api/nav.
+ */
+export async function reorderNavItems({ level = null, parent_id = null, items = [], notify = true } = {}) {
+  const token = await getBearerToken();
+  if (!token) throw new Error('Hub session required to reorder navigation.');
+  if (!Array.isArray(items) || items.length === 0) {
+    return { ok: true, updated: 0, items: [] };
+  }
+
+  const res = await fetch('/api/nav', {
+    method: 'PATCH',
+    credentials: 'omit',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      action: 'reorder',
+      level,
+      parent_id,
+      items,
+    }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || json?.ok === false) {
+    throw new Error(json?.error || `HTTP ${res.status}`);
+  }
+  invalidateNavCache();
+  if (notify) {
+    notifyNavUpdated();
+  }
+  return json;
+}
+
+/**
  * Reads active Spoke saas.entities rows of a given entity_type via /api/entities.
  */
 export async function readEntities(entityType, { limit = 200 } = {}) {

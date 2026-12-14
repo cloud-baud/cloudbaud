@@ -290,12 +290,47 @@ export function calculateForm1040ForYear({ year, entries = [], accounts = [], ca
       return acc + amt;
     }, 0);
 
-  // Match W-2 & Withholding
+  // Match W-2 Boxes (specific boxes BEFORE generic withholding / wages to prevent substring collisions)
+  const w2SocialSecurityWages = sumMatchingEntries({
+    ids: ['w2_ss_wages'],
+    nameSubstrings: ['social security wage', 'w-2 box 3', 'w2 box 3'],
+  });
+  const w2SocialSecurityTax = sumMatchingEntries({
+    ids: ['w2_ss_tax'],
+    nameSubstrings: ['social security tax', 'w-2 box 4', 'w2 box 4'],
+  });
+  const w2MedicareWages = sumMatchingEntries({
+    ids: ['w2_medicare_wages'],
+    nameSubstrings: ['medicare wage', 'w-2 box 5', 'w2 box 5'],
+  });
+  const w2MedicareTax = sumMatchingEntries({
+    ids: ['w2_medicare_tax'],
+    nameSubstrings: ['medicare tax withheld', 'w-2 box 6', 'w2 box 6'],
+  });
+  const w2DependentCare = sumMatchingEntries({
+    ids: ['w2_dependent_care'],
+    nameSubstrings: ['dependent care benefit', 'w-2 box 10', 'w2 box 10'],
+  });
+  // Tracked for Form 8889 informational display; NOT added to Sch 1 Line 13 because Box 12 Code W is pre-tax excluded from Box 1.
+  const w2Box12Hsa = sumMatchingEntries({
+    ids: ['w2_box12_w'],
+    nameSubstrings: ['box 12 code w', 'employer hsa'],
+  });
+  const stateLocalIncomeTax = sumMatchingEntries({
+    ids: ['state_local_income_tax'],
+    nameSubstrings: ['state income tax', 'state & local income tax', 'local income tax', 'w-2 box 17', 'w2 box 17'],
+  });
+  const withholding1099 = sumMatchingEntries({
+    ids: ['withholding_1099'],
+    nameSubstrings: ['1099 withholding', '1099 tax withheld', '1099 federal tax'],
+  });
+
+  // Match W-2 Box 1 & Box 2 Withholding
   const w2Wages = sumMatchingEntries({
     ids: ['1'],
     nameSubstrings: ['w2 wage', 'w-2 wage', 'wages'],
   });
-  const withholding = sumMatchingEntries({
+  const w2Withholding = sumMatchingEntries({
     ids: ['tax_withheld'],
     nameSubstrings: ['taxes withheld', 'tax withheld', 'withholding'],
   });
@@ -439,7 +474,8 @@ export function calculateForm1040ForYear({ year, entries = [], accounts = [], ca
     totalAdditionalIncome;
 
   const seTaxableBase = scheduleCNet > 0 ? scheduleCNet * 0.9235 : 0;
-  const remainingOasdiRoom = Math.max(0, rules.oasdiWageBase - Math.max(0, w2Wages));
+  const ssWagesForOasdi = w2SocialSecurityWages > 0 ? w2SocialSecurityWages : Math.max(0, w2Wages);
+  const remainingOasdiRoom = Math.max(0, rules.oasdiWageBase - ssWagesForOasdi);
   const seTax =
     seTaxableBase > 0
       ? Math.min(seTaxableBase, remainingOasdiRoom) * 0.124 + seTaxableBase * 0.029
@@ -449,7 +485,8 @@ export function calculateForm1040ForYear({ year, entries = [], accounts = [], ca
   const agi = Math.max(0, totalIncome - totalAdjustments);
 
   // Deductions & QBI (Schedule A vs Standard + Form 8995)
-  const saltDeductible = rules.saltCap != null ? Math.min(propertyTax, rules.saltCap) : propertyTax;
+  const saltCombined = stateLocalIncomeTax + propertyTax;
+  const saltDeductible = rules.saltCap != null ? Math.min(saltCombined, rules.saltCap) : saltCombined;
   const itemizedDeductions = saltDeductible + mortgageInterest + charityGifts;
   const standardDeduction = rules.standardDeduction;
   const usedItemized = itemizedDeductions > standardDeduction;
@@ -468,8 +505,14 @@ export function calculateForm1040ForYear({ year, entries = [], accounts = [], ca
   );
   const taxPlusAmtLine18 = estTaxLiability + amtTax;
 
-  const additionalMedicareTax =
-    Math.max(0, Math.max(0, w2Wages) + Math.max(0, seTaxableBase) - 250000) * 0.009;
+  const medicareWagesBase = w2MedicareWages > 0 ? w2MedicareWages : Math.max(0, w2Wages);
+  const additionalMedicareTax = round2(
+    Math.max(0, medicareWagesBase + Math.max(0, seTaxableBase) - 250000) * 0.009
+  );
+  const additionalMedicareWithheld =
+    w2MedicareWages > 0 && w2MedicareTax > w2MedicareWages * 0.0145 + 1
+      ? round2(w2MedicareTax - w2MedicareWages * 0.0145)
+      : 0;
   const netInvestmentIncome = Math.max(
     0,
     taxableInterest + ordinaryDividends + Math.max(0, capitalGainNetFor1040) + Math.max(0, rentalNet)
@@ -483,7 +526,12 @@ export function calculateForm1040ForYear({ year, entries = [], accounts = [], ca
   const taxAfterCredits = Math.max(0, taxPlusAmtLine18 - totalNonrefundableCredits);
   const totalTax = taxAfterCredits + otherTaxesTotal;
 
-  const totalPayments = withholding + estimatedTaxPayments + refundableCredits;
+  const withholding = w2Withholding + withholding1099 + additionalMedicareWithheld;
+  const maxOasdiTax = round2(rules.oasdiWageBase * 0.062);
+  const excessSocialSecurityTax =
+    w2SocialSecurityTax > maxOasdiTax + 1 ? round2(w2SocialSecurityTax - maxOasdiTax) : 0;
+  const totalRefundableCredits = refundableCredits + excessSocialSecurityTax;
+  const totalPayments = withholding + estimatedTaxPayments + totalRefundableCredits;
   const refundOrDue = totalPayments - totalTax;
 
   const deterministicLines = {
@@ -497,7 +545,7 @@ export function calculateForm1040ForYear({ year, entries = [], accounts = [], ca
     '22': round2(taxAfterCredits),
     '24': round2(totalTax),
     '25d': round2(withholding),
-    '32': round2(refundableCredits),
+    '32': round2(totalRefundableCredits),
     '33': round2(totalPayments),
     '34': round2(Math.max(0, refundOrDue)),
     '37': round2(Math.max(0, -refundOrDue)),
@@ -505,7 +553,20 @@ export function calculateForm1040ForYear({ year, entries = [], accounts = [], ca
 
   return {
     w2Wages,
+    w2SocialSecurityWages,
+    w2SocialSecurityTax,
+    w2MedicareWages,
+    w2MedicareTax,
+    w2DependentCare,
+    w2Box12Hsa,
+    stateLocalIncomeTax,
+    saltCombined,
+    w2Withholding,
+    withholding1099,
+    additionalMedicareWithheld,
     withholding,
+    excessSocialSecurityTax,
+    totalRefundableCredits,
     comfortFoods,
     cloudbaud,
     homeOffice,

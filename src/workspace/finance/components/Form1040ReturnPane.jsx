@@ -316,9 +316,12 @@ export default function Form1040ReturnPane({
         { lineNo: '22', label: 'Line 22 — Subtract line 21 from line 18', value: amounts.taxAfterCredits, isTotal: true, namedCellPrefix: 'TAX_AFTER_CREDITS' },
         { lineNo: '23', label: 'Line 23 — Other taxes (Schedule 2: SE Tax, 8959, 8960)', value: amounts.otherTaxesTotal, namedCellPrefix: 'SE_TAX' },
         { lineNo: '24', label: 'Line 24 — Total Tax (Add line 22 and line 23)', value: amounts.totalTax, isTotal: true, namedCellPrefix: 'TOTAL_TAX' },
-        { lineNo: '25a', label: 'Line 25a — Federal income tax withheld from Form(s) W-2', value: amounts.withholding, cat: 'Taxes Withheld', namedCellPrefix: 'TAX_WITHHELD' },
+        { lineNo: '25a', label: 'Line 25a — Federal income tax withheld from Form(s) W-2', value: amounts.w2Withholding ?? amounts.withholding, cat: 'Taxes Withheld', namedCellPrefix: 'TAX_WITHHELD' },
+        { lineNo: '25b', label: 'Line 25b — Federal income tax withheld from Form(s) 1099', value: amounts.withholding1099 ?? 0, namedCellPrefix: 'TAX_WITHHELD_1099' },
+        { lineNo: '25c', label: 'Line 25c — Other withholding (Form 8959 Additional Medicare)', value: amounts.additionalMedicareWithheld ?? 0, namedCellPrefix: 'TAX_WITHHELD_8959' },
         { lineNo: '25d', label: 'Line 25d — Total Federal income tax withheld', value: amounts.withholding, isHighlight: true, namedCellPrefix: 'TAX_WITHHELD_TOTAL' },
         { lineNo: '26', label: 'Line 26 — Estimated tax payments & prior-year overpayment applied', value: amounts.estimatedTaxPayments, namedCellPrefix: 'EST_TAX_PAYMENTS' },
+        { lineNo: '32', label: 'Line 32 — Other payments & refundable credits (Schedule 3, line 15)', value: amounts.totalRefundableCredits ?? amounts.refundableCredits, namedCellPrefix: 'SCH3_PART2' },
         { lineNo: '33', label: 'Line 33 — Total Payments (Add lines 25d, 26, and 32)', value: amounts.totalPayments, isTotal: true, namedCellPrefix: 'TOTAL_PAYMENTS' },
         {
           lineNo: amounts.refundOrDue >= 0 ? '34' : '37',
@@ -371,7 +374,8 @@ export default function Form1040ReturnPane({
         { lineNo: '1', label: 'Part I Line 1 — Foreign tax credit (Form 1116)', value: amounts.foreignTaxCredit, namedCellPrefix: 'FTC_1116' },
         { lineNo: '2-6', label: 'Part I Lines 2–6 — Dependent care, education (8863), energy credits', value: amounts.otherNonrefundableCredits, namedCellPrefix: 'OTHER_CREDITS' },
         { lineNo: '8', label: 'Part I Line 8 — Total additional nonrefundable credits (1040 line 20)', value: amounts.schedule3Nonrefundable, isTotal: true, namedCellPrefix: 'SCH3_PART1' },
-        { lineNo: '10-15', label: 'Part II Line 15 — Extension & other refundable payments (1040 line 31)', value: amounts.refundableCredits, isTotal: true, namedCellPrefix: 'SCH3_PART2' }
+        { lineNo: '11', label: 'Part II Line 11 — Excess Social Security tax withheld (W-2 Box 4)', value: amounts.excessSocialSecurityTax ?? 0, namedCellPrefix: 'EXCESS_SS_TAX' },
+        { lineNo: '10-15', label: 'Part II Line 15 — Total other payments & refundable credits (1040 line 32)', value: amounts.totalRefundableCredits ?? amounts.refundableCredits, isTotal: true, namedCellPrefix: 'SCH3_PART2' }
       ]
     },
     {
@@ -381,14 +385,15 @@ export default function Form1040ReturnPane({
       title: 'Itemized Deductions (Real Estate & State Taxes)',
       cpaStatus: 'Reconciled',
       lines: [
+        { lineNo: '5a', label: 'Line 5a — State and local income taxes (W-2 Box 17 / 19)', value: amounts.stateLocalIncomeTax ?? 0, namedCellPrefix: 'STATE_INCOME_TAX' },
+        { lineNo: '5b', label: 'Line 5b — State and local real estate taxes', value: amounts.propertyTax ?? 0, cat: 'Real Estate Taxes Woodridge', namedCellPrefix: 'PROPTAX_WR' },
         {
-          lineNo: '5b',
+          lineNo: '5e',
           label: amounts.rules.saltCap != null
-            ? `Line 5b — State and local real estate taxes (SALT cap $${amounts.rules.saltCap.toLocaleString()})`
-            : 'Line 5b — State and local real estate taxes (Uncapped pre-TCJA)',
+            ? `Line 5e — SALT deduction allowed (capped at $${amounts.rules.saltCap.toLocaleString()})`
+            : 'Line 5e — SALT deduction allowed (Uncapped pre-TCJA)',
           value: amounts.saltDeductible,
-          cat: 'Real Estate Taxes Woodridge',
-          namedCellPrefix: 'PROPTAX_WR'
+          namedCellPrefix: 'SALT_DEDUCTIBLE'
         },
         { lineNo: '8a', label: 'Line 8a — Home mortgage interest and points reported on Form 1098', value: amounts.mortgageInterest, cat: 'Real Estate Interest Woodridge', namedCellPrefix: 'MORTGAGE_WR' },
         { lineNo: '14', label: 'Line 14 — Gifts to charity', value: amounts.charityGifts, namedCellPrefix: 'CHARITY_GIFTS' },

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   BookOpen,
@@ -6,6 +6,7 @@ import {
   Calendar,
   FileText,
   Github,
+  GripVertical,
   Linkedin,
   Mail,
   MapPin,
@@ -20,6 +21,13 @@ import {
   ShieldCheck,
   Users,
 } from 'lucide-react';
+import {
+  computeDropPlacement,
+  endNavDrag,
+  readNavDragFromDrop,
+  startNavDrag,
+  wasRecentlyDragged,
+} from 'synolic.core/blueprints';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 import { getViewAsHeaders } from '@/shared/lib/viewAs';
@@ -53,6 +61,8 @@ export default function HomeL3Rail({
   activeWorkspace = null,
   effectiveRoles = [],
   workspaceTargetRole = null,
+  canReorderNav = false,
+  onReorderNavGroup,
 }) {
   const location = useLocation();
   const { user, viewAs } = useAuth();
@@ -61,6 +71,9 @@ export default function HomeL3Rail({
   const [jobApps, setJobApps] = useState([]);
   const [people, setPeople] = useState([]);
   const [workspaceMembers, setWorkspaceMembers] = useState([]);
+  const dragSourceIdRef = useRef(null);
+  const [draggingId, setDraggingId] = useState(null);
+  const [dropTarget, setDropTarget] = useState(null);
 
   const userRoles = Array.isArray(user?.roles) ? user.roles.map((r) => String(r || '').toLowerCase()) : [];
   const effectiveRoleList = Array.isArray(effectiveRoles)
@@ -151,10 +164,23 @@ export default function HomeL3Rail({
         href,
         section: item.section || null,
         icon: iconForNavKey(item.nav_key, item.label),
+        navItem: item,
       });
     }
     return out;
   }, [navItems, targetWsSlug]);
+
+  const homeL3Siblings = useMemo(
+    () => homeL3Shortcuts.map((s) => s.navItem).filter(Boolean),
+    [homeL3Shortcuts]
+  );
+
+  const clearHomeDrag = () => {
+    dragSourceIdRef.current = null;
+    setDraggingId(null);
+    setDropTarget(null);
+    endNavDrag();
+  };
 
   const overviewItems = useMemo(() => {
     return [
@@ -346,19 +372,118 @@ export default function HomeL3Rail({
             {homeL3Shortcuts.map((it) => {
               const Icon = it.icon;
               const active = isPathActive(it.href);
+              const itemId = String(it.id);
+              const draggableEnabled =
+                canReorderNav &&
+                typeof onReorderNavGroup === 'function' &&
+                homeL3Siblings.length > 1 &&
+                Boolean(it.navItem);
+              const isDragging = draggingId === itemId;
+              const placement = dropTarget?.id === itemId ? dropTarget.placement : null;
+              const dropShadow =
+                placement === 'before'
+                  ? 'inset 0 2px 0 0 var(--accent)'
+                  : placement === 'after'
+                    ? 'inset 0 -2px 0 0 var(--accent)'
+                    : undefined;
               return (
                 <Link
                   key={it.id}
                   to={it.href}
-                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
+                  draggable={draggableEnabled}
+                  onDragStart={
+                    draggableEnabled
+                      ? (e) => {
+                          dragSourceIdRef.current = itemId;
+                          setDraggingId(itemId);
+                          startNavDrag(e, {
+                            nodeId: itemId,
+                            label: String(it.label || 'Workspace'),
+                            level: 3,
+                            parentId: 'hub_home',
+                            scope: 'app',
+                          });
+                        }
+                      : undefined
+                  }
+                  onDragOver={
+                    draggableEnabled
+                      ? (e) => {
+                          const srcId = dragSourceIdRef.current;
+                          if (!srcId || srcId === itemId) return;
+                          e.preventDefault();
+                          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                          const nextPlacement = computeDropPlacement(e, 'vertical', false);
+                          setDropTarget((prev) =>
+                            prev?.id === itemId && prev.placement === nextPlacement
+                              ? prev
+                              : { id: itemId, placement: nextPlacement }
+                          );
+                        }
+                      : undefined
+                  }
+                  onDragLeave={
+                    draggableEnabled
+                      ? (e) => {
+                          if (e.currentTarget.contains(e.relatedTarget)) return;
+                          setDropTarget((prev) => (prev?.id === itemId ? null : prev));
+                        }
+                      : undefined
+                  }
+                  onDrop={
+                    draggableEnabled
+                      ? (e) => {
+                          const dropped = readNavDragFromDrop(e);
+                          const srcId = dragSourceIdRef.current || dropped?.nodeId;
+                          if (!srcId || srcId === itemId) {
+                            clearHomeDrag();
+                            return;
+                          }
+                          e.preventDefault();
+                          const nextPlacement = computeDropPlacement(e, 'vertical', false);
+                          clearHomeDrag();
+                          void onReorderNavGroup({
+                            siblings: homeL3Siblings,
+                            sourceId: srcId,
+                            targetId: itemId,
+                            placement: nextPlacement,
+                            level: 3,
+                            parentId: 'hub_home',
+                          });
+                        }
+                      : undefined
+                  }
+                  onDragEnd={draggableEnabled ? clearHomeDrag : undefined}
+                  onClick={(e) => {
+                    if (wasRecentlyDragged()) {
+                      e.preventDefault();
+                    }
+                  }}
+                  title={draggableEnabled ? 'Drag up/down to reorder' : undefined}
+                  className={`group flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium transition-opacity select-none ${
+                    isDragging ? 'opacity-50' : ''
+                  } ${draggableEnabled ? 'cursor-grab active:cursor-grabbing' : ''}`}
                   style={
                     active
-                      ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
-                      : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
+                      ? {
+                          fontSize: 'var(--font-l3-size, 13px)',
+                          fontWeight: 600,
+                          background: 'var(--accent-soft)',
+                          color: 'var(--accent)',
+                          boxShadow: dropShadow,
+                        }
+                      : {
+                          fontSize: 'var(--font-l3-size, 13px)',
+                          color: 'color-mix(in srgb, currentColor 76%, transparent)',
+                          boxShadow: dropShadow,
+                        }
                   }
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{it.label}</span>
+                  <span className="truncate flex-1 min-w-0">{it.label}</span>
+                  {draggableEnabled && (
+                    <GripVertical className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                  )}
                 </Link>
               );
             })}

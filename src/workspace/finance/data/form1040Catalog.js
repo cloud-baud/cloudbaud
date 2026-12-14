@@ -69,9 +69,12 @@ export function build1040FormsForYear(year, amounts) {
                 { lineNo: '23', section: 'tax_credits', label: 'Line 23 — Other taxes (Schedule 2: SE, 8959, 8960)', value: amounts.otherTaxesTotal },
                 { lineNo: '24', section: 'tax_credits', label: 'Line 24 — Total Tax', value: amounts.totalTax, isTotal: true, isHighlight: true },
 
-                { lineNo: '25d', section: 'payments', label: 'Line 25d — Federal income tax withheld (W-2 / 1099)', value: amounts.withholding },
+                { lineNo: '25a', section: 'payments', label: 'Line 25a — Federal income tax withheld (Form W-2 Box 2)', value: amounts.w2Withholding ?? amounts.withholding },
+                { lineNo: '25b', section: 'payments', label: 'Line 25b — Federal income tax withheld (Form 1099)', value: amounts.withholding1099 ?? 0 },
+                { lineNo: '25c', section: 'payments', label: 'Line 25c — Other withholding (Form 8959 Additional Medicare)', value: amounts.additionalMedicareWithheld ?? 0 },
+                { lineNo: '25d', section: 'payments', label: 'Line 25d — Total federal income tax withheld (25a + 25b + 25c)', value: amounts.withholding, isTotal: true },
                 { lineNo: '26', section: 'payments', label: 'Line 26 — Estimated tax payments & prior overpayment applied', value: amounts.estimatedTaxPayments },
-                { lineNo: '32', section: 'payments', label: 'Line 32 — Other payments & refundable credits (Sch 3 Pt II)', value: amounts.refundableCredits },
+                { lineNo: '32', section: 'payments', label: 'Line 32 — Other payments & refundable credits (Sch 3 Pt II)', value: amounts.totalRefundableCredits ?? amounts.refundableCredits },
                 { lineNo: '33', section: 'payments', label: 'Line 33 — Total Payments', value: amounts.totalPayments, isTotal: true, isHighlight: true },
 
                 {
@@ -168,12 +171,14 @@ export function build1040FormsForYear(year, amounts) {
             title: 'Itemized Deductions (Real Estate & State Taxes)',
             sections: ['deductions'],
             lines: [
+                { lineNo: '5a', section: 'deductions', label: 'Line 5a — State & local income taxes (W-2 Box 17 / 19)', value: amounts.stateLocalIncomeTax ?? 0 },
+                { lineNo: '5b', section: 'deductions', label: 'Line 5b — State & local real estate taxes', value: amounts.propertyTax ?? 0 },
                 {
-                    lineNo: '5b',
+                    lineNo: '5e',
                     section: 'deductions',
                     label: rules.saltCap != null
-                        ? `Line 5b — Real estate & state taxes (SALT cap $${rules.saltCap.toLocaleString()})`
-                        : 'Line 5b — Real estate & state taxes (Uncapped pre-TCJA)',
+                        ? `Line 5e — SALT deduction allowed (capped at $${rules.saltCap.toLocaleString()})`
+                        : 'Line 5e — SALT deduction allowed (Uncapped pre-TCJA)',
                     value: amounts.saltDeductible,
                 },
                 { lineNo: '8a', section: 'deductions', label: 'Line 8a — Home mortgage interest (Form 1098)', value: amounts.mortgageInterest },
@@ -227,7 +232,8 @@ export function build1040FormsForYear(year, amounts) {
             lines: [
                 { lineNo: '1', section: 'tax_credits', label: 'Part I Line 1 — Foreign tax credit (Form 1116)', value: amounts.foreignTaxCredit },
                 { lineNo: '8', section: 'tax_credits', label: 'Part I Line 8 — Total additional nonrefundable credits', value: amounts.schedule3Nonrefundable, isTotal: true },
-                { lineNo: '15', section: 'payments', label: 'Part II Line 15 — Extension & other refundable payments', value: amounts.refundableCredits, isTotal: true },
+                { lineNo: '11', section: 'payments', label: 'Part II Line 11 — Excess Social Security tax withheld (W-2 Box 4)', value: amounts.excessSocialSecurityTax ?? 0 },
+                { lineNo: '15', section: 'payments', label: 'Part II Line 15 — Total other payments & refundable credits', value: amounts.totalRefundableCredits ?? amounts.refundableCredits, isTotal: true },
             ],
         },
     ];
@@ -239,6 +245,20 @@ export function build1040FormsForYear(year, amounts) {
 export function getCanonicalMultiYearLineCatalog(sampleYear = 2022, sampleAmounts = null) {
     const fallbackAmounts = sampleAmounts || {
         w2Wages: 0,
+        w2SocialSecurityWages: 0,
+        w2SocialSecurityTax: 0,
+        w2MedicareWages: 0,
+        w2MedicareTax: 0,
+        w2DependentCare: 0,
+        w2Box12Hsa: 0,
+        stateLocalIncomeTax: 0,
+        saltCombined: 0,
+        w2Withholding: 0,
+        withholding1099: 0,
+        additionalMedicareWithheld: 0,
+        excessSocialSecurityTax: 0,
+        totalRefundableCredits: 0,
+        propertyTax: 0,
         taxExemptInterest: 0,
         taxableInterest: 0,
         qualifiedDividends: 0,

@@ -18,6 +18,7 @@ import {
   FileText,
   FlaskConical,
   GitBranch,
+  GripVertical,
   Home,
   Inbox,
   Key,
@@ -61,10 +62,16 @@ import {
   ShellFooterStatusBar,
   SynolicChatPanel,
   buildMobileBottomActionsFromNav,
+  computeDropPlacement,
+  endNavDrag,
+  readNavDragFromDrop,
   resolveDefaultBotName,
   resolveMobileShellSpec,
+  startNavDrag,
   useAppearance,
+  wasRecentlyDragged,
 } from 'synolic.core/blueprints';
+import { toast } from 'sonner';
 import { ensureTimeZoneSuffix } from 'synolic.core/footer';
 import { GlobalSearchBox } from 'synolic.core/search';
 import CloudBaudLogo from '@/components/common/CloudBaudLogo';
@@ -75,11 +82,16 @@ import {
   NAV_UPDATED_EVENT,
   TOPBAR_BRAND_SCREEN_SLUG,
   WSR_LIST_UPDATED_EVENT,
+  applyReorderedRanksToNavList,
+  computeReorderedSiblings,
   detectWorkspaceFromPath,
   extractTopbarSearchSpec,
+  invalidateNavCache,
+  notifyNavUpdated,
   readAppBranding,
   readAvatarMenuPolicy,
   readNavContext,
+  reorderNavItems,
 } from '@/shared/lib/synolicPrimitives';
 import OllamaChatPanel from '@/workspace/collaboration/OllamaChatPanel';
 import WorkspaceChat from '@/workspace/collaboration/WorkspaceChat';
@@ -665,11 +677,17 @@ export default function SynolicWorkspaceShell() {
   }, [appearance?.config?.typography]);
 
   const [navItems, setNavItems] = useState([]);
+  const navItemsRef = useRef(navItems);
+  navItemsRef.current = navItems;
   const [navUserRoles, setNavUserRoles] = useState([]);
   const [navRealRoles, setNavRealRoles] = useState([]);
+  const [navMeta, setNavMeta] = useState({ navMode: 'inherit', navAppSlug: null });
   const [workspaceTargetRole, setWorkspaceTargetRole] = useState(null);
   const [navLoading, setNavLoading] = useState(true);
   const [navAccessDenied, setNavAccessDenied] = useState(null);
+  const dragMetaRef = useRef(null);
+  const [draggingNavId, setDraggingNavId] = useState(null);
+  const [dropTargetNav, setDropTargetNav] = useState(null);
   const [lastSyncedLabel, setLastSyncedLabel] = useState(() => formatTimeWithZone());
   const [avatarMenuItems, setAvatarMenuItems] = useState([]);
   const [branding, setBranding] = useState({ name: 'CloudBaud', domain: 'cloudbaud.com' });
@@ -905,15 +923,25 @@ export default function SynolicWorkspaceShell() {
         setNavItems([]);
         setNavUserRoles([]);
         setNavRealRoles([]);
+        setNavMeta({
+          navMode: navCtx.navMode || 'isolated',
+          navAppSlug: navCtx.navAppSlug || activeWorkspaceSlug || null,
+        });
         setWorkspaceTargetRole(null);
         navLoadedOnceRef.current = true;
         return;
       }
       setNavAccessDenied(null);
-      setNavItems(navCtx.items || []);
+      const loadedItems = navCtx.items || [];
+      navItemsRef.current = loadedItems;
+      setNavItems(loadedItems);
       navLoadedOnceRef.current = true;
       setNavUserRoles(Array.isArray(navCtx.user?.roles) ? navCtx.user.roles : []);
       setNavRealRoles(Array.isArray(navCtx.user?.realRoles) ? navCtx.user.realRoles : []);
+      setNavMeta({
+        navMode: navCtx.navMode || 'inherit',
+        navAppSlug: navCtx.navAppSlug || null,
+      });
       setWorkspaceTargetRole(navCtx.workspaceTargetRole || null);
       if (navCtx.topbarScreen) {
         setSearchBoxSpec(extractTopbarSearchSpec(navCtx.topbarScreen));
@@ -1183,6 +1211,165 @@ export default function SynolicWorkspaceShell() {
   const activeSettingsBladeKey = settingsSegments[1] || 'profile';
   const activeSettingsFilterSlug = settingsSegments[2] || '';
   const isAdminCaller = navUserRoles.some((r) => ADMIN_ROLES.has(String(r).toLowerCase()));
+  const canReorderNav = useMemo(() => {
+    if (!user || isCompactViewport) return false;
+    const roleSource = navRealRoles.length > 0 ? navRealRoles : navUserRoles;
+    const effectiveRoleSet = new Set(roleSource.map((r) => String(r || '').toLowerCase()));
+    const hasAdminRole = effectiveRoleSet.has('app_admin') || effectiveRoleSet.has('app_owner');
+    if (!hasAdminRole) return false;
+    if (navMeta.navMode === 'isolated' && navMeta.navAppSlug && navMeta.navAppSlug !== 'cloudbaud') {
+      return false;
+    }
+    return true;
+  }, [user, isCompactViewport, navRealRoles, navUserRoles, navMeta.navMode, navMeta.navAppSlug]);
+
+  const clearNavDragState = useCallback(() => {
+    dragMetaRef.current = null;
+    setDraggingNavId(null);
+    setDropTargetNav(null);
+    endNavDrag();
+  }, []);
+
+  const handleNavGroupReorder = useCallback(
+    async ({ siblings, sourceId, targetId, placement, level, parentId }) => {
+      const { changed, updates } = computeReorderedSiblings(siblings, sourceId, targetId, placement);
+      if (!changed || updates.length === 0) return;
+
+      const snapshot = navItemsRef.current;
+      const optimistic = applyReorderedRanksToNavList(snapshot, updates);
+      navItemsRef.current = optimistic;
+      setNavItems(optimistic);
+
+      try {
+        await reorderNavItems({
+          level,
+          parent_id: parentId ?? null,
+          items: updates,
+          notify: false,
+        });
+        setLastSyncedLabel(formatTimeWithZone());
+        const hasPinned = updates.some((u) => String(u.id).startsWith('pinned:'));
+        if (hasPinned) {
+          notifyNavUpdated();
+        } else {
+          invalidateNavCache();
+        }
+      } catch (err) {
+        navItemsRef.current = snapshot;
+        setNavItems(snapshot);
+        toast.error(err?.message || 'Failed to reorder menu items.');
+      }
+    },
+    []
+  );
+
+  const getNavDragProps = ({
+    item,
+    siblings,
+    groupKey,
+    axis = 'vertical',
+    level,
+    parentId = null,
+    enabled = true,
+    label,
+  }) => {
+    if (!canReorderNav || !enabled || !item?.id || !Array.isArray(siblings) || siblings.length < 2) {
+      return {
+        isDraggable: false,
+        isDragging: false,
+        dropPlacement: null,
+        dragProps: {},
+        dropIndicatorStyle: undefined,
+      };
+    }
+    const itemId = String(item.id);
+    const isDragging = draggingNavId === itemId;
+    const dropPlacement =
+      dropTargetNav?.id === itemId && dropTargetNav?.groupKey === groupKey
+        ? dropTargetNav.placement
+        : null;
+    const dropIndicatorStyle = !dropPlacement
+      ? undefined
+      : axis === 'horizontal'
+        ? dropPlacement === 'before'
+          ? 'inset 3px 0 0 0 var(--accent)'
+          : 'inset -3px 0 0 0 var(--accent)'
+        : dropPlacement === 'before'
+          ? 'inset 0 2px 0 0 var(--accent)'
+          : 'inset 0 -2px 0 0 var(--accent)';
+
+    return {
+      isDraggable: true,
+      isDragging,
+      dropPlacement,
+      dropIndicatorStyle,
+      dragProps: {
+        draggable: true,
+        onDragStart: (e) => {
+          const meta = {
+            nodeId: itemId,
+            groupKey,
+            level: Number(level ?? item.level ?? 1),
+            parentId,
+            siblings,
+          };
+          dragMetaRef.current = meta;
+          setDraggingNavId(itemId);
+          startNavDrag(e, {
+            nodeId: itemId,
+            label: String(label ?? item.label ?? item.name ?? 'Menu'),
+            level: Math.max(1, Math.min(4, Number(level ?? item.level ?? 1))),
+            parentId: parentId ? String(parentId) : null,
+            scope: isSettingsRoute ? 'settings' : 'app',
+          });
+        },
+        onDragOver: (e) => {
+          const activeMeta = dragMetaRef.current;
+          if (!activeMeta || activeMeta.groupKey !== groupKey || activeMeta.nodeId === itemId) {
+            return;
+          }
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          const placement = computeDropPlacement(e, axis, false);
+          setDropTargetNav((prev) =>
+            prev?.id === itemId && prev.groupKey === groupKey && prev.placement === placement
+              ? prev
+              : { id: itemId, groupKey, placement }
+          );
+        },
+        onDragLeave: (e) => {
+          if (e.currentTarget.contains(e.relatedTarget)) return;
+          setDropTargetNav((prev) =>
+            prev?.id === itemId && prev.groupKey === groupKey ? null : prev
+          );
+        },
+        onDrop: (e) => {
+          const activeMeta = dragMetaRef.current;
+          const dropped = readNavDragFromDrop(e);
+          const sourceId = activeMeta?.nodeId || dropped?.nodeId;
+          if (!activeMeta || activeMeta.groupKey !== groupKey || !sourceId || sourceId === itemId) {
+            clearNavDragState();
+            return;
+          }
+          e.preventDefault();
+          const placement = computeDropPlacement(e, axis, false);
+          const reorderArgs = {
+            siblings: activeMeta.siblings,
+            sourceId,
+            targetId: itemId,
+            placement,
+            level: activeMeta.level,
+            parentId: activeMeta.parentId,
+          };
+          clearNavDragState();
+          void handleNavGroupReorder(reorderArgs);
+        },
+        onDragEnd: () => {
+          clearNavDragState();
+        },
+      },
+    };
+  };
 
   const settingsCategories = useMemo(() => {
     const root = navItems.find((n) => n.level === 1 && isSettingsMenuNode(n));
@@ -1198,10 +1385,10 @@ export default function SynolicWorkspaceShell() {
                 const bKey = b.nav_key || b.id;
                 const filters = navItems
                   .filter((f) => f.level === 4 && (f.parent_id === bKey || f.parent_id === b.id))
-                  .map((f) => ({ label: f.label, slug: f.slug || toFilterSlug(f.label) }));
-                return { key: bladeKey, label: b.label, filters };
+                  .map((f) => ({ id: f.id, label: f.label, slug: f.slug || toFilterSlug(f.label), navItem: f }));
+                return { id: b.id, key: bladeKey, label: b.label, filters, navItem: b };
               });
-            return { key: catKey, label: cat.label, items: blades };
+            return { key: catKey, label: cat.label, items: blades, navItem: cat };
           })
           .filter((c) => c.items.length > 0)
       : [];
@@ -1212,10 +1399,13 @@ export default function SynolicWorkspaceShell() {
         : SETTINGS_CATEGORIES_FALLBACK.map((c) => ({
             key: c.key,
             label: c.label,
+            navItem: null,
             items: c.items.map((b) => ({
+              id: null,
               key: b.key,
               label: b.label,
-              filters: b.filters.map((f) => ({ label: f.label, slug: f.slug || toFilterSlug(f.label) })),
+              navItem: null,
+              filters: b.filters.map((f) => ({ id: null, label: f.label, slug: f.slug || toFilterSlug(f.label), navItem: null })),
             })),
           }));
 
@@ -1804,38 +1994,73 @@ export default function SynolicWorkspaceShell() {
                     {cat.label}
                   </div>
                 )}
-                {cat.items.map((blade) => {
-                  const BladeIcon = SETTINGS_BLADE_ICONS[blade.key] || SlidersHorizontal;
-                  const isActive = blade.key === activeSettingsBladeMeta.key;
-                  const defaultFilterSlug = blade.filters?.[0]?.slug || 'all';
-                  return (
-                    <Link
-                      key={blade.key}
-                      to={`/settings/${blade.key}/${defaultFilterSlug}`}
-                      onClick={() => setMobileNavOpen(false)}
-                      className={`flex items-center gap-2 px-2 py-1.5 rounded font-medium ${
-                        collapsedState ? 'justify-center' : ''
-                      }`}
-                      style={
-                        isActive
-                          ? {
-                              fontSize: 'var(--font-l3-size, 13px)',
-                              fontWeight: 600,
-                              background: 'var(--accent-soft)',
-                              color: 'var(--accent)',
-                            }
-                          : {
-                              fontSize: 'var(--font-l3-size, 13px)',
-                              color: 'color-mix(in srgb, currentColor 76%, transparent)',
-                            }
-                      }
-                      title={collapsedState ? blade.label : undefined}
-                    >
-                      <BladeIcon className="w-3.5 h-3.5 shrink-0" />
-                      {!collapsedState && <span className="truncate">{blade.label}</span>}
-                    </Link>
-                  );
-                })}
+                {(() => {
+                  const settingsL3Siblings = cat.items.map((b) => b.navItem).filter(Boolean);
+                  const canDragSettingsL3 =
+                    !collapsedState && settingsL3Siblings.length === cat.items.length && settingsL3Siblings.length > 1;
+                  return cat.items.map((blade) => {
+                    const BladeIcon = SETTINGS_BLADE_ICONS[blade.key] || SlidersHorizontal;
+                    const isActive = blade.key === activeSettingsBladeMeta.key;
+                    const defaultFilterSlug = blade.filters?.[0]?.slug || 'all';
+                    const drag = getNavDragProps({
+                      item: blade.navItem,
+                      siblings: settingsL3Siblings,
+                      groupKey: `settings-l3:${cat.key}`,
+                      axis: 'vertical',
+                      level: 3,
+                      parentId: cat.key,
+                      enabled: canDragSettingsL3,
+                      label: blade.label,
+                    });
+                    return (
+                      <Link
+                        key={blade.key}
+                        to={`/settings/${blade.key}/${defaultFilterSlug}`}
+                        {...drag.dragProps}
+                        onClick={(e) => {
+                          if (wasRecentlyDragged()) {
+                            e.preventDefault();
+                            return;
+                          }
+                          setMobileNavOpen(false);
+                        }}
+                        className={`group flex items-center gap-2 px-2 py-1.5 rounded font-medium select-none transition-opacity ${
+                          collapsedState ? 'justify-center' : ''
+                        } ${drag.isDragging ? 'opacity-50' : ''} ${
+                          drag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''
+                        }`}
+                        style={
+                          isActive
+                            ? {
+                                fontSize: 'var(--font-l3-size, 13px)',
+                                fontWeight: 600,
+                                background: 'var(--accent-soft)',
+                                color: 'var(--accent)',
+                                boxShadow: drag.dropIndicatorStyle,
+                              }
+                            : {
+                                fontSize: 'var(--font-l3-size, 13px)',
+                                color: 'color-mix(in srgb, currentColor 76%, transparent)',
+                                boxShadow: drag.dropIndicatorStyle,
+                              }
+                        }
+                        title={
+                          collapsedState
+                            ? blade.label
+                            : drag.isDraggable
+                              ? 'Drag up/down to reorder'
+                              : undefined
+                        }
+                      >
+                        <BladeIcon className="w-3.5 h-3.5 shrink-0" />
+                        {!collapsedState && <span className="truncate flex-1 min-w-0">{blade.label}</span>}
+                        {drag.isDraggable && !collapsedState && (
+                          <GripVertical className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                        )}
+                      </Link>
+                    );
+                  });
+                })()}
               </div>
             ))}
           </div>
@@ -1848,6 +2073,8 @@ export default function SynolicWorkspaceShell() {
           activeWorkspace={activeWorkspaceSlug}
           effectiveRoles={navUserRoles}
           workspaceTargetRole={workspaceTargetRole}
+          canReorderNav={canReorderNav && !collapsedState}
+          onReorderNavGroup={handleNavGroupReorder}
         />
       ) : (
         <>
@@ -1863,95 +2090,150 @@ export default function SynolicWorkspaceShell() {
                 No items in this section.
               </div>
             ) : (
-              filteredL3Rail.map((item) => {
-                if (item.is_external) {
-                  return (
-                    <a
-                      key={item.id}
-                      href={item.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={`flex items-center gap-2 px-2 py-1.5 rounded font-medium hover:opacity-90 ${
-                        collapsedState ? 'justify-center' : ''
-                      }`}
-                      style={{
-                        fontSize: 'var(--font-l3-size, 13px)',
-                        color: 'color-mix(in srgb, currentColor 76%, transparent)',
-                      }}
-                      title={collapsedState ? item.label : item.href}
-                    >
-                      <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                      {!collapsedState && <span className="truncate">{item.label}</span>}
-                    </a>
-                  );
-                }
-                const isActive = activeL3?.id === item.id || activeL2?.id === item.id;
-                const isFilingNavItem = item.nav_key === 'l3_fin_tax_filing';
-                return (
-                  <React.Fragment key={item.id}>
-                    <Link
-                      to={scopeApplyHref(item.href)}
-                      onClick={() => setMobileNavOpen(false)}
-                      className={`flex items-center gap-2 px-2 py-1.5 rounded font-medium ${
-                        collapsedState ? 'justify-center' : ''
-                      }`}
-                      style={
-                        isActive
-                          ? {
-                              fontSize: 'var(--font-l3-size, 13px)',
-                              fontWeight: 600,
-                              background: 'var(--accent-soft)',
-                              color: 'var(--accent)',
-                            }
-                          : {
-                              fontSize: 'var(--font-l3-size, 13px)',
-                              color: 'color-mix(in srgb, currentColor 76%, transparent)',
-                            }
-                      }
-                      title={collapsedState ? item.label : undefined}
-                    >
-                      <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
-                      {!collapsedState && <span className="truncate">{item.label}</span>}
-                    </Link>
-                    {isFilingNavItem && !collapsedState && (
-                      <div
-                        className="ml-5 pl-2 border-l space-y-0.5 py-0.5"
-                        style={{ borderColor: 'color-mix(in srgb, currentColor 16%, transparent)' }}
+              (() => {
+                const l3DragEnabled = !collapsedState && !searchQuery.trim();
+                const l3DragLevel = activeL3Items.length > 0 ? 3 : 2;
+                const l3DragParentId =
+                  activeL3Items.length > 0
+                    ? activeL2?.nav_key || activeL2?.id || null
+                    : activeL1?.nav_key || activeL1?.id || null;
+                const l3GroupKey = `l3:${l3DragLevel}:${l3DragParentId || 'root'}`;
+                return filteredL3Rail.map((item) => {
+                  const drag = getNavDragProps({
+                    item,
+                    siblings: filteredL3Rail,
+                    groupKey: l3GroupKey,
+                    axis: 'vertical',
+                    level: l3DragLevel,
+                    parentId: l3DragParentId,
+                    enabled: l3DragEnabled,
+                    label: item.label,
+                  });
+                  if (item.is_external) {
+                    return (
+                      <a
+                        key={item.id}
+                        href={item.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        {...drag.dragProps}
+                        onClick={(e) => {
+                          if (wasRecentlyDragged()) e.preventDefault();
+                        }}
+                        className={`group flex items-center gap-2 px-2 py-1.5 rounded font-medium hover:opacity-90 select-none ${
+                          collapsedState ? 'justify-center' : ''
+                        } ${drag.isDragging ? 'opacity-50' : ''} ${
+                          drag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''
+                        }`}
+                        style={{
+                          fontSize: 'var(--font-l3-size, 13px)',
+                          color: 'color-mix(in srgb, currentColor 76%, transparent)',
+                          boxShadow: drag.dropIndicatorStyle,
+                        }}
+                        title={
+                          collapsedState
+                            ? item.label
+                            : drag.isDraggable
+                              ? `${item.href} · Drag up/down to reorder`
+                              : item.href
+                        }
                       >
-                        {allTaxYearsFromNav.map((yr) => {
-                          const isYrActive = isTaxFilingL3Active && activeFilingYear === yr;
-                          return (
-                            <button
-                              key={yr}
-                              type="button"
-                              onClick={() => {
-                                applyFilingYear(yr, item.href);
-                                setMobileNavOpen(false);
-                              }}
-                              className="w-full text-left flex items-center justify-between px-2 py-1 rounded font-mono cursor-pointer transition-colors"
-                              style={
-                                isYrActive
-                                  ? {
-                                      fontSize: 'var(--font-l4-size, 12px)',
-                                      fontWeight: 600,
-                                      background: 'var(--accent-soft)',
-                                      color: 'var(--accent)',
-                                    }
-                                  : {
-                                      fontSize: 'var(--font-l4-size, 12px)',
-                                      color: 'color-mix(in srgb, currentColor 65%, transparent)',
-                                    }
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                        {!collapsedState && <span className="truncate flex-1 min-w-0">{item.label}</span>}
+                        {drag.isDraggable && !collapsedState && (
+                          <GripVertical className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                        )}
+                      </a>
+                    );
+                  }
+                  const isActive = activeL3?.id === item.id || activeL2?.id === item.id;
+                  const isFilingNavItem = item.nav_key === 'l3_fin_tax_filing';
+                  return (
+                    <React.Fragment key={item.id}>
+                      <Link
+                        to={scopeApplyHref(item.href)}
+                        {...drag.dragProps}
+                        onClick={(e) => {
+                          if (wasRecentlyDragged()) {
+                            e.preventDefault();
+                            return;
+                          }
+                          setMobileNavOpen(false);
+                        }}
+                        className={`group flex items-center gap-2 px-2 py-1.5 rounded font-medium select-none transition-opacity ${
+                          collapsedState ? 'justify-center' : ''
+                        } ${drag.isDragging ? 'opacity-50' : ''} ${
+                          drag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''
+                        }`}
+                        style={
+                          isActive
+                            ? {
+                                fontSize: 'var(--font-l3-size, 13px)',
+                                fontWeight: 600,
+                                background: 'var(--accent-soft)',
+                                color: 'var(--accent)',
+                                boxShadow: drag.dropIndicatorStyle,
                               }
-                            >
-                              <span>{yr}</span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </React.Fragment>
-                );
-              })
+                            : {
+                                fontSize: 'var(--font-l3-size, 13px)',
+                                color: 'color-mix(in srgb, currentColor 76%, transparent)',
+                                boxShadow: drag.dropIndicatorStyle,
+                              }
+                        }
+                        title={
+                          collapsedState
+                            ? item.label
+                            : drag.isDraggable
+                              ? 'Drag up/down to reorder'
+                              : undefined
+                        }
+                      >
+                        <LayoutDashboard className="w-3.5 h-3.5 shrink-0" />
+                        {!collapsedState && <span className="truncate flex-1 min-w-0">{item.label}</span>}
+                        {drag.isDraggable && !collapsedState && (
+                          <GripVertical className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                        )}
+                      </Link>
+                      {isFilingNavItem && !collapsedState && (
+                        <div
+                          className="ml-5 pl-2 border-l space-y-0.5 py-0.5"
+                          style={{ borderColor: 'color-mix(in srgb, currentColor 16%, transparent)' }}
+                        >
+                          {allTaxYearsFromNav.map((yr) => {
+                            const isYrActive = isTaxFilingL3Active && activeFilingYear === yr;
+                            return (
+                              <button
+                                key={yr}
+                                type="button"
+                                onClick={() => {
+                                  applyFilingYear(yr, item.href);
+                                  setMobileNavOpen(false);
+                                }}
+                                className="w-full text-left flex items-center justify-between px-2 py-1 rounded font-mono cursor-pointer transition-colors"
+                                style={
+                                  isYrActive
+                                    ? {
+                                        fontSize: 'var(--font-l4-size, 12px)',
+                                        fontWeight: 600,
+                                        background: 'var(--accent-soft)',
+                                        color: 'var(--accent)',
+                                      }
+                                    : {
+                                        fontSize: 'var(--font-l4-size, 12px)',
+                                        color: 'color-mix(in srgb, currentColor 65%, transparent)',
+                                      }
+                                }
+                              >
+                                <span>{yr}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </React.Fragment>
+                  );
+                });
+              })()
             )}
           </div>
 
@@ -2037,37 +2319,68 @@ export default function SynolicWorkspaceShell() {
       <div className="p-2 space-y-2 flex-1">
         {isSettingsRoute ? (
           <div className="space-y-1">
-            {(activeSettingsBladeMeta.filters || []).map((f, idx) => {
-              const isSelected = activeSettingsFilterSlug
-                ? activeSettingsFilterSlug === f.slug
-                : idx === 0;
-              return (
-                <Link
-                  key={f.slug}
-                  to={`/settings/${activeSettingsBladeMeta.key}/${f.slug}`}
-                  onClick={() => {
-                    setLastClickedL4Label(f.label);
-                    setMobileFilterOpen(false);
-                  }}
-                  className="block px-2.5 py-1.5 rounded truncate font-medium"
-                  style={
-                    isSelected
-                      ? {
-                          fontSize: 'var(--font-l4-size, 12px)',
-                          background: 'var(--accent-soft)',
-                          color: 'var(--accent)',
-                          fontWeight: 600,
-                        }
-                      : {
-                          fontSize: 'var(--font-l4-size, 12px)',
-                          color: 'var(--text-muted)',
-                        }
-                  }
-                >
-                  {f.label}
-                </Link>
-              );
-            })}
+            {(() => {
+              const filters = activeSettingsBladeMeta.filters || [];
+              const settingsL4Siblings = filters.map((x) => x.navItem).filter(Boolean);
+              const canDragSettingsL4 =
+                settingsL4Siblings.length === filters.length && settingsL4Siblings.length > 1;
+              const settingsL4ParentId =
+                activeSettingsBladeMeta.navItem?.nav_key || activeSettingsBladeMeta.key;
+              return filters.map((f, idx) => {
+                const isSelected = activeSettingsFilterSlug
+                  ? activeSettingsFilterSlug === f.slug
+                  : idx === 0;
+                const drag = getNavDragProps({
+                  item: f.navItem,
+                  siblings: settingsL4Siblings,
+                  groupKey: `settings-l4:${activeSettingsBladeMeta.key}`,
+                  axis: 'vertical',
+                  level: 4,
+                  parentId: settingsL4ParentId,
+                  enabled: canDragSettingsL4,
+                  label: f.label,
+                });
+                return (
+                  <Link
+                    key={f.slug}
+                    to={`/settings/${activeSettingsBladeMeta.key}/${f.slug}`}
+                    {...drag.dragProps}
+                    onClick={(e) => {
+                      if (wasRecentlyDragged()) {
+                        e.preventDefault();
+                        return;
+                      }
+                      setLastClickedL4Label(f.label);
+                      setMobileFilterOpen(false);
+                    }}
+                    title={drag.isDraggable ? 'Drag up/down to reorder' : undefined}
+                    className={`group flex items-center gap-1.5 px-2.5 py-1.5 rounded font-medium select-none transition-opacity ${
+                      drag.isDragging ? 'opacity-50' : ''
+                    } ${drag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                    style={
+                      isSelected
+                        ? {
+                            fontSize: 'var(--font-l4-size, 12px)',
+                            background: 'var(--accent-soft)',
+                            color: 'var(--accent)',
+                            fontWeight: 600,
+                            boxShadow: drag.dropIndicatorStyle,
+                          }
+                        : {
+                            fontSize: 'var(--font-l4-size, 12px)',
+                            color: 'var(--text-muted)',
+                            boxShadow: drag.dropIndicatorStyle,
+                          }
+                    }
+                  >
+                    <span className="truncate flex-1 min-w-0">{f.label}</span>
+                    {drag.isDraggable && (
+                      <GripVertical className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                    )}
+                  </Link>
+                );
+              });
+            })()}
           </div>
         ) : isWsrL3Active && effectiveL4Items.length === 0 ? (
           <div className="px-2 py-2 space-y-2">
@@ -2220,6 +2533,7 @@ export default function SynolicWorkspaceShell() {
                 return normalizePath(location.pathname) === normalizePath(href);
               };
               const hasExactMatch = effectiveL4Items.some((item) => matchesItemHref(scopeApplyHref(item.href)));
+              const l4ParentId = activeL3?.nav_key || activeL3?.id || null;
               let lastGroup = null;
               return effectiveL4Items.map((f, idx) => {
                 const scopedHref = scopeApplyHref(f.href);
@@ -2236,6 +2550,19 @@ export default function SynolicWorkspaceShell() {
                 const group = f.data?.group || null;
                 const showGroupHeader = Boolean(group && group !== lastGroup);
                 if (group) lastGroup = group;
+                const l4GroupSiblings = group
+                  ? effectiveL4Items.filter((x) => (x.data?.group || null) === group)
+                  : effectiveL4Items;
+                const drag = getNavDragProps({
+                  item: f,
+                  siblings: l4GroupSiblings,
+                  groupKey: `l4:${l4ParentId || 'root'}:${group || 'default'}`,
+                  axis: 'vertical',
+                  level: 4,
+                  parentId: l4ParentId,
+                  enabled: !isWsrL3Active && !isTaxByYearL3Active,
+                  label: f.label,
+                });
                 return (
                   <React.Fragment key={f.id}>
                     {showGroupHeader && (
@@ -2251,7 +2578,12 @@ export default function SynolicWorkspaceShell() {
                     )}
                     <Link
                       to={targetHref}
-                      onClick={() => {
+                      {...drag.dragProps}
+                      onClick={(e) => {
+                        if (wasRecentlyDragged()) {
+                          e.preventDefault();
+                          return;
+                        }
                         setLastClickedL4Label(
                           typeof count === 'number' && !String(f.label || '').endsWith(String(count))
                             ? `${f.label} ${count.toLocaleString()}`
@@ -2259,7 +2591,10 @@ export default function SynolicWorkspaceShell() {
                         );
                         setMobileFilterOpen(false);
                       }}
-                      className="flex items-center gap-2 px-2.5 py-1.5 rounded font-medium transition-colors"
+                      title={drag.isDraggable ? 'Drag up/down to reorder' : undefined}
+                      className={`group flex items-center gap-2 px-2.5 py-1.5 rounded font-medium transition-colors select-none ${
+                        drag.isDragging ? 'opacity-50' : ''
+                      } ${drag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''}`}
                       style={
                         isExact
                           ? {
@@ -2267,10 +2602,12 @@ export default function SynolicWorkspaceShell() {
                               background: 'var(--accent-soft)',
                               color: 'var(--accent)',
                               fontWeight: 600,
+                              boxShadow: drag.dropIndicatorStyle,
                             }
                           : {
                               fontSize: 'var(--font-l4-size, 12px)',
                               color: 'var(--text-muted)',
+                              boxShadow: drag.dropIndicatorStyle,
                             }
                       }
                     >
@@ -2281,6 +2618,9 @@ export default function SynolicWorkspaceShell() {
                         ) : null;
                       })()}
                       <span className="truncate flex-1 min-w-0">{f.label}</span>
+                      {drag.isDraggable && (
+                        <GripVertical className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                      )}
                       {f.data?.wsr_status && (
                         <span
                           className="shrink-0 px-1.5 py-0.5 rounded-full leading-none"
@@ -2505,11 +2845,28 @@ export default function SynolicWorkspaceShell() {
           <nav className="synolic-shell-nav flex items-center justify-center gap-1 overflow-x-auto py-1 no-scrollbar min-w-0">
             {topbarL1Items.map((item) => {
               const isActive = activeL1?.id === item.id;
+              const drag = getNavDragProps({
+                item,
+                siblings: topbarL1Items,
+                groupKey: 'l1',
+                axis: 'horizontal',
+                level: 1,
+                parentId: null,
+                enabled: true,
+                label: item.label,
+              });
               return (
                 <Link
                   key={item.id}
                   to={scopeApplyHref(item.href)}
-                  className="px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap"
+                  {...drag.dragProps}
+                  onClick={(e) => {
+                    if (wasRecentlyDragged()) e.preventDefault();
+                  }}
+                  title={drag.isDraggable ? 'Drag left/right to reorder' : undefined}
+                  className={`px-3 py-1.5 rounded-md font-medium transition-colors whitespace-nowrap select-none ${
+                    drag.isDragging ? 'opacity-50' : ''
+                  } ${drag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''}`}
                   style={
                     isActive
                       ? {
@@ -2518,10 +2875,12 @@ export default function SynolicWorkspaceShell() {
                           background: 'var(--bg-elevated)',
                           color: 'var(--text-primary)',
                           border: '1px solid var(--border-strong)',
+                          boxShadow: drag.dropIndicatorStyle,
                         }
                       : {
                           fontSize: 'var(--font-l1-size, 16px)',
                           color: 'color-mix(in srgb, var(--text-primary) 92%, transparent)',
+                          boxShadow: drag.dropIndicatorStyle,
                         }
                   }
                 >
@@ -2876,7 +3235,8 @@ export default function SynolicWorkspaceShell() {
               const rightInternalL2 = visibleInternalL2.filter(isRightAlignedL2);
               const showExternalDivider =
                 leftInternalL2.length > 0 || (isApplyRoute && Boolean(applyWorkspaceSlug));
-              const renderInternalL2Tab = (l2) => {
+              const l2ParentId = activeL1?.nav_key || activeL1?.id || null;
+              const renderInternalL2Tab = (l2, siblings, groupKey) => {
                 const isActive = activeL2?.id === l2.id;
                 const isHomePortalTab = l2.nav_key === 'app_home_portal' || l2.label === 'Home Workspace';
                 const tabLabel = isHomePortalTab && activeWorkspaceName ? activeWorkspaceName : l2.label;
@@ -2884,11 +3244,28 @@ export default function SynolicWorkspaceShell() {
                   isHomePortalTab && isApplyRoute && applyWorkspaceSlug
                     ? `/apply/${applyWorkspaceSlug}`
                     : scopeApplyHref(l2.href);
+                const drag = getNavDragProps({
+                  item: l2,
+                  siblings,
+                  groupKey,
+                  axis: 'horizontal',
+                  level: 2,
+                  parentId: l2ParentId,
+                  enabled: true,
+                  label: tabLabel,
+                });
                 return (
                   <Link
                     key={l2.id}
                     to={tabHref}
-                    className="px-3 py-1 rounded-md font-medium transition-all whitespace-nowrap shrink-0"
+                    {...drag.dragProps}
+                    onClick={(e) => {
+                      if (wasRecentlyDragged()) e.preventDefault();
+                    }}
+                    title={drag.isDraggable ? 'Drag left/right to reorder' : undefined}
+                    className={`px-3 py-1 rounded-md font-medium transition-all whitespace-nowrap shrink-0 select-none ${
+                      drag.isDragging ? 'opacity-50' : ''
+                    } ${drag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''}`}
                     style={
                       isActive
                         ? {
@@ -2897,10 +3274,12 @@ export default function SynolicWorkspaceShell() {
                             color: 'var(--accent)',
                             background: 'var(--accent-soft)',
                             border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
+                            boxShadow: drag.dropIndicatorStyle,
                           }
                         : {
                             fontSize: 'var(--font-l2-size, 14px)',
                             color: 'var(--text-secondary)',
+                            boxShadow: drag.dropIndicatorStyle,
                           }
                     }
                   >
@@ -2908,9 +3287,12 @@ export default function SynolicWorkspaceShell() {
                   </Link>
                 );
               };
+              const leftGroupKey = `l2-left:${l2ParentId || 'root'}`;
+              const extGroupKey = `l2-ext:${l2ParentId || 'root'}`;
+              const rightGroupKey = `l2-right:${l2ParentId || 'root'}`;
               return (
                 <>
-                  {leftInternalL2.map(renderInternalL2Tab)}
+                  {leftInternalL2.map((l2) => renderInternalL2Tab(l2, leftInternalL2, leftGroupKey))}
                   {externalL2Portals.length > 0 && (
                     <>
                       {showExternalDivider && (
@@ -2920,25 +3302,47 @@ export default function SynolicWorkspaceShell() {
                           aria-hidden="true"
                         />
                       )}
-                      {externalL2Portals.map((portal) => (
-                        <a
-                          key={portal.id}
-                          href={portal.href}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          title={portal.data?.portal_role ? `${portal.label} — ${portal.data.portal_role}` : portal.href}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-all whitespace-nowrap shrink-0 hover:opacity-85"
-                          style={{
-                            fontSize: 'var(--font-l3-size, 13px)',
-                            background: 'var(--bg-elevated)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--text-primary)',
-                          }}
-                        >
-                          <span>{portal.label}</span>
-                          <ExternalLink className="w-3 h-3 shrink-0 opacity-70" />
-                        </a>
-                      ))}
+                      {externalL2Portals.map((portal) => {
+                        const drag = getNavDragProps({
+                          item: portal,
+                          siblings: externalL2Portals,
+                          groupKey: extGroupKey,
+                          axis: 'horizontal',
+                          level: 2,
+                          parentId: l2ParentId,
+                          enabled: true,
+                          label: portal.label,
+                        });
+                        const baseTitle = portal.data?.portal_role
+                          ? `${portal.label} — ${portal.data.portal_role}`
+                          : portal.href;
+                        return (
+                          <a
+                            key={portal.id}
+                            href={portal.href}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            {...drag.dragProps}
+                            onClick={(e) => {
+                              if (wasRecentlyDragged()) e.preventDefault();
+                            }}
+                            title={drag.isDraggable ? `${baseTitle} · Drag left/right to reorder` : baseTitle}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-all whitespace-nowrap shrink-0 hover:opacity-85 select-none ${
+                              drag.isDragging ? 'opacity-50' : ''
+                            } ${drag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                            style={{
+                              fontSize: 'var(--font-l3-size, 13px)',
+                              background: 'var(--bg-elevated)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-primary)',
+                              boxShadow: drag.dropIndicatorStyle,
+                            }}
+                          >
+                            <span>{portal.label}</span>
+                            <ExternalLink className="w-3 h-3 shrink-0 opacity-70" />
+                          </a>
+                        );
+                      })}
                     </>
                   )}
                   {rightInternalL2.length > 0 && (
@@ -2952,7 +3356,7 @@ export default function SynolicWorkspaceShell() {
                           aria-hidden="true"
                         />
                       )}
-                      {rightInternalL2.map(renderInternalL2Tab)}
+                      {rightInternalL2.map((l2) => renderInternalL2Tab(l2, rightInternalL2, rightGroupKey))}
                     </div>
                   )}
                 </>

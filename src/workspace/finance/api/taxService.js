@@ -183,9 +183,87 @@ const toEntryShape = (rec, categoryById) => {
   };
 };
 
+const LOCAL_ENTRIES_KEY_PREFIX = 'cloudbaud_tax_local_entries_';
+const LOCAL_LINES_KEY_PREFIX = 'cloudbaud_tax_local_lines_';
+
+const readLocalEntriesForYear = (yr) => {
+  try {
+    const raw = localStorage.getItem(`${LOCAL_ENTRIES_KEY_PREFIX}${yr}`);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const getLocalFallbackEntries = (year) => {
+  try {
+    if (year != null && year !== '') {
+      return readLocalEntriesForYear(Number(year));
+    }
+    const all = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith(LOCAL_ENTRIES_KEY_PREFIX)) {
+        const yr = k.slice(LOCAL_ENTRIES_KEY_PREFIX.length);
+        all.push(...readLocalEntriesForYear(yr));
+      }
+    }
+    return all;
+  } catch {
+    return [];
+  }
+};
+
+const saveLocalFallbackEntry = (year, entry) => {
+  try {
+    const yr = Number(year);
+    const list = readLocalEntriesForYear(yr);
+    const clean = stripForbiddenTaxPii(entry);
+    const cid = String(clean.category_id || clean.account_id || '');
+    const next = [
+      ...list.filter((item) => String(item.category_id || item.account_id || '') !== cid),
+      { ...clean, year: yr },
+    ];
+    localStorage.setItem(`${LOCAL_ENTRIES_KEY_PREFIX}${yr}`, JSON.stringify(next));
+  } catch {
+    // Ignore storage quota errors
+  }
+};
+
+const getLocalFallbackLines = (year) => {
+  try {
+    const raw = localStorage.getItem(`${LOCAL_LINES_KEY_PREFIX}${Number(year)}`);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const saveLocalFallbackLine = (year, formCode, lineNo, payload) => {
+  try {
+    const yr = Number(year);
+    const map = getLocalFallbackLines(yr);
+    const key = `${String(formCode).toUpperCase()}:${String(lineNo)}`;
+    map[key] = {
+      ...(map[key] || {}),
+      ...stripForbiddenTaxPii(payload),
+      tax_year: yr,
+      form_code: String(formCode).toUpperCase(),
+      line_no: String(lineNo),
+      updated_at: new Date().toISOString(),
+    };
+    localStorage.setItem(`${LOCAL_LINES_KEY_PREFIX}${yr}`, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+};
+
 export const getTaxEntries = async (year) => {
   const { effectiveUserId, ownerId } = await getOwnerContext();
-  if (!effectiveUserId) return [];
+  const localRows = getLocalFallbackEntries(year);
+  if (!effectiveUserId) return localRows;
   try {
     const yearFilter = year != null && year !== '' ? String(year) : undefined;
     const [entries, legacyValues, categorySource] = await Promise.all([
@@ -223,9 +301,21 @@ export const getTaxEntries = async (year) => {
         source: 'tax_input_value',
       }, categoryById));
     }
+
+    // Local fallback entries (offline / pre-auth extraction cache): remote always wins when both exist
+    for (const loc of localRows) {
+      const cid = loc.category_id ?? loc.account_id;
+      const entryYear = loc.year != null ? Number(loc.year) : (year != null ? Number(year) : null);
+      if (!cid || entryYear == null) continue;
+      const key = `${cid}-${entryYear}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(toEntryShape(loc, categoryById));
+    }
+
     return result;
   } catch {
-    return [];
+    return localRows;
   }
 };
 
@@ -713,12 +803,13 @@ const normalizeOptionalAmount = (val) => {
 
 export const getTaxLines = async (year) => {
   const { effectiveUserId } = await getOwnerContext();
-  if (!effectiveUserId) return {};
+  const localMap = year != null && year !== '' ? getLocalFallbackLines(year) : {};
+  if (!effectiveUserId) return localMap;
   try {
     const rows = await listFinance('tax_line', {
       filters: year != null && year !== '' ? { tax_year: String(Number(year)) } : undefined,
     });
-    const map = {};
+    const map = { ...localMap };
     for (const row of rows) {
       const formCode = String(row.form_code || '').trim().toUpperCase();
       const lineNo = String(row.line_no || '').trim();
@@ -742,7 +833,7 @@ export const getTaxLines = async (year) => {
     }
     return map;
   } catch {
-    return {};
+    return localMap;
   }
 };
 
@@ -1030,4 +1121,107 @@ export const saveTaxChecklistState = async (year, { permState, annualState, cpaS
   }
 
   return results;
+};
+
+/**
+ * Persist an extracted PDF population plan to tax_entry + tax_line (Draft ONLY — never overwrites amount_cpa).
+ * Falls back cleanly to persistent localStorage cache if unauthenticated/offline so local tests always work.
+ */
+export const applyExtractedPlanToForm1040 = async ({ year, plan, docMeta = {} } = {}) => {
+  const yearNum = Number(year);
+  if (!Number.isFinite(yearNum) || !plan) {
+    throw new Error('year and plan are required');
+  }
+
+  const entryMutations = Array.isArray(plan.entryMutations) ? plan.entryMutations : [];
+  const taxLinePayloads = Array.isArray(plan.taxLinePayloads) ? plan.taxLinePayloads : [];
+  const formType = String(docMeta.formType || 'TAX_DOC');
+  const sourceDocId = docMeta.docId || null;
+  const sourceDocName = docMeta.fileName || null;
+
+  let persistedToCloud = false;
+  let entriesSaved = 0;
+  let linesSaved = 0;
+
+  const { user } = await getOwnerContext();
+
+  for (const mut of entryMutations) {
+    const entryPayload = stripForbiddenTaxPii({
+      amount: mut.nextAmount,
+      amount_draft: mut.nextAmount,
+      category_id: mut.categoryId,
+      account_id: mut.categoryId,
+      category_name: mut.categoryName,
+      source: 'PDF_EXTRACTION',
+      extracted_form_type: formType,
+      source_doc_id: sourceDocId,
+      source_doc_name: sourceDocName,
+      notes: `Extracted from ${sourceDocName || formType} (${(mut.sourceBoxes || []).join(', ')})`,
+      updated_at: new Date().toISOString(),
+    });
+
+    // Always update local fallback cache for immediate offline resilience
+    saveLocalFallbackEntry(yearNum, entryPayload);
+
+    if (user) {
+      try {
+        await upsertTaxEntry(mut.categoryId, yearNum, entryPayload);
+        persistedToCloud = true;
+      } catch (err) {
+        console.warn('[applyExtractedPlanToForm1040] Remote tax_entry upsert fallback to local:', err);
+      }
+    }
+    entriesSaved += 1;
+  }
+
+  // Persist Draft values across all affected Form 1040 & Schedule lines (preserving amount_cpa!)
+  const linesToSave = taxLinePayloads.filter((l) => l.changed);
+  for (const line of linesToSave) {
+    saveLocalFallbackLine(yearNum, line.formCode, line.lineNo, {
+      label: line.label,
+      amount_draft: line.amount_draft,
+    });
+
+    if (user) {
+      try {
+        await saveTaxLine(yearNum, line.formCode, line.lineNo, {
+          label: line.label,
+          amount_draft: line.amount_draft,
+        });
+        persistedToCloud = true;
+      } catch (err) {
+        console.warn('[applyExtractedPlanToForm1040] Remote tax_line save fallback to local:', err);
+      }
+    }
+    linesSaved += 1;
+  }
+
+  // Optionally annotate the uploaded remote tax_document entity with PII-free extraction summary
+  if (user && docMeta.remoteDocId) {
+    try {
+      await patchFinanceEntityData(
+        docMeta.remoteDocId,
+        stripForbiddenTaxPii({
+          extracted_form_type: formType,
+          extracted_year: docMeta.detectedYear || yearNum,
+          extracted_payer: docMeta.payerName || null,
+          extracted_field_count: Number(docMeta.fieldCount || entryMutations.length),
+          extracted_applied_at: new Date().toISOString(),
+        })
+      );
+    } catch (err) {
+      console.warn('[applyExtractedPlanToForm1040] tax_document metadata patch skipped:', err);
+    }
+  }
+
+  return {
+    ok: true,
+    year: yearNum,
+    persistedToCloud,
+    entriesSaved,
+    linesSaved,
+    touchedSections: plan.touchedSections || [],
+    changedLineKeys: plan.changedLineKeys || [],
+    checklistItemId: plan.checklistItemId || null,
+  };
 };

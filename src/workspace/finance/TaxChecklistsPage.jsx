@@ -12,16 +12,27 @@ import {
     ListChecks,
     Loader2,
     Plus,
+    Sparkles,
     Upload,
     X,
 } from 'lucide-react';
 import TaxChecklist from './components/TaxChecklist';
+import PdfExtractionModal from './components/PdfExtractionModal';
 import SpreadsheetPreview from './components/SpreadsheetPreview';
 import { TAX_DOCUMENTS_BY_YEAR } from './components/SupportingDocsViewerPane';
-import { getMyDocuments, resolveTaxDocumentUrl, uploadTaxDocument } from './api/taxService';
+import {
+    getChartOfAccounts,
+    getMyDocuments,
+    getTaxCarryforwards,
+    getTaxEntries,
+    resolveTaxDocumentUrl,
+    uploadTaxDocument,
+} from './api/taxService';
 import { useTaxYears } from './hooks/useTaxYears';
 import { useTaxChecklists } from './hooks/useTaxChecklists';
+import { WORKFLOW_STATUS } from './data/taxChecklistsModel';
 import { resolveDocumentUrl, saveTaxDocumentBlob } from './utils/taxDocumentStorage';
+import { extractTaxDocumentFromBlobOrUrl, extractTaxDocumentFromFile } from './utils/taxPdfExtractor';
 import { TAX_DRIVE_FOLDER_URL } from '@/shared/lib/appConfig';
 
 export default function TaxChecklistsPage() {
@@ -106,16 +117,30 @@ export default function TaxChecklistsPage() {
         return '/finance';
     }, [workspaceSlug, location.pathname]);
 
-    const { stats } = useTaxChecklists(year);
+    const { stats, setItemStatus } = useTaxChecklists(year);
 
     const [spokeDocs, setSpokeDocs] = useState([]);
     const [customDocs, setCustomDocs] = useState([]);
+    const [accounts, setAccounts] = useState([]);
+    const [entries, setEntries] = useState([]);
+    const [carryforwards, setCarryforwards] = useState([]);
     const [previewDoc, setPreviewDoc] = useState(null);
     const [previewUrl, setPreviewUrl] = useState(null);
     const [isPreviewLoading, setIsPreviewLoading] = useState(false);
     const [isUploading, setIsUploading] = useState(false);
     const [uploadTargetDoc, setUploadTargetDoc] = useState(null);
     const [uploadMessage, setUploadMessage] = useState('');
+    const [populatedSummary, setPopulatedSummary] = useState(null);
+    const [extractModal, setExtractModal] = useState({
+        isOpen: false,
+        fileName: '',
+        docId: null,
+        remoteDocId: null,
+        extraction: null,
+        isExtracting: false,
+        progress: '',
+        error: '',
+    });
     const fileInputRef = useRef(null);
     const activeBlobRef = useRef(null);
 
@@ -128,8 +153,20 @@ export default function TaxChecklistsPage() {
         }
     }, [year]);
 
+    const loadTaxContext = useCallback(async (targetYear = year) => {
+        const [accs, ents, cfs] = await Promise.all([
+            getChartOfAccounts().catch(() => []),
+            getTaxEntries(targetYear).catch(() => []),
+            getTaxCarryforwards(targetYear).catch(() => []),
+        ]);
+        setAccounts(Array.isArray(accs) ? accs : []);
+        setEntries(Array.isArray(ents) ? ents : []);
+        setCarryforwards(Array.isArray(cfs) ? cfs : []);
+    }, [year]);
+
     useEffect(() => {
         void loadSpokeDocs();
+        void loadTaxContext(year);
         try {
             const saved = localStorage.getItem(`cloudbaud_tax_custom_docs_${year}`);
             if (saved) {
@@ -150,7 +187,8 @@ export default function TaxChecklistsPage() {
         }
         setPreviewDoc(null);
         setPreviewUrl(null);
-    }, [year, loadSpokeDocs]);
+        setPopulatedSummary(null);
+    }, [year, loadSpokeDocs, loadTaxContext]);
 
     useEffect(() => {
         return () => {
@@ -268,17 +306,27 @@ export default function TaxChecklistsPage() {
         const file = e.target.files?.[0];
         if (!file) return;
         setIsUploading(true);
+        const docId = uploadTargetDoc?.id || `doc_custom_${Date.now()}`;
+        let remoteDocId = null;
+        let isExtractable = false;
         try {
             const localUrl = URL.createObjectURL(file);
-            const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+            const lower = file.name.toLowerCase();
+            const isPdf = file.type === 'application/pdf' || lower.endsWith('.pdf');
+            const isImage =
+                file.type.startsWith('image/') ||
+                lower.endsWith('.png') ||
+                lower.endsWith('.jpg') ||
+                lower.endsWith('.jpeg') ||
+                lower.endsWith('.webp');
             const isXlsx =
-                file.name.toLowerCase().endsWith('.xlsx') ||
-                file.name.toLowerCase().endsWith('.xls') ||
-                file.name.toLowerCase().endsWith('.csv');
-            const isDocx = file.name.toLowerCase().endsWith('.docx') || file.name.toLowerCase().endsWith('.doc');
-            const docType = isPdf ? 'PDF' : isXlsx ? 'XLSX' : isDocx ? 'DOCX' : 'DOC';
+                lower.endsWith('.xlsx') ||
+                lower.endsWith('.xls') ||
+                lower.endsWith('.csv');
+            const isDocx = lower.endsWith('.docx') || lower.endsWith('.doc');
+            const docType = isPdf ? 'PDF' : isImage ? 'IMAGE' : isXlsx ? 'XLSX' : isDocx ? 'DOCX' : 'DOC';
+            isExtractable = isPdf || isImage;
 
-            const docId = uploadTargetDoc?.id || `doc_custom_${Date.now()}`;
             const newDoc = {
                 id: docId,
                 name: file.name,
@@ -306,7 +354,8 @@ export default function TaxChecklistsPage() {
             });
 
             try {
-                await uploadTaxDocument(file, year, uploadTargetDoc?.id);
+                const uploadedRecord = await uploadTaxDocument(file, year, uploadTargetDoc?.id);
+                remoteDocId = uploadedRecord?.id || null;
                 await loadSpokeDocs();
             } catch (cloudErr) {
                 console.warn('Cloud storage upload skipped, file cached in IndexedDB:', cloudErr);
@@ -327,10 +376,86 @@ export default function TaxChecklistsPage() {
         } catch (err) {
             console.error('File upload error:', err);
             alert('Upload failed: ' + err.message);
+            return;
         } finally {
             setIsUploading(false);
             if (fileInputRef.current) fileInputRef.current.value = '';
         }
+
+        if (isExtractable) {
+            setExtractModal({
+                isOpen: true,
+                fileName: file.name,
+                docId,
+                remoteDocId,
+                extraction: null,
+                isExtracting: true,
+                progress: 'Reading PDF text layer…',
+                error: '',
+            });
+            try {
+                const extraction = await extractTaxDocumentFromFile(file, {
+                    onProgress: (msg) => setExtractModal((prev) => ({ ...prev, progress: msg })),
+                });
+                setExtractModal((prev) => ({
+                    ...prev,
+                    extraction,
+                    isExtracting: false,
+                    progress: '',
+                }));
+            } catch (err) {
+                setExtractModal((prev) => ({
+                    ...prev,
+                    isExtracting: false,
+                    progress: '',
+                    error: err?.message || 'Failed to parse document.',
+                }));
+            }
+        }
+    };
+
+    const handleExtractPreviewDoc = async () => {
+        if (!previewDoc || !previewUrl) return;
+        setExtractModal({
+            isOpen: true,
+            fileName: previewDoc.name,
+            docId: previewDoc.id,
+            remoteDocId: previewDoc.isRemote ? previewDoc.id : null,
+            extraction: null,
+            isExtracting: true,
+            progress: 'Loading document for extraction…',
+            error: '',
+        });
+        try {
+            const extraction = await extractTaxDocumentFromBlobOrUrl(previewUrl, previewDoc.name, {
+                onProgress: (msg) => setExtractModal((prev) => ({ ...prev, progress: msg })),
+            });
+            setExtractModal((prev) => ({
+                ...prev,
+                extraction,
+                isExtracting: false,
+                progress: '',
+            }));
+        } catch (err) {
+            setExtractModal((prev) => ({
+                ...prev,
+                isExtracting: false,
+                progress: '',
+                error: err?.message || 'Failed to extract fields from this document.',
+            }));
+        }
+    };
+
+    const handleApplyExtractionSuccess = async (result) => {
+        const appliedYear = Number(result?.targetYear || year);
+        if (appliedYear !== year) {
+            setYear(appliedYear);
+        }
+        if (result?.markChecklistReady && result?.checklistItemId) {
+            setItemStatus(result.checklistItemId, WORKFLOW_STATUS.READY_FOR_CPA);
+        }
+        await loadTaxContext(appliedYear);
+        setPopulatedSummary(result);
     };
 
     return (
@@ -347,6 +472,39 @@ export default function TaxChecklistsPage() {
                 <div className="absolute top-14 right-4 z-50 bg-emerald-600 text-white text-xs font-semibold px-3 py-2 rounded-lg shadow-2xl flex items-center gap-2 border border-emerald-400/30">
                     <CheckCircle2 className="size-4 shrink-0" />
                     <span>{uploadMessage}</span>
+                </div>
+            )}
+
+            {populatedSummary && (
+                <div className="mx-4 mt-3 px-3.5 py-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-100 text-xs flex items-center justify-between gap-3 flex-wrap shrink-0">
+                    <div className="flex items-center gap-2">
+                        <Sparkles className="size-4 text-emerald-400 shrink-0" />
+                        <span>
+                            Populated <b>{populatedSummary.linesSaved}</b> Form 1040 line(s) for{' '}
+                            <b>{populatedSummary.targetYear}</b> from <b>{populatedSummary.fileName}</b>.
+                        </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={() =>
+                                navigate(
+                                    `${financeBasePath}/taxes/filing?year=${populatedSummary.targetYear}&section=all`
+                                )
+                            }
+                            className="px-3 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-bold flex items-center gap-1 cursor-pointer transition"
+                        >
+                            <span>Open Populated Form 1040</span>
+                            <ArrowRight className="size-3.5" />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setPopulatedSummary(null)}
+                            className="p-1 rounded hover:bg-white/10 text-emerald-200/70 hover:text-white cursor-pointer"
+                        >
+                            <X className="size-3.5" />
+                        </button>
+                    </div>
                 </div>
             )}
 
@@ -452,6 +610,20 @@ export default function TaxChecklistsPage() {
                                 </span>
                             </div>
                             <div className="flex items-center gap-1.5 shrink-0">
+                                {previewUrl &&
+                                    previewDoc.type !== 'XLSX' &&
+                                    !previewDoc.name?.toLowerCase().endsWith('.xlsx') && (
+                                        <button
+                                            type="button"
+                                            onClick={handleExtractPreviewDoc}
+                                            disabled={extractModal.isExtracting}
+                                            className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                                            title="Extract fields and populate all Form 1040 sections"
+                                        >
+                                            <Sparkles className="size-3" />
+                                            <span>Extract to 1040</span>
+                                        </button>
+                                    )}
                                 {previewUrl && previewDoc.hasFile && (
                                     <a
                                         href={previewUrl}
@@ -538,6 +710,24 @@ export default function TaxChecklistsPage() {
                     </div>
                 )}
             </div>
+
+            <PdfExtractionModal
+                isOpen={extractModal.isOpen}
+                onClose={() => setExtractModal((prev) => ({ ...prev, isOpen: false }))}
+                fileName={extractModal.fileName}
+                extraction={extractModal.extraction}
+                isExtracting={extractModal.isExtracting}
+                extractProgress={extractModal.progress}
+                extractError={extractModal.error}
+                activeYear={year}
+                onSwitchYear={(nextYr) => setYear(nextYr)}
+                entries={entries}
+                accounts={accounts}
+                carryforwards={carryforwards}
+                docId={extractModal.docId}
+                remoteDocId={extractModal.remoteDocId}
+                onApplySuccess={handleApplyExtractionSuccess}
+            />
         </div>
     );
 }

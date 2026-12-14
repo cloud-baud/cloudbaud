@@ -1,7 +1,16 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Archive, Check, Edit2, Plus, RefreshCw, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Archive, ArrowDown, ArrowUp, Check, Edit2, GripVertical, Plus, RefreshCw, X } from 'lucide-react';
 import {
+  computeDropPlacement,
+  endNavDrag,
+  readNavDragFromDrop,
+  startNavDrag,
+} from 'synolic.core/blueprints';
+import {
+  applyReorderedRanksToNavList,
+  computeReorderedSiblings,
   readAllNavItems,
+  reorderNavItems,
   softArchiveNavItem,
   upsertNavItem,
 } from '@/shared/lib/synolicPrimitives';
@@ -23,14 +32,20 @@ function formatNowWithZone() {
 
 export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
   const [items, setItems] = useState([]);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [reordering, setReordering] = useState(false);
   const [levelFilter, setLevelFilter] = useState('all');
   const [notice, setNotice] = useState(null);
   const [errorMsg, setErrorMsg] = useState(null);
   const [editingId, setEditingId] = useState(null);
   const [confirmArchiveId, setConfirmArchiveId] = useState(null);
   const [showAddForm, setShowAddForm] = useState(false);
+  const dragRowMetaRef = useRef(null);
+  const [draggingRowId, setDraggingRowId] = useState(null);
+  const [dropTargetRow, setDropTargetRow] = useState(null);
 
   const [formState, setFormState] = useState({
     label: '',
@@ -84,15 +99,82 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
     [byKey]
   );
 
+  const siblingsByGroup = useMemo(() => {
+    const map = new Map();
+    const sortedAll = [...items].sort(
+      (a, b) =>
+        Number(a.level ?? 1) - Number(b.level ?? 1) ||
+        Number(a.rank ?? 100) - Number(b.rank ?? 100) ||
+        String(a.label || '').localeCompare(String(b.label || ''))
+    );
+    for (const it of sortedAll) {
+      const groupKey = `${Number(it.level ?? 1)}::${String(it.parent_id || '')}`;
+      const list = map.get(groupKey);
+      if (list) list.push(it);
+      else map.set(groupKey, [it]);
+    }
+    return map;
+  }, [items]);
+
   const filtered = useMemo(() => {
-    return items.filter((it) => {
+    const list = items.filter((it) => {
       if (levelFilter !== 'all' && Number(it.level) !== Number(levelFilter)) return false;
       const inSettings = isInSettingsTree(it);
       if (scopeFilter === 'App Menu' && inSettings) return false;
       if (scopeFilter === 'Settings Menu' && !inSettings) return false;
       return true;
     });
-  }, [items, levelFilter, scopeFilter, isInSettingsTree]);
+    return [...list].sort((a, b) => {
+      const lvlDiff = Number(a.level ?? 1) - Number(b.level ?? 1);
+      if (lvlDiff !== 0) return lvlDiff;
+      const pA = a.parent_id ? (byKey.get(a.parent_id)?.label || a.parent_id) : '';
+      const pB = b.parent_id ? (byKey.get(b.parent_id)?.label || b.parent_id) : '';
+      const pDiff = String(pA).localeCompare(String(pB));
+      if (pDiff !== 0) return pDiff;
+      const pKeyDiff = String(a.parent_id || '').localeCompare(String(b.parent_id || ''));
+      if (pKeyDiff !== 0) return pKeyDiff;
+      return (
+        Number(a.rank ?? 100) - Number(b.rank ?? 100) ||
+        String(a.label || '').localeCompare(String(b.label || ''))
+      );
+    });
+  }, [items, levelFilter, scopeFilter, isInSettingsTree, byKey]);
+
+  const clearRowDrag = useCallback(() => {
+    dragRowMetaRef.current = null;
+    setDraggingRowId(null);
+    setDropTargetRow(null);
+    endNavDrag();
+  }, []);
+
+  const persistSiblingReorder = useCallback(async (siblings, sourceId, targetId, placement) => {
+    const { changed, updates } = computeReorderedSiblings(siblings, sourceId, targetId, placement);
+    if (!changed || updates.length === 0) return;
+
+    const snapshot = itemsRef.current;
+    const optimistic = applyReorderedRanksToNavList(snapshot, updates);
+    itemsRef.current = optimistic;
+    setItems(optimistic);
+    setErrorMsg(null);
+    setReordering(true);
+
+    try {
+      const first = siblings[0];
+      await reorderNavItems({
+        level: Number(first?.level ?? 1),
+        parent_id: first?.parent_id || null,
+        items: updates,
+        notify: true,
+      });
+      setNotice(`Reordered ${updates.length} menu item(s) in Spoke saas.entities (${formatNowWithZone()})`);
+    } catch (err) {
+      itemsRef.current = snapshot;
+      setItems(snapshot);
+      setErrorMsg(err?.message || 'Failed to reorder navigation items');
+    } finally {
+      setReordering(false);
+    }
+  }, []);
 
   const resetForm = () => {
     setEditingId(null);
@@ -455,6 +537,7 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
                 color: 'var(--text-muted)',
               }}
             >
+              <th className="py-2 px-2 w-8 font-medium" aria-label="Drag handle" />
               <th className="py-2 px-3 font-medium">Level</th>
               <th className="py-2 px-3 font-medium">Label</th>
               <th className="py-2 px-3 font-medium">Nav Key</th>
@@ -469,12 +552,99 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
           <tbody>
             {filtered.map((item) => {
               const parent = item.parent_id ? byKey.get(item.parent_id) : null;
+              const groupKey = `${Number(item.level ?? 1)}::${String(item.parent_id || '')}`;
+              const siblings = siblingsByGroup.get(groupKey) || [];
+              const sibIdx = siblings.findIndex((s) => String(s.id) === String(item.id));
+              const canDragRow = siblings.length > 1 && !saving && !reordering;
+              const canMoveUp = sibIdx > 0 && !saving && !reordering;
+              const canMoveDown = sibIdx >= 0 && sibIdx < siblings.length - 1 && !saving && !reordering;
+              const itemId = String(item.id);
+              const isDragging = draggingRowId === itemId;
+              const dropPlacement = dropTargetRow?.id === itemId ? dropTargetRow.placement : null;
+              const dropShadow =
+                dropPlacement === 'before'
+                  ? 'inset 0 2px 0 0 var(--accent)'
+                  : dropPlacement === 'after'
+                    ? 'inset 0 -2px 0 0 var(--accent)'
+                    : undefined;
               return (
                 <tr
                   key={item.id}
-                  className="border-b"
-                  style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)' }}
+                  draggable={canDragRow}
+                  onDragStart={
+                    canDragRow
+                      ? (e) => {
+                          dragRowMetaRef.current = { id: itemId, groupKey, siblings };
+                          setDraggingRowId(itemId);
+                          startNavDrag(e, {
+                            nodeId: itemId,
+                            label: String(item.label || 'Menu Item'),
+                            level: Math.max(1, Math.min(4, Number(item.level || 1))),
+                            parentId: item.parent_id || null,
+                            scope: isInSettingsTree(item) ? 'settings' : 'app',
+                          });
+                        }
+                      : undefined
+                  }
+                  onDragOver={
+                    canDragRow
+                      ? (e) => {
+                          const meta = dragRowMetaRef.current;
+                          if (!meta || meta.groupKey !== groupKey || meta.id === itemId) return;
+                          e.preventDefault();
+                          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                          const placement = computeDropPlacement(e, 'vertical', false);
+                          setDropTargetRow((prev) =>
+                            prev?.id === itemId && prev.placement === placement
+                              ? prev
+                              : { id: itemId, placement }
+                          );
+                        }
+                      : undefined
+                  }
+                  onDragLeave={
+                    canDragRow
+                      ? (e) => {
+                          if (e.currentTarget.contains(e.relatedTarget)) return;
+                          setDropTargetRow((prev) => (prev?.id === itemId ? null : prev));
+                        }
+                      : undefined
+                  }
+                  onDrop={
+                    canDragRow
+                      ? (e) => {
+                          const meta = dragRowMetaRef.current;
+                          const dropped = readNavDragFromDrop(e);
+                          const srcId = meta?.id || dropped?.nodeId;
+                          if (!meta || meta.groupKey !== groupKey || !srcId || srcId === itemId) {
+                            clearRowDrag();
+                            return;
+                          }
+                          e.preventDefault();
+                          const placement = computeDropPlacement(e, 'vertical', false);
+                          const targetSiblings = meta.siblings;
+                          clearRowDrag();
+                          void persistSiblingReorder(targetSiblings, srcId, itemId, placement);
+                        }
+                      : undefined
+                  }
+                  onDragEnd={canDragRow ? clearRowDrag : undefined}
+                  className={`border-b transition-opacity ${isDragging ? 'opacity-50' : ''}`}
+                  style={{
+                    borderColor: 'var(--border)',
+                    background: 'var(--bg-surface)',
+                    boxShadow: dropShadow,
+                  }}
                 >
+                  <td
+                    className={`py-1.5 px-2 whitespace-nowrap ${
+                      canDragRow ? 'cursor-grab active:cursor-grabbing' : 'opacity-30'
+                    }`}
+                    style={{ color: 'var(--text-muted)' }}
+                    title={canDragRow ? 'Drag up/down to reorder among siblings' : 'Only item in this group'}
+                  >
+                    <GripVertical className="w-3.5 h-3.5" />
+                  </td>
                   <td className="py-1.5 px-3 whitespace-nowrap">
                     <span
                       className="px-1.5 py-0.5 rounded font-medium"
@@ -536,7 +706,33 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
                         </button>
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={!canMoveUp}
+                          onClick={() =>
+                            void persistSiblingReorder(siblings, item.id, siblings[sibIdx - 1].id, 'before')
+                          }
+                          className="p-1 rounded hover:opacity-80 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                          style={{ color: 'var(--text-secondary)' }}
+                          title="Move up"
+                          aria-label={`Move ${item.label} up`}
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!canMoveDown}
+                          onClick={() =>
+                            void persistSiblingReorder(siblings, item.id, siblings[sibIdx + 1].id, 'after')
+                          }
+                          className="p-1 rounded hover:opacity-80 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+                          style={{ color: 'var(--text-secondary)' }}
+                          title="Move down"
+                          aria-label={`Move ${item.label} down`}
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => startEdit(item)}
