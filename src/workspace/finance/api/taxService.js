@@ -185,6 +185,7 @@ const toEntryShape = (rec, categoryById) => {
 
 const LOCAL_ENTRIES_KEY_PREFIX = 'cloudbaud_tax_local_entries_';
 const LOCAL_LINES_KEY_PREFIX = 'cloudbaud_tax_local_lines_';
+const LOCAL_MONTHLY_KEY_PREFIX = 'cloudbaud_tax_monthly_ledger_';
 
 const readLocalEntriesForYear = (yr) => {
   try {
@@ -1224,4 +1225,84 @@ export const applyExtractedPlanToForm1040 = async ({ year, plan, docMeta = {} } 
     changedLineKeys: plan.changedLineKeys || [],
     checklistItemId: plan.checklistItemId || null,
   };
+};
+
+// ─── Monthly Tax Ledgers (CB-YY, CC-YY, OC-YY, Home Office) ──────────────────
+
+const readLocalMonthlyLedger = (yearNum, key) => {
+  try {
+    const raw = localStorage.getItem(`${LOCAL_MONTHLY_KEY_PREFIX}${yearNum}_${key}`);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeLocalMonthlyLedger = (yearNum, key, payload) => {
+  try {
+    localStorage.setItem(`${LOCAL_MONTHLY_KEY_PREFIX}${yearNum}_${key}`, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+};
+
+export const getMonthlyTaxLedger = async (year, ledgerKey) => {
+  const yearNum = Number(year);
+  const key = String(ledgerKey || 'cb').toLowerCase();
+  const local = readLocalMonthlyLedger(yearNum, key);
+  const { effectiveUserId } = await getOwnerContext();
+  if (!effectiveUserId) return local;
+  try {
+    const slug = `tml-${yearNum}-${key}`;
+    const [rec] = await listFinance('tax_monthly_ledger', { slug, limit: 1 });
+    if (rec?.ledger) {
+      return rec.ledger;
+    }
+    return local;
+  } catch {
+    return local;
+  }
+};
+
+export const saveMonthlyTaxLedger = async (year, ledgerKey, payload) => {
+  const yearNum = Number(year);
+  const key = String(ledgerKey || 'cb').toLowerCase();
+  const cleanLedger = stripForbiddenTaxPii(payload);
+  const stamped = {
+    ...cleanLedger,
+    year: yearNum,
+    ledgerKey: key,
+    updated_at: new Date().toISOString(),
+  };
+
+  writeLocalMonthlyLedger(yearNum, key, stamped);
+
+  const { user, effectiveUserId, ownerId } = await getOwnerContext();
+  if (!user) {
+    return { ok: true, persistedToCloud: false, ledger: stamped };
+  }
+
+  try {
+    const membership = await getMembership(effectiveUserId, ownerId);
+    const slug = `tml-${yearNum}-${key}`;
+    await saveFinanceEntity(
+      'tax_monthly_ledger',
+      withOwner(
+        {
+          org_id: membership?.org_id || null,
+          user_id: user.id,
+          year: yearNum,
+          ledger_key: key,
+          ledger: stamped,
+          updated_at: stamped.updated_at,
+        },
+        ownerId
+      ),
+      { slug, name: `${yearNum} ${key.toUpperCase()} Monthly Ledger` }
+    );
+    return { ok: true, persistedToCloud: true, ledger: stamped };
+  } catch (err) {
+    console.warn('[saveMonthlyTaxLedger] Remote save failed, kept local cache:', err);
+    return { ok: true, persistedToCloud: false, ledger: stamped };
+  }
 };

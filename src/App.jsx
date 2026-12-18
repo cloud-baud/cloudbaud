@@ -31,11 +31,13 @@ import { FontSizeProvider } from '@/shared/contexts/FontSizeContext';
 import ProtectedRoute from './components/auth/ProtectedRoute';
 import FinanceGuard from './components/auth/FinanceGuard';
 import InvitePage from './workspace/finance/pages/InvitePage';
+import WorkspaceInviteAcceptPage from './pages/WorkspaceInviteAcceptPage';
 import AuthRedirector from './components/auth/AuthRedirector';
 import { Toaster } from './shared/ui/sonner';
 import TeamsAuthorizationDashboard from './workspace/teams/TeamsAuthorizationDashboard';
 import CloudBaudSettingsPage from './workspace/settings/CloudBaudSettingsPage';
 import SynolicSectionView from './workspace/collaboration/SynolicSectionView';
+import { EmbeddedAppRoutePage } from './workspace/collaboration/EmbeddedAppFrame';
 
 // Human UI - thin wrapper that passes domain/folders/messages to core
 import CloudBaudInboxPage from './collaboration/unifiedinbox/index.jsx';
@@ -73,6 +75,12 @@ function LegacyFinanceRedirect() {
   const { pathname, search } = useLocation();
   const subPath = pathname.replace(/^\/finance/, '');
   return <Navigate to={`/collaboration/finance${subPath}${search}`} replace />;
+}
+
+function LegacySynolicInRedirect() {
+  const { pathname, search } = useLocation();
+  const subPath = pathname.replace(/^\/synolic-in/, '');
+  return <Navigate to={`/collaboration/finance/synolic-in${subPath}${search}`} replace />;
 }
 
 const LEGACY_SETTINGS_FILTER_ALIASES = {
@@ -244,6 +252,8 @@ function App() {
                 </Route>
                 {/* Public: CPA invite links must work before the invitee has portal access */}
                 <Route path="/finance/invite/:token" element={<InvitePage />} />
+                {/* Public: Universal workspace invitation acceptance */}
+                <Route path="/workspace-invite/:token" element={<WorkspaceInviteAcceptPage />} />
                 {/* Single persistent WorkspaceLayout across /apply/*, /collaboration/*, and /settings/* (nav.persistent_spa_shell_no_blade_reload) */}
                 <Route element={<WorkspaceLayout />}>
                   {/* Public unlisted recruiter workspace (keeps menu rails visible, no login required) */}
@@ -271,6 +281,10 @@ function App() {
                       <Route path="calendar" element={<WorkspaceCalendar />} />
                       <Route path=":workspaceSlug/calendar" element={<WorkspaceCalendar />} />
 
+                      {/* Embedded sibling / external apps inside unsplit center editor pane */}
+                      <Route path="app" element={<EmbeddedAppRoutePage />} />
+                      <Route path=":workspaceSlug/app" element={<EmbeddedAppRoutePage />} />
+
                       {/* PEOPLE DIRECTORY - IdP: cloudbaud-hub */}
                       <Route path="directory" element={<CloudBaudDirectoryPage />} />
                       <Route path="people" element={<CloudBaudDirectoryPage />} />
@@ -283,6 +297,8 @@ function App() {
                         <Route element={<ContextLayout />}>
                           <Route path="finance/*" element={<FinanceApp />} />
                           <Route path=":workspaceSlug/finance/*" element={<FinanceApp />} />
+                          <Route path="synolic-in/*" element={<FinanceApp />} />
+                          <Route path=":workspaceSlug/synolic-in/*" element={<FinanceApp />} />
                         </Route>
                       </Route>
                       <Route path="*" element={<SynolicSectionView />} />
@@ -299,6 +315,8 @@ function App() {
                     <Route path="/teams/*" element={<Navigate to="/collaboration/teams" replace />} />
                     <Route path="/finance" element={<LegacyFinanceRedirect />} />
                     <Route path="/finance/*" element={<LegacyFinanceRedirect />} />
+                    <Route path="/synolic-in" element={<LegacySynolicInRedirect />} />
+                    <Route path="/synolic-in/*" element={<LegacySynolicInRedirect />} />
                     <Route path="/plaid/oauth" element={<CloudBaudPlaidOAuthPage />} />
                   </Route>
                 </Route>

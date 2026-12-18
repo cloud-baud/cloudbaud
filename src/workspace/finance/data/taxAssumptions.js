@@ -62,12 +62,12 @@ export const DEFAULT_TAX_ASSUMPTIONS = {
   },
   2019: {
     year: 2019,
-    cadToUsd: 0.753754,
+    cadToUsd: 0.753693,
     inrToUsd: 0.0141854,
     inrToCad: 0.018819,
     mileageRate: 0.580,
-    homeUsePercent: 15.0,
-    notes: '2019 filed return rates'
+    homeUsePercent: 17.0,
+    notes: '2019 reconciled rates (1/1.3268 CAD/USD, 17% Woodridge office)'
   },
   2018: {
     year: 2018,

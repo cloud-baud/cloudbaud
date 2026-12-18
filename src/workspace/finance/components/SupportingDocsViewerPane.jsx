@@ -64,9 +64,11 @@ export const TAX_DOCUMENTS_BY_YEAR = {
     { id: 'doc_2020_cherry', name: 'Cherry Crest 1099 (2020)', category: 'Rental Income', payer: 'Cherry Crest Rentals', type: 'PDF', status: 'needs_upload', hasFile: false },
   ],
   2019: [
-    { id: 'doc_2019_w2', name: 'Form W-2 (2019)', category: 'W2 Wages', payer: 'Employer', type: 'PDF', status: 'needs_upload', hasFile: false },
-    { id: 'doc_2019_fidelity', name: 'Fidelity 9414 Consolidated Form 1099 (2019)', category: '1099-B', payer: 'Fidelity', type: 'PDF', status: 'needs_upload', hasFile: false },
-    { id: 'doc_2019_mort', name: 'Form 1098 Mortgage Interest (2019)', category: 'Real Estate Interest Woodridge', payer: 'Lender', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2019_w2', name: 'Form W-2 (2019)', category: 'W2 Wages', payer: 'Bellevue School District', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2019_fidelity', name: 'Fidelity 9414 CORRECTED Consolidated Form 1099 (2019)', category: '1099-B', payer: 'Fidelity Operations', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2019_fidelity_7692', name: 'Fidelity 7692 Consolidated Form 1099 (2019)', category: '1099-B', payer: 'Fidelity Woodridge', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2019_mort', name: 'Form 1098 Mortgage Interest (2019)', category: 'Real Estate Interest Woodridge', payer: 'First Tech FCU', type: 'PDF', status: 'needs_upload', hasFile: false },
+    { id: 'doc_2019_cherry', name: 'CherryCrest_1099_2019.pdf', category: 'Rental Cherry Crest', payer: 'North Pacific Properties', type: 'PDF', status: 'needs_upload', hasFile: false },
     { id: 'doc_2019_sep', name: 'SEP-IRA Form 5498 (2019)', category: 'SEP IRA', payer: 'Fidelity IRA', type: 'PDF', status: 'needs_upload', hasFile: false },
   ],
   2018: [

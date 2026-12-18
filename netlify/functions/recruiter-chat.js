@@ -19,6 +19,7 @@ import {
   RECRUITER_RATE_OFFER_EVENT_TYPE,
   RECRUITER_RATE_POLICY_ENTITY_TYPE,
   createDefaultAiSettingsConfig,
+  detectUserCountryFromHeaders,
   evaluateRateNegotiation,
   filterKnowledgeForRole,
   formatRecruiterRagContextBlock,
@@ -29,6 +30,7 @@ import {
   normalizeRecruiterQaEntity,
   resolveCapabilityRuntime,
   resolveDefaultBotName,
+  resolveEffectiveBotName,
   resolveRatePolicyForRole,
   retrieveRecruiterRagChunks,
   runOllamaChat,
@@ -98,8 +100,8 @@ async function verifyHubCaller(headers, cfg) {
   return { ok: true, email, userId: user.id || null };
 }
 
-async function loadAppAiConfig(cfg, appSlug) {
-  const appDefault = createDefaultAiSettingsConfig(appSlug);
+async function loadAppAiConfig(cfg, appSlug, botGeoOpts = { domain: APP_DOMAIN }) {
+  const appDefault = createDefaultAiSettingsConfig(appSlug, botGeoOpts);
   if (!cfg.spokeUrl || !cfg.spokeKey) return appDefault;
   try {
     const url = `${cfg.spokeUrl}/rest/v1/entities?select=data&app_slug=eq.${encodeURIComponent(
@@ -261,15 +263,28 @@ function tryDeterministicPublicRoleQuery(query, roleRow) {
   return null;
 }
 
-export async function handleRecruiterChatRequest({ method = 'GET', url = '', headers = {}, body = null, env = process.env }) {
+export async function handleRecruiterChatRequest({
+  method = 'GET',
+  url = '',
+  headers = {},
+  body = null,
+  env = process.env,
+  userCountry = null,
+}) {
   const cfg = resolveEnv(env);
   const parsedUrl = new URL(url || '/api/ai/recruiter-chat', `https://${APP_DOMAIN}`);
   const appSlug = String(body?.appSlug || parsedUrl.searchParams.get('appSlug') || APP_SLUG).trim().toLowerCase() || APP_SLUG;
   const rawRoleSlug = String(body?.roleSlug || parsedUrl.searchParams.get('roleSlug') || '').trim().toLowerCase();
   const roleSlug = rawRoleSlug.split('?')[0].trim();
 
-  const config = await loadAppAiConfig(cfg, appSlug);
-  const defaultBotName = config.capabilities.chat.botName || resolveDefaultBotName(appSlug, { domain: APP_DOMAIN });
+  const resolvedCountry =
+    userCountry ||
+    (!detectUserCountryFromHeaders(headers) ? parsedUrl.searchParams.get('userCountry') : null) ||
+    undefined;
+  const botGeoOpts = { domain: APP_DOMAIN, headers, userCountry: resolvedCountry };
+
+  const config = await loadAppAiConfig(cfg, appSlug, botGeoOpts);
+  const defaultBotName = resolveEffectiveBotName(appSlug, config.capabilities.chat.botName, botGeoOpts);
 
   if (method === 'GET') {
     let model = config.capabilities.chat.model || 'qwen2.5:7b';
@@ -584,7 +599,7 @@ export async function handleRecruiterChatRequest({ method = 'GET', url = '', hea
   }
 }
 
-export default async function handler(req) {
+export default async function handler(req, context) {
   let body = null;
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     try {
@@ -599,6 +614,7 @@ export default async function handler(req) {
     headers: req.headers,
     body,
     env: process.env,
+    userCountry: context?.geo?.country?.code || null,
   });
   return new Response(JSON.stringify(result.body), {
     status: result.status,

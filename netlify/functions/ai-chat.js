@@ -13,9 +13,11 @@ import {
   AI_SETTINGS_ENTITY_TYPE,
   SCREEN_COPILOT_SYSTEM_INSTRUCTIONS,
   createDefaultAiSettingsConfig,
+  detectUserCountryFromHeaders,
   mergeAiSettingsConfig,
   resolveCapabilityRuntime,
   resolveDefaultBotName,
+  resolveEffectiveBotName,
   runScreenCopilotLoop,
 } from 'synolic.core/ai';
 
@@ -82,8 +84,8 @@ async function verifyHubCaller(headers, cfg) {
   return { ok: true, email, userId: user.id || null };
 }
 
-async function loadAppAiConfig(cfg, appSlug) {
-  const appDefault = createDefaultAiSettingsConfig(appSlug, { domain: APP_DOMAIN });
+async function loadAppAiConfig(cfg, appSlug, botGeoOpts = {}) {
+  const appDefault = createDefaultAiSettingsConfig(appSlug, botGeoOpts);
   if (!cfg.spokeUrl || !cfg.spokeKey) return appDefault;
   try {
     const url = `${cfg.spokeUrl}/rest/v1/entities?select=data&app_slug=eq.${encodeURIComponent(
@@ -101,7 +103,14 @@ async function loadAppAiConfig(cfg, appSlug) {
   }
 }
 
-export async function handleAiChatRequest({ method = 'GET', url = '', headers = {}, body = null, env = process.env }) {
+export async function handleAiChatRequest({
+  method = 'GET',
+  url = '',
+  headers = {},
+  body = null,
+  env = process.env,
+  userCountry = null,
+}) {
   const cfg = resolveEnv(env);
   const auth = await verifyHubCaller(headers, cfg);
   if (!auth.ok) {
@@ -114,8 +123,14 @@ export async function handleAiChatRequest({ method = 'GET', url = '', headers = 
       .trim()
       .toLowerCase() || APP_SLUG;
 
-  const config = await loadAppAiConfig(cfg, appSlug);
-  const botName = config.capabilities.chat.botName || resolveDefaultBotName(appSlug, { domain: APP_DOMAIN });
+  const resolvedCountry =
+    userCountry ||
+    (!detectUserCountryFromHeaders(headers) ? parsedUrl.searchParams.get('userCountry') : null) ||
+    undefined;
+  const botGeoOpts = { domain: APP_DOMAIN, headers, userCountry: resolvedCountry };
+
+  const config = await loadAppAiConfig(cfg, appSlug, botGeoOpts);
+  const botName = resolveEffectiveBotName(appSlug, config.capabilities.chat.botName, botGeoOpts);
 
   if (method === 'GET') {
     let model = config.capabilities.chat.model || 'qwen2.5:7b';
@@ -211,7 +226,7 @@ export async function handleAiChatRequest({ method = 'GET', url = '', headers = 
   }
 }
 
-export default async function handler(req) {
+export default async function handler(req, context) {
   let body = null;
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     try {
@@ -226,6 +241,7 @@ export default async function handler(req) {
     headers: req.headers,
     body,
     env: process.env,
+    userCountry: context?.geo?.country?.code || null,
   });
   return new Response(JSON.stringify(result.body), {
     status: result.status,

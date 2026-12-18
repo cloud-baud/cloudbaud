@@ -1,14 +1,16 @@
 import React from 'react';
-import { Routes, Route, useParams } from 'react-router-dom';
+import { Routes, Route, useParams, useLocation } from 'react-router-dom';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import FinanceThreePane from './FinanceThreePane';
 import FinanceHomePage from './FinanceHomePage';
+import BillingDashboardPage from './BillingDashboardPage';
 import WorkspaceFinanceDashboard from './WorkspaceFinanceDashboard';
 import TaxDashboard from './TaxDashboard';
 import TaxChecklistsPage from './TaxChecklistsPage';
 import TaxFilingPage from './TaxFilingPage';
 import TaxByYearPage from './TaxByYearPage';
 import Accounting from './Accounting';
+import AccountingLandingPage from './AccountingLandingPage';
 import Bookkeeping from './Bookkeeping';
 import BharatBooksFinanceView from './BharatBooksFinanceView';
 import InvitePage from './pages/InvitePage';
@@ -24,11 +26,14 @@ export default function FinanceApp() {
     ADMIN_ROLES.has(String(r || '').toLowerCase())
   );
   const activeWorkspace = String(workspaceSlug || viewAs?.workspace || '').toLowerCase();
+  const { pathname } = useLocation();
   const isScWorkspace = activeWorkspace.startsWith('sc-');
   const isIndiaWorkspace = /(^|[-_])(india|bharat|in|pvt|llp)($|[-_])/i.test(activeWorkspace);
+  const isSynolicInMount = pathname.includes('/synolic-in');
+  const forceIndiaBooks = isIndiaWorkspace || isSynolicInMount;
   const DefaultFinanceView = isScWorkspace ? WorkspaceFinanceDashboard : FinanceHomePage;
-  const defaultFinanceElement = isIndiaWorkspace ? (
-    <BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" />
+  const defaultFinanceElement = forceIndiaBooks ? (
+    <BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />
   ) : (
     <DefaultFinanceView />
   );
@@ -37,9 +42,66 @@ export default function FinanceApp() {
     <Routes>
       <Route path="invite/:token" element={<InvitePage />} />
       <Route index element={defaultFinanceElement} />
-      <Route path="billing" element={<WorkspaceFinanceDashboard />} />
-      <Route path="billing/*" element={<WorkspaceFinanceDashboard />} />
-      <Route path="subscriptions/*" element={<WorkspaceFinanceDashboard />} />
+      <Route
+        path="billing"
+        element={isScWorkspace ? <WorkspaceFinanceDashboard /> : <BillingDashboardPage defaultView="overview" />}
+      />
+      <Route
+        path="billing/invoices"
+        element={
+          isScWorkspace ? (
+            <WorkspaceFinanceDashboard />
+          ) : (
+            <BillingDashboardPage defaultView="invoices" defaultFilter="all" />
+          )
+        }
+      />
+      <Route
+        path="billing/invoices/:filter"
+        element={isScWorkspace ? <WorkspaceFinanceDashboard /> : <BillingDashboardPage defaultView="invoices" />}
+      />
+      <Route
+        path="billing/subscriptions"
+        element={
+          isScWorkspace ? (
+            <WorkspaceFinanceDashboard />
+          ) : (
+            <BillingDashboardPage defaultView="subscriptions" defaultFilter="all" />
+          )
+        }
+      />
+      <Route
+        path="billing/subscriptions/:filter"
+        element={isScWorkspace ? <WorkspaceFinanceDashboard /> : <BillingDashboardPage defaultView="subscriptions" />}
+      />
+      <Route
+        path="billing/*"
+        element={isScWorkspace ? <WorkspaceFinanceDashboard /> : <BillingDashboardPage defaultView="overview" />}
+      />
+      <Route
+        path="subscriptions"
+        element={
+          isScWorkspace ? (
+            <WorkspaceFinanceDashboard />
+          ) : (
+            <BillingDashboardPage defaultView="subscriptions" defaultFilter="all" />
+          )
+        }
+      />
+      <Route
+        path="subscriptions/:filter"
+        element={isScWorkspace ? <WorkspaceFinanceDashboard /> : <BillingDashboardPage defaultView="subscriptions" />}
+      />
+      <Route
+        path="subscriptions/*"
+        element={
+          isScWorkspace ? (
+            <WorkspaceFinanceDashboard />
+          ) : (
+            <BillingDashboardPage defaultView="subscriptions" defaultFilter="all" />
+          )
+        }
+      />
       <Route
         path="taxes"
         element={isScWorkspace && !isEffectiveAdmin ? <WorkspaceFinanceDashboard /> : <TaxFilingPage />}
@@ -96,19 +158,45 @@ export default function FinanceApp() {
         path="taxes/*"
         element={isScWorkspace && !isEffectiveAdmin ? <WorkspaceFinanceDashboard /> : <TaxFilingPage />}
       />
-      <Route path="expenses" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" />} />
-      <Route path="expenses/*" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" />} />
-      <Route path="india-expenses/*" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" />} />
-      <Route path="accounting" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="chart" />} />
-      <Route path="accounting/:area" element={<BharatBooksFinanceView defaultModule="accounting" />} />
-      <Route path="accounting/:area/:filter" element={<BharatBooksFinanceView defaultModule="accounting" />} />
-      <Route path="bookkeeping" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="journal" />} />
-      <Route path="bookkeeping/:area" element={<BharatBooksFinanceView defaultModule="accounting" />} />
-      <Route path="tax" element={<BharatBooksFinanceView defaultModule="tax" defaultArea="returns" />} />
-      <Route path="tax/:area" element={<BharatBooksFinanceView defaultModule="tax" />} />
-      <Route path="tax/:area/:filter" element={<BharatBooksFinanceView defaultModule="tax" />} />
-      <Route path="synolic-in/*" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="journal" />} />
-      <Route path="bharatbooks/*" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="journal" />} />
+      <Route path="expenses" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks={forceIndiaBooks} />} />
+      <Route path="expenses/*" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks={forceIndiaBooks} />} />
+      <Route path="india-expenses/*" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />} />
+      <Route path="india" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />} />
+      <Route path="india/:module/:area" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />} />
+      <Route path="india/:module/:area/:filter" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />} />
+      <Route
+        path="accounting"
+        element={
+          isIndiaWorkspace ? (
+            <BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />
+          ) : (
+            <AccountingLandingPage />
+          )
+        }
+      />
+      <Route
+        path="accounting/overview"
+        element={
+          isIndiaWorkspace ? (
+            <BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />
+          ) : (
+            <AccountingLandingPage />
+          )
+        }
+      />
+      <Route path="accounting/dashboard" element={<AccountingLandingPage />} />
+      <Route path="accounting/:area" element={<BharatBooksFinanceView defaultModule="accounting" forceIndiaBooks={forceIndiaBooks} />} />
+      <Route path="accounting/:area/:filter" element={<BharatBooksFinanceView defaultModule="accounting" forceIndiaBooks={forceIndiaBooks} />} />
+      <Route path="bookkeeping" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="journal" forceIndiaBooks={forceIndiaBooks} />} />
+      <Route path="bookkeeping/:area" element={<BharatBooksFinanceView defaultModule="accounting" forceIndiaBooks={forceIndiaBooks} />} />
+      <Route path="tax" element={<BharatBooksFinanceView defaultModule="tax" defaultArea="returns" forceIndiaBooks={forceIndiaBooks} />} />
+      <Route path="tax/:area" element={<BharatBooksFinanceView defaultModule="tax" forceIndiaBooks={forceIndiaBooks} />} />
+      <Route path="tax/:area/:filter" element={<BharatBooksFinanceView defaultModule="tax" forceIndiaBooks={forceIndiaBooks} />} />
+      <Route path="synolic-in" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />} />
+      <Route path="synolic-in/:module/:area" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />} />
+      <Route path="synolic-in/:module/:area/:filter" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />} />
+      <Route path="synolic-in/*" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />} />
+      <Route path="bharatbooks/*" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />} />
       <Route path="investments" element={<BharatBooksFinanceView defaultModule="investments" defaultArea="holdings" />} />
       <Route path="investments/:area" element={<BharatBooksFinanceView defaultModule="investments" />} />
       <Route path="investments/:area/:filter" element={<BharatBooksFinanceView defaultModule="investments" />} />

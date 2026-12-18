@@ -1,19 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
+  ArrowRight,
   BookOpen,
   Calendar,
   Check,
   CheckCircle2,
+  Cloud,
   Copy,
   Download,
   ExternalLink,
   FileCheck2,
   FileText,
   GraduationCap,
+  KeyRound,
   Megaphone,
   Milestone,
+  Network,
   Plus,
+  Presentation,
   RefreshCw,
   ShieldCheck,
   Wallet,
@@ -27,11 +32,34 @@ import {
   updateSpokeEntity,
 } from '@/shared/lib/spokeEntitiesClient';
 
+const IT_MEETING_DOC_SLUG = 'sc-it-meeting-2026-12-15';
 const INDUSTRY_CONTEXTS = ['Finance', 'IT', 'Healthcare', 'Hospitality', 'Legal'];
 const MILESTONE_CODES = ['M1', 'M2', 'M3', 'M4', 'M5'];
 const MARKETING_TYPES = ['Blog Post', 'Program Blurb', 'Ad Content', 'Info Session Deck', 'Employer Outreach'];
 const COMPLIANCE_CATEGORIES = ['ETPL / WIOA', 'Quarterly Class Approval', '10-Day ITA SLA', 'FERPA / Student Consent', 'Contract C6951'];
 const LOGISTICS_CATEGORIES = ['Classroom Setup', 'Hours of Operation', 'Student Support', 'Instructor Onboarding', 'Lab Cloud & Accessibility', 'Career & Post-Cert Support'];
+
+function stripMoneyFromSummary(text) {
+  return String(text || '')
+    .replace(/\s*\([^)]*\$[^)]*\)/g, '')
+    .replace(/\$[\d,]+(?:\.\d+)?(?:\/[a-zA-Z]+)?/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function getRequestStatusStyle(status) {
+  const s = String(status || '').toLowerCase();
+  if (s === 'approved' || s === 'aligned') {
+    return { background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--status-ok)' };
+  }
+  if (s === 'blocked') {
+    return { background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--status-error)' };
+  }
+  if (s === 'needs follow-up' || s === 'in discussion') {
+    return { background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--status-warn)' };
+  }
+  return { background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' };
+}
 
 function todayIso() {
   return new Date().toISOString().slice(0, 10);
@@ -54,6 +82,7 @@ export default function ScEducationHub({ mode = 'executive' }) {
   const [copiedTrackId, setCopiedTrackId] = useState(null);
 
   const [workspace, setWorkspace] = useState(null);
+  const [itBrief, setItBrief] = useState(null);
   const [milestones, setMilestones] = useState([]);
   const [sprints, setSprints] = useState([]);
   const [tracks, setTracks] = useState([]);
@@ -113,8 +142,9 @@ export default function ScEducationHub({ mode = 'executive' }) {
     setError(null);
     try {
       const filters = { workspace_slug: workspaceSlug };
-      const [wsRows, msRows, sprintRows, trackRows, spRows, repRows, compRows, logRows, mktRows] = await Promise.all([
+      const [wsRows, itBriefRows, msRows, sprintRows, trackRows, spRows, repRows, compRows, logRows, mktRows] = await Promise.all([
         listSpokeEntities('workspace', { slug: workspaceSlug, limit: 1 }),
+        listSpokeEntities('workspace_document', { slug: IT_MEETING_DOC_SLUG, limit: 1 }),
         listSpokeEntities('c6951_milestone', { limit: 20, filters }),
         listSpokeEntities('c6951_sprint', { limit: 50, filters }),
         listSpokeEntities('bootcamp_track', { limit: 20, filters }),
@@ -125,6 +155,8 @@ export default function ScEducationHub({ mode = 'executive' }) {
         listSpokeEntities('c6951_marketing_asset', { limit: 100, filters }),
       ]);
       setWorkspace(wsRows?.[0] || null);
+      const briefRow = itBriefRows?.[0] || null;
+      setItBrief(briefRow ? (briefRow.data || briefRow) : null);
       setMilestones((msRows || []).sort((a, b) => Number(a.order || 99) - Number(b.order || 99)));
       setSprints((sprintRows || []).sort((a, b) => Number(a.sprint_number ?? 99) - Number(b.sprint_number ?? 99)));
       setTracks(trackRows || []);
@@ -339,16 +371,18 @@ export default function ScEducationHub({ mode = 'executive' }) {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void loadAll()}
-          disabled={loading}
-          className="h-7 px-2.5 rounded border text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
-          style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void loadAll()}
+            disabled={loading}
+            className="h-7 px-2.5 rounded border text-xs flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       {/* Main Content */}
@@ -382,9 +416,9 @@ export default function ScEducationHub({ mode = 'executive' }) {
                 </div>
               </div>
               <div>
-                <div style={{ color: 'var(--text-muted)' }}>Compensation Cap</div>
+                <div style={{ color: 'var(--text-muted)' }}>Program Scope</div>
                 <div className="font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  $158,230 ($78,230 dev + $80,000 80/20)
+                  {(tracks.length || 4).toLocaleString()} Tracks · {INDUSTRY_CONTEXTS.length.toLocaleString()} Industry Contexts
                 </div>
               </div>
               <div>
@@ -414,6 +448,187 @@ export default function ScEducationHub({ mode = 'executive' }) {
         {/* ── MODE 1: EXECUTIVE DASHBOARD (HOME) ───────────────────────────── */}
         {mode === 'executive' && (
           <div className="space-y-4">
+            {/* Primary Featured Section: IT Alignment Briefing */}
+            <section
+              className="border rounded overflow-hidden"
+              style={{
+                background: 'var(--bg-surface)',
+                borderColor: 'var(--border)',
+                borderLeft: '3px solid var(--accent)',
+              }}
+            >
+              <div
+                className="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3"
+                style={{ borderColor: 'var(--border)' }}
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+                    <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                      IT Alignment Briefing
+                    </h2>
+                    <span
+                      className="px-2 py-0.5 rounded border text-xs font-medium"
+                      style={getRequestStatusStyle(itBrief?.status || 'In Review')}
+                    >
+                      {itBrief?.status || 'In Review'}
+                    </span>
+                    <span
+                      className="px-2 py-0.5 rounded border font-mono text-xs"
+                      style={{
+                        background: 'var(--bg-elevated)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      {itBrief?.meeting_date || '2026-12-15'}
+                    </span>
+                  </div>
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    Seattle Colleges IT Architecture &amp; Security · Owners: {itBrief?.owner || 'Jishnu Nath & Rachael St. Clair'}
+                    {itBrief?.target_launch ? ` · Target Launch: ${itBrief.target_launch}` : ''}
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <Link
+                    to={`/collaboration/${workspaceSlug}/engineering/program-overview/it-alignment/deck`}
+                    className="h-7 px-3 rounded border text-xs font-medium flex items-center gap-1.5"
+                    style={{
+                      background: 'var(--bg-elevated)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    <Presentation className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                    <span>View Deck (.pptx)</span>
+                  </Link>
+                  <Link
+                    to={`/collaboration/${workspaceSlug}/engineering/program-overview/it-alignment`}
+                    className="h-7 px-3 rounded border text-xs font-medium flex items-center gap-1.5"
+                    style={{
+                      background: 'var(--accent-soft)',
+                      borderColor: 'var(--accent)',
+                      color: 'var(--accent)',
+                    }}
+                  >
+                    <span>Open Full Briefing</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Link>
+                  {itBrief?.slides_url && (
+                    <a
+                      href={itBrief.slides_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="h-7 px-2.5 rounded border text-xs font-medium flex items-center gap-1.5"
+                      style={{
+                        background: 'var(--bg-elevated)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <span>Open Slide Deck</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              <div
+                className="px-4 py-2.5 border-b leading-relaxed"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
+              >
+                {itBrief?.executive_notes ||
+                  'Zero-Custody Curriculum · 100% Seattle Colleges Data Sovereignty (Contract C6951). Entra ID identities, M365 assets, and Azure Labs remain inside Seattle Colleges\u2019 domain and are consumed securely.'}
+              </div>
+
+              <div className="p-3.5 grid grid-cols-1 md:grid-cols-3 gap-3">
+                {[
+                  {
+                    key: 'federation',
+                    to: `/collaboration/${workspaceSlug}/engineering/program-overview/it-alignment/federation`,
+                    icon: KeyRound,
+                    req: itBrief?.requests?.federation,
+                    fallbackTitle: '1. Entra ID Identity Federation',
+                    fallbackSummary: 'OIDC / PKCE SSO for CloudBaud, SeaTec & USJobs with zero password storage',
+                    fallbackOwner: 'SC Identity & Access Team',
+                  },
+                  {
+                    key: 'graph',
+                    to: `/collaboration/${workspaceSlug}/engineering/program-overview/it-alignment/graph-api`,
+                    icon: Network,
+                    req: itBrief?.requests?.graph,
+                    fallbackTitle: '2. Microsoft Graph API Consumption',
+                    fallbackSummary: 'Least-privilege delegated scopes via server proxy for identity, calendar & Teams',
+                    fallbackOwner: 'SC M365 & Security Admin',
+                  },
+                  {
+                    key: 'azure',
+                    to: `/collaboration/${workspaceSlug}/engineering/program-overview/it-alignment/azure-devtest`,
+                    icon: Cloud,
+                    req: itBrief?.requests?.azure,
+                    fallbackTitle: '3. Azure Dev/Test & Student Bootcamp Subscriptions',
+                    fallbackSummary: 'Isolated Management Group, Dev/Test build subscription & per-student RBAC guardrails',
+                    fallbackOwner: 'SC Cloud Infra & Procurement',
+                  },
+                ].map(({ key, to, icon: CardIcon, req, fallbackTitle, fallbackSummary, fallbackOwner }) => {
+                  const summaryText = stripMoneyFromSummary(req?.ask_summary) || fallbackSummary;
+                  return (
+                    <Link
+                      key={key}
+                      to={to}
+                      className="p-3 rounded border flex flex-col justify-between gap-2.5"
+                      style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <CardIcon className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                            <span className="font-semibold leading-snug" style={{ color: 'var(--text-primary)' }}>
+                              {req?.title || fallbackTitle}
+                            </span>
+                          </div>
+                          <span
+                            className="px-1.5 py-0.5 rounded border text-xs shrink-0"
+                            style={getRequestStatusStyle(req?.status || 'Proposed')}
+                          >
+                            {req?.status || 'Proposed'}
+                          </span>
+                        </div>
+                        <p className="leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
+                          {summaryText}
+                        </p>
+                      </div>
+                      <div
+                        className="pt-2 border-t flex items-center justify-between gap-2"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                      >
+                        <span className="truncate">Owner: {req?.it_owner || fallbackOwner}</span>
+                        <span className="font-mono shrink-0">Target: {req?.target_date || 'TBD'}</span>
+                      </div>
+                    </Link>
+                  );
+                })}
+              </div>
+
+              <div
+                className="px-4 py-2 border-t flex flex-wrap items-center justify-between gap-2"
+                style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)' }}
+              >
+                <span style={{ color: 'var(--text-muted)' }}>
+                  Attendees: {itBrief?.attendees || 'Jishnu Nath, Rachael St. Clair, Seattle Colleges IT Architecture & Security'}
+                </span>
+                <Link
+                  to={`/collaboration/${workspaceSlug}/engineering/program-overview/it-alignment`}
+                  className="font-medium flex items-center gap-1"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <span>Review agenda, architecture diagrams &amp; decision log</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+              </div>
+            </section>
+
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <Link
                 to={`/collaboration/${workspaceSlug}/finance`}
@@ -425,9 +640,9 @@ export default function ScEducationHub({ mode = 'executive' }) {
                   <Wallet className="w-4 h-4" style={{ color: 'var(--accent)' }} />
                 </div>
                 <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  Dev Fee, 80/20 &amp; 20% Royalties
+                  Billing &amp; Financial Reporting
                 </div>
-                <div style={{ color: 'var(--text-muted)' }}>IP Section C live finance view</div>
+                <div style={{ color: 'var(--text-muted)' }}>Authorized contract ledger &amp; statements</div>
               </Link>
 
               <Link

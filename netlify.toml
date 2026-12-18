@@ -88,6 +88,21 @@
   status = 200
 
 [[redirects]]
+  from = "/api/pptx-download"
+  to = "/.netlify/functions/pptx-sync"
+  status = 200
+
+[[redirects]]
+  from = "/api/pptx-edit"
+  to = "/.netlify/functions/pptx-sync"
+  status = 200
+
+[[redirects]]
+  from = "/api/pptx-sync/*"
+  to = "/.netlify/functions/pptx-sync"
+  status = 200
+
+[[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200

@@ -542,7 +542,9 @@ async function fetchWorkspaceConfig(cfg, workspaceSlug) {
     const navMode = rawNavMode === 'isolated' || rawNavMode === 'app_owned' ? 'isolated' : 'inherit';
     const rawTargetApp = String(data.target_app_slug || '').trim().toLowerCase();
     const targetAppSlug = rawTargetApp && SLUG_RE.test(rawTargetApp) ? rawTargetApp : null;
-    const resolved = { targetRole, navMode, targetAppSlug };
+    const rawTargetDomain = String(data.target_domain || '').trim().toLowerCase();
+    const targetDomain = rawTargetDomain || null;
+    const resolved = { targetRole, navMode, targetAppSlug, targetDomain };
     setCachedEntry(workspaceConfigCache, wsKey, resolved, NAV_META_CACHE_TTL_MS);
     return resolved;
   } catch {
@@ -669,11 +671,12 @@ function filterRowsByRoleAndAncestors(sortedRows, callerRoles, { l1Allowlist = n
   return visible;
 }
 
-async function resolveParentEntity(cfg, parentRef) {
+async function resolveParentEntity(cfg, parentRef, appSlug = APP_SLUG) {
   if (!parentRef) return null;
+  const targetApp = String(appSlug || APP_SLUG).trim().toLowerCase();
   const qs = UUID_RE.test(String(parentRef))
-    ? `id=eq.${encodeURIComponent(parentRef)}&app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}`
-    : `app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}&or=(slug.eq.${encodeURIComponent(parentRef)},data->>nav_key.eq.${encodeURIComponent(parentRef)})`;
+    ? `id=eq.${encodeURIComponent(parentRef)}&app_slug=eq.${encodeURIComponent(targetApp)}&entity_type=eq.${ENTITY_TYPE}`
+    : `app_slug=eq.${encodeURIComponent(targetApp)}&entity_type=eq.${ENTITY_TYPE}&or=(slug.eq.${encodeURIComponent(parentRef)},data->>nav_key.eq.${encodeURIComponent(parentRef)})`;
   const res = await fetch(`${cfg.spokeUrl}/rest/v1/entities?${qs}&select=id,slug,data&limit=1`, {
     headers: spokeHeaders(cfg.spokeKey, false),
   });
@@ -682,12 +685,13 @@ async function resolveParentEntity(cfg, parentRef) {
   return rows?.[0] || null;
 }
 
-async function appendSpokeNavEvent(cfg, eventType, actor, entityId, entitySlug, payload) {
+async function appendSpokeNavEvent(cfg, eventType, actor, entityId, entitySlug, payload, appSlug = APP_SLUG) {
+  const targetApp = String(appSlug || APP_SLUG).trim().toLowerCase();
   await fetch(`${cfg.spokeUrl}/rest/v1/events`, {
     method: 'POST',
     headers: spokeHeaders(cfg.spokeKey, true),
     body: JSON.stringify({
-      app_slug: APP_SLUG,
+      app_slug: targetApp,
       entity_id: entityId || null,
       entity_type: ENTITY_TYPE,
       entity_slug: entitySlug || null,
@@ -725,12 +729,6 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
     const callerRoleSet = expandRoleAliases(caller.roles);
     const isAdmin = callerRoleSet.has('app_admin') || callerRoleSet.has('sys_admin');
     const includeAll = (includeAllParam === '1' || includeAllParam === 'true') && isAdmin;
-
-    // Kick off independent Spoke screen queries (topbar + mobile shell) while resolving active workspace config and roles.
-    const screenPromise = fetch(
-      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${APP_SLUG}&entity_type=eq.screen&slug=in.(component-topbar-brand,component-mobile-shell)&is_active=eq.true&select=slug,data&limit=2`,
-      { headers: spokeHeaders(cfg.spokeKey, false) }
-    );
 
     const rawHeaderWs = String(getHeader(headers, 'x-synolic-workspace') || '').trim().toLowerCase();
     const rawViewAsWs = String(getHeader(headers, 'x-synolic-view-as-workspace') || '').trim().toLowerCase();
@@ -833,9 +831,21 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
       !includeAll && navMode === 'isolated'
         ? (workspaceConfig?.targetAppSlug || activeWorkspace)
         : APP_SLUG;
+    const targetDomain =
+      !includeAll && navMode === 'isolated'
+        ? (workspaceConfig?.targetDomain || null)
+        : null;
 
     const navItemsPromise = fetch(
       `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(navAppSlug)}&entity_type=eq.${ENTITY_TYPE}&is_active=eq.true&select=id,slug,name,parent_id,status,is_active,data`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    );
+    const appSlugFilter =
+      navAppSlug && navAppSlug !== APP_SLUG
+        ? `${encodeURIComponent(navAppSlug)},${encodeURIComponent(APP_SLUG)}`
+        : encodeURIComponent(APP_SLUG);
+    const screenPromise = fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?app_slug=in.(${appSlugFilter})&entity_type=eq.screen&slug=like.component-*&is_active=eq.true&select=app_slug,slug,data`,
       { headers: spokeHeaders(cfg.spokeKey, false) }
     );
     const baseRealRoles = navMode === 'isolated' && Array.isArray(isolatedRoles) ? isolatedRoles : caller.roles;
@@ -868,10 +878,17 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
     const rows = await res.json();
     const screenRows = screenRes.ok ? await screenRes.json().catch(() => []) : [];
     const screenList = Array.isArray(screenRows) ? screenRows : [];
-    const topbarScreen =
-      screenList.find((r) => r?.slug === 'component-topbar-brand')?.data || null;
-    const mobileShellScreen =
-      screenList.find((r) => r?.slug === 'component-mobile-shell')?.data || null;
+    const screens = {};
+    for (const row of screenList) {
+      if (!row?.slug || !row?.data) continue;
+      const rowApp = String(row.app_slug || '').trim().toLowerCase();
+      if (!screens[row.slug] || rowApp === String(navAppSlug || '').trim().toLowerCase()) {
+        screens[row.slug] = row.data;
+      }
+    }
+    const topbarScreen = screens['component-topbar-brand'] || null;
+    const mobileShellScreen = screens['component-mobile-shell'] || null;
+    const tier2L2Screen = screens['component-tier2-l2-bar'] || null;
     const sorted = sortNavRows(Array.isArray(rows) ? rows : []);
     const items = includeAll
       ? sorted
@@ -888,6 +905,7 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
         app_slug: APP_SLUG,
         navMode,
         navAppSlug,
+        targetDomain,
         user: { email: caller.email, roles: effectiveRoles, realRoles: baseRealRoles },
         viewAs,
         activeWorkspace,
@@ -897,34 +915,65 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
         items,
         topbarScreen,
         mobileShellScreen,
+        tier2L2Screen,
+        screens,
       },
     };
   }
 
   // Write operations (POST / PATCH): app_admin/app_owner only; sys_admin is blocked from Spoke business data mutations.
-  const writeRoleSet = expandRoleAliases(caller.roles);
-  if (writeRoleSet.has('sys_admin') && !writeRoleSet.has('app_admin')) {
-    return {
-      status: 403,
-      body: {
-        ok: false,
-        code: 'break_glass_boundary',
-        error: 'sys_admin break-glass identity cannot modify Spoke business data. Sign in as admin@cloudbaud.com.',
-      },
-    };
-  }
-  if (!writeRoleSet.has('app_admin')) {
-    return {
-      status: 403,
-      body: { ok: false, code: 'app_admin_required', error: 'Only app_admin can modify CloudBaud navigation.' },
-    };
-  }
-
   const isReorderRequest =
     upperMethod === 'PUT' ||
     (upperMethod === 'PATCH' && String(body?.action || '').trim().toLowerCase() === 'reorder');
 
   if (isReorderRequest) {
+    let targetAppSlug = APP_SLUG;
+    let effectiveWriteRoles = caller.roles;
+
+    const rawHeaderWs = String(getHeader(headers, 'x-synolic-workspace') || '').trim().toLowerCase();
+    const rawBodyApp = String(body?.app_slug || '').trim().toLowerCase();
+    if (rawHeaderWs && SLUG_RE.test(rawHeaderWs)) {
+      const wsCfg = await fetchWorkspaceConfig(cfg, rawHeaderWs);
+      if (wsCfg?.navMode === 'isolated') {
+        const isolatedTargetApp = wsCfg.targetAppSlug || rawHeaderWs;
+        if (isolatedTargetApp && isolatedTargetApp !== APP_SLUG) {
+          const token = extractBearerToken(headers);
+          const [targetAppRoles, wsMembership] = await Promise.all([
+            fetchTargetAppRoles(cfg, token, isolatedTargetApp),
+            fetchWorkspaceMembership(cfg, caller, rawHeaderWs, isolatedTargetApp),
+          ]);
+          effectiveWriteRoles = [...new Set([...targetAppRoles, ...(wsMembership?.roles || [])])];
+          targetAppSlug = isolatedTargetApp;
+        }
+      }
+    } else if (rawBodyApp && SLUG_RE.test(rawBodyApp) && rawBodyApp !== APP_SLUG) {
+      const token = extractBearerToken(headers);
+      effectiveWriteRoles = await fetchTargetAppRoles(cfg, token, rawBodyApp);
+      targetAppSlug = rawBodyApp;
+    }
+
+    const writeRoleSet = expandRoleAliases(effectiveWriteRoles);
+    if (writeRoleSet.has('sys_admin') && !writeRoleSet.has('app_admin')) {
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          code: 'break_glass_boundary',
+          error: 'sys_admin break-glass identity cannot modify Spoke business data. Sign in as admin@cloudbaud.com.',
+        },
+      };
+    }
+    if (!writeRoleSet.has('app_admin')) {
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          code: 'app_admin_required',
+          error: `Only app_admin can modify ${targetAppSlug} navigation.`,
+        },
+      };
+    }
+
     const rawItems = Array.isArray(body?.items) ? body.items : null;
     if (!rawItems || rawItems.length === 0 || rawItems.length > 200) {
       return {
@@ -944,9 +993,17 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
           body: { ok: false, error: 'Each reorder item requires a string id and a finite numeric rank.' },
         };
       }
+      const hasAlign = Object.prototype.hasOwnProperty.call(raw, 'l2_align');
+      const normalizedAlign = hasAlign
+        ? String(raw.l2_align || '').trim().toLowerCase() === 'right'
+          ? 'right'
+          : null
+        : undefined;
       validatedEntries.push({
         id,
         rank,
+        hasAlign,
+        l2_align: normalizedAlign,
         nav_key: raw?.nav_key ? String(raw.nav_key).trim() : null,
         label: raw?.label ? String(raw.label).trim() : null,
         slug: raw?.slug ? String(raw.slug).trim() : null,
@@ -958,6 +1015,7 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
       });
     }
 
+    const encodedTargetApp = encodeURIComponent(targetAppSlug);
     const uuidIds = [...new Set(validatedEntries.filter((e) => UUID_RE.test(e.id)).map((e) => e.id))];
     const pinnedEntries = validatedEntries.filter((e) => e.id.startsWith('pinned:'));
     const invalidIds = validatedEntries
@@ -973,7 +1031,7 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
     const existingById = new Map();
     if (uuidIds.length > 0) {
       const fetchRes = await fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}&id=in.(${uuidIds
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodedTargetApp}&entity_type=eq.${ENTITY_TYPE}&id=in.(${uuidIds
           .map((id) => encodeURIComponent(id))
           .join(',')})&select=id,slug,name,parent_id,data`,
         { headers: spokeHeaders(cfg.spokeKey, false) }
@@ -993,7 +1051,7 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
         if (!existingById.has(id)) {
           return {
             status: 404,
-            body: { ok: false, error: `nav_item "${id}" not found in saas.entities.` },
+            body: { ok: false, error: `nav_item "${id}" not found in saas.entities (${targetAppSlug}).` },
           };
         }
       }
@@ -1008,7 +1066,7 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
       ];
       if (pinnedKeys.length > 0) {
         const pinnedRes = await fetch(
-          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}&slug=in.(${pinnedKeys
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodedTargetApp}&entity_type=eq.${ENTITY_TYPE}&slug=in.(${pinnedKeys
             .map((k) => encodeURIComponent(k))
             .join(',')})&select=id,slug,name,parent_id,data`,
           { headers: spokeHeaders(cfg.spokeKey, false) }
@@ -1028,30 +1086,54 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
     const resolveCachedParent = async (parentRef) => {
       if (!parentRef) return null;
       if (parentEntityCache.has(parentRef)) return parentEntityCache.get(parentRef);
-      const ent = await resolveParentEntity(cfg, parentRef);
+      const ent = await resolveParentEntity(cfg, parentRef, targetAppSlug);
       parentEntityCache.set(parentRef, ent);
       return ent;
+    };
+
+    const buildReorderedData = (existingData, entry) => {
+      const nextData = {
+        ...(existingData || {}),
+        rank: entry.rank,
+        sort_order: entry.rank,
+      };
+      if (entry.hasAlign) {
+        if (entry.l2_align === 'right') {
+          nextData.l2_align = 'right';
+          delete nextData.align;
+        } else {
+          delete nextData.l2_align;
+          delete nextData.align;
+        }
+      }
+      return nextData;
+    };
+
+    const isNoOpEntry = (existing, entry) => {
+      const curRank = Number(existing.data?.rank);
+      const curSort = Number(existing.data?.sort_order);
+      if (curRank !== entry.rank || curSort !== entry.rank) return false;
+      if (!entry.hasAlign) return true;
+      const curAlign =
+        String(existing.data?.l2_align || existing.data?.align || '').trim().toLowerCase() === 'right'
+          ? 'right'
+          : null;
+      return curAlign === entry.l2_align;
     };
 
     const ops = [];
     for (const entry of validatedEntries) {
       if (UUID_RE.test(entry.id)) {
         const existing = existingById.get(entry.id);
-        const curRank = Number(existing.data?.rank);
-        const curSort = Number(existing.data?.sort_order);
-        if (curRank === entry.rank && curSort === entry.rank) continue;
+        if (isNoOpEntry(existing, entry)) continue;
         ops.push(async () => {
           const updRes = await fetch(
-            `${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(existing.id)}&app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}`,
+            `${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(existing.id)}&app_slug=eq.${encodedTargetApp}&entity_type=eq.${ENTITY_TYPE}`,
             {
               method: 'PATCH',
               headers: spokeHeaders(cfg.spokeKey, true),
               body: JSON.stringify({
-                data: {
-                  ...(existing.data || {}),
-                  rank: entry.rank,
-                  sort_order: entry.rank,
-                },
+                data: buildReorderedData(existing.data, entry),
               }),
             }
           );
@@ -1066,21 +1148,15 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
         const navKey = entry.nav_key || entry.id.slice('pinned:'.length);
         const existing = existingPinnedBySlug.get(navKey);
         if (existing) {
-          const curRank = Number(existing.data?.rank);
-          const curSort = Number(existing.data?.sort_order);
-          if (curRank === entry.rank && curSort === entry.rank) continue;
+          if (isNoOpEntry(existing, entry)) continue;
           ops.push(async () => {
             const updRes = await fetch(
-              `${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(existing.id)}&app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}`,
+              `${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(existing.id)}&app_slug=eq.${encodedTargetApp}&entity_type=eq.${ENTITY_TYPE}`,
               {
                 method: 'PATCH',
                 headers: spokeHeaders(cfg.spokeKey, true),
                 body: JSON.stringify({
-                  data: {
-                    ...(existing.data || {}),
-                    rank: entry.rank,
-                    sort_order: entry.rank,
-                  },
+                  data: buildReorderedData(existing.data, entry),
                 }),
               }
             );
@@ -1116,6 +1192,15 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
                   ? entry.data.roles
                   : ['app_admin', 'sys_admin'],
             };
+            if (entry.hasAlign) {
+              if (entry.l2_align === 'right') {
+                entityData.l2_align = 'right';
+                delete entityData.align;
+              } else {
+                delete entityData.l2_align;
+                delete entityData.align;
+              }
+            }
             const createRes = await fetch(
               `${cfg.spokeUrl}/rest/v1/entities?on_conflict=app_slug,entity_type,slug`,
               {
@@ -1125,7 +1210,7 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
                   Prefer: 'resolution=merge-duplicates,return=representation',
                 },
                 body: JSON.stringify({
-                  app_slug: APP_SLUG,
+                  app_slug: targetAppSlug,
                   entity_type: ENTITY_TYPE,
                   slug: navKey,
                   name: entry.label,
@@ -1154,7 +1239,7 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
                     Prefer: 'resolution=merge-duplicates,return=minimal',
                   },
                   body: JSON.stringify({
-                    app_slug: APP_SLUG,
+                    app_slug: targetAppSlug,
                     from_entity_id: parentUuid,
                     to_entity_id: savedRow.id,
                     relationship_type: 'nav_contains',
@@ -1191,6 +1276,7 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
         id: r.id,
         nav_key: r.data?.nav_key || r.slug,
         rank: r.data?.rank ?? null,
+        l2_align: r.data?.l2_align ?? null,
       }));
       await appendSpokeNavEvent(
         cfg,
@@ -1201,15 +1287,35 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
         {
           level: body?.level ?? null,
           parent_id: body?.parent_id ?? null,
+          app_slug: targetAppSlug,
           count: updatedRows.length,
           order: summary,
-        }
+        },
+        targetAppSlug
       );
     }
 
     return {
       status: 200,
       body: { ok: true, updated: updatedRows.length, items: updatedRows },
+    };
+  }
+
+  const writeRoleSet = expandRoleAliases(caller.roles);
+  if (writeRoleSet.has('sys_admin') && !writeRoleSet.has('app_admin')) {
+    return {
+      status: 403,
+      body: {
+        ok: false,
+        code: 'break_glass_boundary',
+        error: 'sys_admin break-glass identity cannot modify Spoke business data. Sign in as admin@cloudbaud.com.',
+      },
+    };
+  }
+  if (!writeRoleSet.has('app_admin')) {
+    return {
+      status: 403,
+      body: { ok: false, code: 'app_admin_required', error: 'Only app_admin can modify CloudBaud navigation.' },
     };
   }
 

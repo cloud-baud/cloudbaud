@@ -43,13 +43,23 @@ const AuthRedirector = () => {
 
             console.log('[AuthRedirector] Checking callback:', { isAuthCallback, hash: !!hash, hasCode: params.has('code'), pathname: location.pathname });
 
-            // 1. OAuth / magic link / invite callbacks -> /collaboration (was /workspace)
+            // 1. OAuth / magic link / invite callbacks -> stored ?next= or /collaboration
             if (isAuthCallback) {
                 redirectedRef.current = true;
-                console.log('[AuthRedirector] Detected callback! Redirecting to /collaboration...');
+                let targetPath = '/collaboration';
+                try {
+                    const stored = sessionStorage.getItem('synolic_post_login_next') || '';
+                    sessionStorage.removeItem('synolic_post_login_next');
+                    if (stored.startsWith('/') && !stored.startsWith('//') && !stored.toLowerCase().startsWith('/login')) {
+                        targetPath = stored;
+                    }
+                } catch {
+                    // Ignore storage access errors
+                }
+                console.log('[AuthRedirector] Detected callback! Redirecting to', targetPath);
                 toast.dismiss('auth-callback-toast');
                 toast.success("Login successful! Welcome back.");
-                navigate('/collaboration', { replace: true });
+                navigate(targetPath, { replace: true });
                 return;
             }
 

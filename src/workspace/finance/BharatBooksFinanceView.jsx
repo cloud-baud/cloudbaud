@@ -4,14 +4,40 @@ import { FinanceWorkspace, createRestProxyFinanceRepository } from 'synolic.core
 import { supabaseHub } from '@/shared/lib/supabase';
 import { useAuth } from '@/shared/contexts/AuthContext';
 
-export default function BharatBooksFinanceView({ defaultModule = 'accounting', defaultArea = 'journal' }) {
+function resolveAreaAlias(area, filter, defaultArea) {
+  const a = String(area || '').toLowerCase();
+  const f = String(filter || '').toLowerCase();
+  if (a === 'ledger') {
+    if (['trial-balance', 'profit-loss', 'balance-sheet'].includes(f)) {
+      return 'close';
+    }
+    return 'chart';
+  }
+  if (a === 'reconciliation') return 'bank';
+  if (a === 'bookkeeping') return 'journal';
+  return area || defaultArea;
+}
+
+const INDIA_WORKSPACE_RE = /(^|[-_])(india|bharat|in|pvt|llp)($|[-_])/i;
+
+export default function BharatBooksFinanceView({
+  defaultModule = 'accounting',
+  defaultArea = 'journal',
+  forceIndiaBooks = false,
+}) {
   const { workspaceSlug, module, area, filter } = useParams();
+  const resolvedArea = resolveAreaAlias(area, filter, defaultArea);
   const navigate = useNavigate();
   const { effectiveRoles } = useAuth();
   const isSysAdminOnly =
     Array.isArray(effectiveRoles) &&
     effectiveRoles.includes('sys_admin') &&
     !effectiveRoles.includes('app_admin');
+
+  const isIndiaContext =
+    Boolean(forceIndiaBooks) || INDIA_WORKSPACE_RE.test(String(workspaceSlug || ''));
+  const scopedWorkspaceId =
+    workspaceSlug || (isIndiaContext ? 'cloudbaud-india' : 'cloudbaud-main');
 
   const getHeaders = useMemo(
     () => async () => {
@@ -27,15 +53,17 @@ export default function BharatBooksFinanceView({ defaultModule = 'accounting', d
       createRestProxyFinanceRepository({
         proxyBaseUrl: '/api/finance',
         appSlug: 'cloudbaud',
-        workspaceId: workspaceSlug || 'cloudbaud-main',
+        workspaceId: scopedWorkspaceId,
         companyDefaults: {
-          name: 'CloudBaud India Books & Expenses',
+          name: isIndiaContext
+            ? 'CloudBaud India (Synolic.in Books)'
+            : 'CloudBaud India Books & Expenses',
           state: 'Maharashtra',
           stateCode: '27',
         },
         getHeaders,
       }),
-    [workspaceSlug, getHeaders],
+    [scopedWorkspaceId, isIndiaContext, getHeaders],
   );
 
   const basePath = workspaceSlug
@@ -45,10 +73,10 @@ export default function BharatBooksFinanceView({ defaultModule = 'accounting', d
   return (
     <FinanceWorkspace
       repository={repository}
-      appName="CloudBaud"
-      jurisdiction="BOTH"
+      appName={isIndiaContext ? 'CloudBaud India · Synolic.in Books' : 'CloudBaud'}
+      jurisdiction={isIndiaContext ? 'IN' : 'BOTH'}
       moduleSlug={module || defaultModule}
-      areaSlug={area || defaultArea}
+      areaSlug={resolvedArea}
       filterSlug={filter}
       readOnly={isSysAdminOnly}
       bankFeedEndpoint="/api/finance/bank-feeds"

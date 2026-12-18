@@ -21,14 +21,17 @@ import {
   GripVertical,
   Home,
   Inbox,
+  IndianRupee,
   Key,
   LayoutDashboard,
   LogOut,
   Mail,
   MailOpen,
+  Maximize2,
   Menu,
   MessageSquare,
   MessagesSquare,
+  Minimize2,
   Moon,
   Palette,
   PanelLeftClose,
@@ -36,6 +39,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Plus,
+  Presentation,
   Send,
   Settings,
   ShieldAlert,
@@ -66,6 +70,7 @@ import {
   endNavDrag,
   readNavDragFromDrop,
   resolveDefaultBotName,
+  resolveEffectiveBotName,
   resolveMobileShellSpec,
   startNavDrag,
   useAppearance,
@@ -77,22 +82,28 @@ import { GlobalSearchBox } from 'synolic.core/search';
 import CloudBaudLogo from '@/components/common/CloudBaudLogo';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import {
+  BACKLOG_EPICS_UPDATED_EVENT,
   DEFAULT_TOPBAR_SEARCH_SPEC,
   L4_COUNTS_EVENT,
   NAV_UPDATED_EVENT,
+  TIER2_L2_BAR_SCREEN_SLUG,
   TOPBAR_BRAND_SCREEN_SLUG,
   WSR_LIST_UPDATED_EVENT,
   applyReorderedRanksToNavList,
+  computeReorderedL2Groups,
   computeReorderedSiblings,
   detectWorkspaceFromPath,
+  extractTier2L2BarSpec,
   extractTopbarSearchSpec,
-  invalidateNavCache,
   notifyNavUpdated,
+  readAggregatedBacklog,
   readAppBranding,
   readAvatarMenuPolicy,
+  readEntities,
   readNavContext,
   reorderNavItems,
 } from '@/shared/lib/synolicPrimitives';
+import { buildBacklogEpicCatalog } from '@/shared/lib/backlogEpics';
 import OllamaChatPanel from '@/workspace/collaboration/OllamaChatPanel';
 import WorkspaceChat from '@/workspace/collaboration/WorkspaceChat';
 import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
@@ -102,8 +113,14 @@ import {
   hasInvertedMenuFontSizes,
   sanitizeThemeConfig,
 } from '@/shared/lib/sanitizeMenuTypography';
+import {
+  buildEmbeddedAppRoute,
+  normalizeExternalAppUrl,
+  resolveEmbeddedAppForNavNode,
+} from '@/shared/lib/embeddedApps';
 import HomeL3Rail from './HomeL3Rail';
-import WorkspaceSwitcher from './WorkspaceSwitcher';
+import CloudBaudWorkspaceSwitcher from './WorkspaceSwitcher';
+import WorkspaceShareModal from './WorkspaceShareModal';
 
 const L3_COLLAPSED_KEY = 'synolic_cbdc_l3_collapsed';
 const L4_COLLAPSED_KEY = 'synolic_cbdc_l4_collapsed';
@@ -511,7 +528,8 @@ const EngagementTimelineMiniPane = ({ workspaceSlug, getAuthToken }) => {
 const VidurRightPane = ({
   workspaceId,
   activeWorkspaceSlug = '',
-  botName = 'cloudbaudBOT',
+  botName = resolveDefaultBotName('cloudbaud', { domain: 'cloudbaud.com' }),
+  workspaceBotOverride = '',
   onBotNameChange,
   onMutationsApplied,
   onClose,
@@ -627,7 +645,8 @@ const VidurRightPane = ({
           ) : (
             <SynolicChatPanel
               appSlug="cloudbaud"
-              title={botName}
+              domain="cloudbaud.com"
+              title={workspaceBotOverride || undefined}
               contextLabel={roleContextLabel || workspaceId}
               apiEndpoint="/api/ai/chat"
               getAuthToken={getAuthToken}
@@ -681,17 +700,84 @@ export default function SynolicWorkspaceShell() {
   navItemsRef.current = navItems;
   const [navUserRoles, setNavUserRoles] = useState([]);
   const [navRealRoles, setNavRealRoles] = useState([]);
-  const [navMeta, setNavMeta] = useState({ navMode: 'inherit', navAppSlug: null });
+  const [navMeta, setNavMeta] = useState({ navMode: 'inherit', navAppSlug: null, targetDomain: null });
   const [workspaceTargetRole, setWorkspaceTargetRole] = useState(null);
   const [navLoading, setNavLoading] = useState(true);
   const [navAccessDenied, setNavAccessDenied] = useState(null);
   const dragMetaRef = useRef(null);
   const [draggingNavId, setDraggingNavId] = useState(null);
   const [dropTargetNav, setDropTargetNav] = useState(null);
+  const l2HeaderRef = useRef(null);
+  const l2NavRef = useRef(null);
+  const l2RightZoneRef = useRef(null);
+  const l2TabRefs = useRef(new Map());
+  const l2DragSessionRef = useRef(null);
+  const l2JustDraggedAtRef = useRef(0);
+  const [l2DragListening, setL2DragListening] = useState(false);
+  const [l2PointerDrag, setL2PointerDrag] = useState(null);
   const [lastSyncedLabel, setLastSyncedLabel] = useState(() => formatTimeWithZone());
   const [avatarMenuItems, setAvatarMenuItems] = useState([]);
   const [branding, setBranding] = useState({ name: 'CloudBaud', domain: 'cloudbaud.com' });
   const [avatarOpen, setAvatarOpen] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [presentationMode, setPresentationMode] = useState(false);
+  const [presentHudVisible, setPresentHudVisible] = useState(true);
+  const [isBrowserFullscreen, setIsBrowserFullscreen] = useState(false);
+  const presentHudTimerRef = useRef(null);
+  const claimedInvitesRef = useRef(new Set());
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setPresentationMode((v) => !v);
+        return;
+      }
+      if (e.key === 'Escape' && presentationMode && !e.defaultPrevented) {
+        const tag = document.activeElement?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) return;
+        setPresentationMode(false);
+        if (document.fullscreenElement) {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      }
+    };
+    const onFsChange = () => {
+      setIsBrowserFullscreen(Boolean(document.fullscreenElement));
+    };
+    const onCustomToggle = (e) => {
+      const active = e?.detail?.active;
+      setPresentationMode((prev) => (typeof active === 'boolean' ? active : !prev));
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('synolic:presentation_mode', onCustomToggle);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('synolic:presentation_mode', onCustomToggle);
+    };
+  }, [presentationMode]);
+
+  useEffect(() => {
+    if (!presentationMode || typeof window === 'undefined') {
+      if (presentHudTimerRef.current) clearTimeout(presentHudTimerRef.current);
+      setPresentHudVisible(true);
+      return undefined;
+    }
+    const wakeHud = () => {
+      setPresentHudVisible(true);
+      if (presentHudTimerRef.current) clearTimeout(presentHudTimerRef.current);
+      presentHudTimerRef.current = setTimeout(() => setPresentHudVisible(false), 2500);
+    };
+    wakeHud();
+    window.addEventListener('mousemove', wakeHud);
+    return () => {
+      window.removeEventListener('mousemove', wakeHud);
+      if (presentHudTimerRef.current) clearTimeout(presentHudTimerRef.current);
+    };
+  }, [presentationMode]);
   const [liveProfile, setLiveProfile] = useState(() => ({
     avatar_url:
       user?.user_metadata?.avatar_url ||
@@ -768,6 +854,16 @@ export default function SynolicWorkspaceShell() {
       } catch {}
     }
     return DEFAULT_MOBILE_SHELL_SPEC;
+  });
+
+  const [tier2L2Spec, setTier2L2Spec] = useState(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const cached = localStorage.getItem(`synolic_screen_${TIER2_L2_BAR_SCREEN_SLUG}`);
+        if (cached) return extractTier2L2BarSpec(JSON.parse(cached));
+      } catch {}
+    }
+    return extractTier2L2BarSpec(null);
   });
 
   const [isCompactViewport, setIsCompactViewport] = useState(() =>
@@ -902,6 +998,39 @@ export default function SynolicWorkspaceShell() {
     setNavAccessDenied(null);
   }, [activeWorkspaceSlug]);
 
+  // Auto-claim any pending workspace invite for the signed-in user upon workspace entry
+  useEffect(() => {
+    if (!user?.id || !activeWorkspaceSlug || viewAs?.role || !session?.access_token) return;
+    const claimKey = `${user.id}:${activeWorkspaceSlug}`;
+    if (claimedInvitesRef.current.has(claimKey)) return;
+    claimedInvitesRef.current.add(claimKey);
+
+    fetch('/api/entities', {
+      method: 'POST',
+      credentials: 'omit',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+        'X-Synolic-Workspace': activeWorkspaceSlug,
+      },
+      body: JSON.stringify({
+        kind: 'workspace_invite_accept',
+        workspace_slug: activeWorkspaceSlug,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json?.accepted && typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('synolic:workspace-members-updated', {
+              detail: { workspace: activeWorkspaceSlug },
+            })
+          );
+        }
+      })
+      .catch(() => {});
+  }, [user?.id, activeWorkspaceSlug, viewAs?.role, session?.access_token]);
+
   const loadPrimitives = useCallback(async ({ forceRefresh = false } = {}) => {
     if (!isApplyRoute && !user) {
       setNavLoading(false);
@@ -926,6 +1055,7 @@ export default function SynolicWorkspaceShell() {
         setNavMeta({
           navMode: navCtx.navMode || 'isolated',
           navAppSlug: navCtx.navAppSlug || activeWorkspaceSlug || null,
+          targetDomain: navCtx.targetDomain || null,
         });
         setWorkspaceTargetRole(null);
         navLoadedOnceRef.current = true;
@@ -941,6 +1071,7 @@ export default function SynolicWorkspaceShell() {
       setNavMeta({
         navMode: navCtx.navMode || 'inherit',
         navAppSlug: navCtx.navAppSlug || null,
+        targetDomain: navCtx.targetDomain || null,
       });
       setWorkspaceTargetRole(navCtx.workspaceTargetRole || null);
       if (navCtx.topbarScreen) {
@@ -959,6 +1090,20 @@ export default function SynolicWorkspaceShell() {
             `synolic_screen_${MOBILE_SHELL_SCREEN_SLUG}`,
             JSON.stringify(navCtx.mobileShellScreen)
           );
+        } catch {}
+      }
+      if (navCtx.tier2L2Screen) {
+        setTier2L2Spec(extractTier2L2BarSpec(navCtx.tier2L2Screen));
+        try {
+          localStorage.setItem(
+            `synolic_screen_${TIER2_L2_BAR_SCREEN_SLUG}`,
+            JSON.stringify(navCtx.tier2L2Screen)
+          );
+        } catch {}
+      } else {
+        setTier2L2Spec(extractTier2L2BarSpec(null));
+        try {
+          localStorage.removeItem(`synolic_screen_${TIER2_L2_BAR_SCREEN_SLUG}`);
         } catch {}
       }
       setLastSyncedLabel(formatTimeWithZone());
@@ -984,7 +1129,10 @@ export default function SynolicWorkspaceShell() {
   }, [session?.access_token, user?.id, loadSessionMeta]);
 
   useEffect(() => {
-    const onNavUpdated = () => void loadPrimitives({ forceRefresh: true });
+    const onNavUpdated = (e) => {
+      if (e?.detail?.source === 'shell_optimistic_reorder') return;
+      void loadPrimitives({ forceRefresh: true });
+    };
     window.addEventListener(NAV_UPDATED_EVENT, onNavUpdated);
     return () => window.removeEventListener(NAV_UPDATED_EVENT, onNavUpdated);
   }, [loadPrimitives]);
@@ -1084,36 +1232,62 @@ export default function SynolicWorkspaceShell() {
     ? 'Recruiter Assistant'
     : resolveDefaultBotName('cloudbaud', { domain: 'cloudbaud.com' });
   const [aiProfileBotName, setAiProfileBotName] = useState('');
+  const [workspaceCustomBotName, setWorkspaceCustomBotName] = useState('');
   const [activeBotName, setActiveBotName] = useState(defaultBotForRoute);
   const [activeWorkspaceName, setActiveWorkspaceName] = useState('');
   const [activeWorkspaceL3Label, setActiveWorkspaceL3Label] = useState('');
   const l3WorkspaceLabel = activeWorkspaceL3Label || activeWorkspaceName;
-  const mobileBottomItems = useMemo(
-    () =>
-      buildMobileBottomActionsFromNav(topbarL1Items, {
-        homeItem: {
-          id: 'home',
-          label: 'Home',
-          href: activeWorkspaceSlug ? `/collaboration/${activeWorkspaceSlug}` : '/collaboration',
-          icon: Home,
-        },
-        primaryAction: {
-          id: 'assistant',
-          label: activeBotName || 'Assistant',
-          icon: Bot,
-          isPrimary: true,
-          onClick: () => setRightOpen(true),
-        },
-        includeMore: true,
-        moreLabel: 'More',
-        onOpenMore: () => {
-          setMobileNavOpen(true);
-          setMobileFilterOpen(false);
-        },
-        maxItems: 5,
-      }),
-    [topbarL1Items, activeWorkspaceSlug, activeBotName]
-  );
+  const mobileBottomItems = useMemo(() => {
+    const isIndiaWorkspace = /(^|[-_])(india|bharat|in|pvt|llp)($|[-_])/i.test(
+      String(activeWorkspaceSlug || '')
+    );
+    const isFinancePath = /\/(finance|synolic-in|bharatbooks|india-expenses)(\/|$)/i.test(
+      String(location?.pathname || '')
+    );
+    const synolicInHref = activeWorkspaceSlug
+      ? `/collaboration/${activeWorkspaceSlug}/finance/synolic-in`
+      : '/collaboration/finance/synolic-in';
+
+    return buildMobileBottomActionsFromNav(topbarL1Items, {
+      homeItem: {
+        id: 'home',
+        label: 'Home',
+        href: activeWorkspaceSlug ? `/collaboration/${activeWorkspaceSlug}` : '/collaboration',
+        icon: Home,
+      },
+      primaryAction:
+        !isRecruiterWorkspace && (isIndiaWorkspace || isFinancePath)
+          ? {
+              id: 'synolic-in',
+              label: 'Synolic.in',
+              href: synolicInHref,
+              icon: IndianRupee,
+              isPrimary: true,
+            }
+          : {
+              id: 'assistant',
+              label: activeBotName || 'Assistant',
+              icon: Bot,
+              isPrimary: true,
+              onClick: () => setRightOpen(true),
+            },
+      iconMap: {
+        finance: IndianRupee,
+        accounting: IndianRupee,
+        'synolic-in': IndianRupee,
+        engineering: Terminal,
+        operations: Building2,
+        marketing: Target,
+      },
+      includeMore: true,
+      moreLabel: 'More',
+      onOpenMore: () => {
+        setMobileNavOpen(true);
+        setMobileFilterOpen(false);
+      },
+      maxItems: 5,
+    });
+  }, [topbarL1Items, activeWorkspaceSlug, activeBotName, isRecruiterWorkspace, location?.pathname]);
 
   useEffect(() => {
     void loadPrimitives();
@@ -1146,12 +1320,15 @@ export default function SynolicWorkspaceShell() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onAiSettingsUpdated = (event) => {
-      const nextName = String(
+      const rawName = String(
         event?.detail?.botName || event?.detail?.config?.capabilities?.chat?.botName || ''
       ).trim();
-      if (nextName) {
+      if (rawName) {
+        const nextName = resolveEffectiveBotName('cloudbaud', rawName, { domain: 'cloudbaud.com' });
         setAiProfileBotName(nextName);
-        setActiveBotName(nextName);
+        if (!workspaceCustomBotName && !isRecruiterWorkspace) {
+          setActiveBotName(nextName);
+        }
       }
     };
     const onPrimitivesUpdated = () => {
@@ -1164,7 +1341,7 @@ export default function SynolicWorkspaceShell() {
       window.removeEventListener(AI_SETTINGS_UPDATED_EVENT, onAiSettingsUpdated);
       window.removeEventListener('synolic:primitives-updated', onPrimitivesUpdated);
     };
-  }, [loadPrimitives, loadSessionMeta]);
+  }, [isRecruiterWorkspace, loadPrimitives, loadSessionMeta, workspaceCustomBotName]);
 
   useEffect(() => {
     const targetWs = activeWorkspaceSlug;
@@ -1190,13 +1367,21 @@ export default function SynolicWorkspaceShell() {
         if (!alive) return;
         const row = rows?.[0] || null;
         const wsCustomBot = String(row?.bot_name || '').trim();
-        setActiveBotName(wsCustomBot || aiProfileBotName || defaultBotForRoute);
+        setWorkspaceCustomBotName(wsCustomBot);
+        const effectiveAppBot = resolveEffectiveBotName('cloudbaud', aiProfileBotName, {
+          domain: 'cloudbaud.com',
+        });
+        setActiveBotName(isRecruiterWorkspace ? 'Recruiter Assistant' : wsCustomBot || effectiveAppBot);
         setActiveWorkspaceName(resolveDisplayName(row));
         setActiveWorkspaceL3Label(String(row?.l3_label || '').trim());
       })
       .catch(() => {
         if (alive) {
-          setActiveBotName(aiProfileBotName || defaultBotForRoute);
+          setWorkspaceCustomBotName('');
+          const effectiveAppBot = resolveEffectiveBotName('cloudbaud', aiProfileBotName, {
+            domain: 'cloudbaud.com',
+          });
+          setActiveBotName(isRecruiterWorkspace ? 'Recruiter Assistant' : effectiveAppBot);
           setActiveWorkspaceName(viewAs?.workspaceName || '');
           setActiveWorkspaceL3Label('');
         }
@@ -1204,7 +1389,7 @@ export default function SynolicWorkspaceShell() {
     return () => {
       alive = false;
     };
-  }, [activeWorkspaceSlug, aiProfileBotName, defaultBotForRoute, isApplyRoute, user, viewAs?.workspaceName]);
+  }, [activeWorkspaceSlug, aiProfileBotName, defaultBotForRoute, isApplyRoute, isRecruiterWorkspace, user, viewAs?.workspaceName]);
 
   const isSettingsRoute = matchesRoute(location.pathname, '/settings');
   const settingsSegments = normalizePath(location.pathname).split('/').filter(Boolean);
@@ -1212,16 +1397,43 @@ export default function SynolicWorkspaceShell() {
   const activeSettingsFilterSlug = settingsSegments[2] || '';
   const isAdminCaller = navUserRoles.some((r) => ADMIN_ROLES.has(String(r).toLowerCase()));
   const canReorderNav = useMemo(() => {
-    if (!user || isCompactViewport) return false;
+    if (!user) return false;
     const roleSource = navRealRoles.length > 0 ? navRealRoles : navUserRoles;
     const effectiveRoleSet = new Set(roleSource.map((r) => String(r || '').toLowerCase()));
-    const hasAdminRole = effectiveRoleSet.has('app_admin') || effectiveRoleSet.has('app_owner');
-    if (!hasAdminRole) return false;
+    return effectiveRoleSet.has('app_admin') || effectiveRoleSet.has('app_owner');
+  }, [user, navRealRoles, navUserRoles]);
+
+  const canReorderL2 = useMemo(() => {
+    if (!user || !tier2L2Spec.enabled || tier2L2Spec.mode !== 'pointer') return false;
+    if (!tier2L2Spec.allowCompactDesktop && isCompactViewport) return false;
+    if (
+      !tier2L2Spec.allowIsolatedWorkspaces &&
+      navMeta.navMode === 'isolated' &&
+      navMeta.navAppSlug &&
+      navMeta.navAppSlug !== 'cloudbaud'
+    ) {
+      return false;
+    }
+    const roleSource = navRealRoles.length > 0 ? navRealRoles : navUserRoles;
+    const allowedSet = new Set(tier2L2Spec.allowedRoles);
+    return roleSource.some((r) => allowedSet.has(String(r || '').toLowerCase()));
+  }, [
+    user,
+    tier2L2Spec,
+    isCompactViewport,
+    navMeta.navMode,
+    navMeta.navAppSlug,
+    navRealRoles,
+    navUserRoles,
+  ]);
+
+  const canReorderDesktopHtmlDrag = useMemo(() => {
+    if (!canReorderNav || isCompactViewport) return false;
     if (navMeta.navMode === 'isolated' && navMeta.navAppSlug && navMeta.navAppSlug !== 'cloudbaud') {
       return false;
     }
     return true;
-  }, [user, isCompactViewport, navRealRoles, navUserRoles, navMeta.navMode, navMeta.navAppSlug]);
+  }, [canReorderNav, isCompactViewport, navMeta.navMode, navMeta.navAppSlug]);
 
   const clearNavDragState = useCallback(() => {
     dragMetaRef.current = null;
@@ -1230,10 +1442,9 @@ export default function SynolicWorkspaceShell() {
     endNavDrag();
   }, []);
 
-  const handleNavGroupReorder = useCallback(
-    async ({ siblings, sourceId, targetId, placement, level, parentId }) => {
-      const { changed, updates } = computeReorderedSiblings(siblings, sourceId, targetId, placement);
-      if (!changed || updates.length === 0) return;
+  const persistReorderUpdates = useCallback(
+    async ({ updates, level, parentId }) => {
+      if (!Array.isArray(updates) || updates.length === 0) return;
 
       const snapshot = navItemsRef.current;
       const optimistic = applyReorderedRanksToNavList(snapshot, updates);
@@ -1241,27 +1452,236 @@ export default function SynolicWorkspaceShell() {
       setNavItems(optimistic);
 
       try {
+        const hasPinned = updates.some((u) => String(u.id).startsWith('pinned:'));
         await reorderNavItems({
           level,
           parent_id: parentId ?? null,
           items: updates,
-          notify: false,
+          notify: hasPinned ? true : 'external',
+          workspaceSlug: activeWorkspaceSlug,
+          appSlug: navMeta.navMode === 'isolated' ? navMeta.navAppSlug : null,
         });
         setLastSyncedLabel(formatTimeWithZone());
-        const hasPinned = updates.some((u) => String(u.id).startsWith('pinned:'));
-        if (hasPinned) {
-          notifyNavUpdated();
-        } else {
-          invalidateNavCache();
-        }
       } catch (err) {
         navItemsRef.current = snapshot;
         setNavItems(snapshot);
         toast.error(err?.message || 'Failed to reorder menu items.');
       }
     },
-    []
+    [activeWorkspaceSlug, navMeta.navMode, navMeta.navAppSlug]
   );
+
+  const handleNavGroupReorder = useCallback(
+    async ({ siblings, sourceId, targetId, placement, level, parentId }) => {
+      const { changed, updates } = computeReorderedSiblings(siblings, sourceId, targetId, placement);
+      if (!changed || updates.length === 0) return;
+      await persistReorderUpdates({ updates, level, parentId });
+    },
+    [persistReorderUpdates]
+  );
+
+  const computeL2PointerDrop = useCallback((session, clientX) => {
+    const headerRect = l2HeaderRef.current?.getBoundingClientRect();
+    const navRect = l2NavRef.current?.getBoundingClientRect();
+    if (!headerRect) return null;
+
+    const measureSorted = (items) => {
+      const out = [];
+      for (const item of items) {
+        const el = l2TabRefs.current.get(String(item.id));
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width <= 0) continue;
+        out.push({ item, rect });
+      }
+      out.sort((a, b) => a.rect.left - b.rect.left);
+      return out;
+    };
+
+    let targetZone = session.kind === 'external' ? 'ext' : session.sourceZone;
+    let zoneItems =
+      session.kind === 'external'
+        ? session.extItems
+        : targetZone === 'right'
+          ? session.rightItems
+          : session.leftItems;
+
+    if (session.kind === 'internal' && session.allowCrossAlign) {
+      if (session.rightItems.length > 0 && l2RightZoneRef.current) {
+        const rightRect = l2RightZoneRef.current.getBoundingClientRect();
+        if (clientX >= rightRect.left - session.rightZoneThresholdPx) {
+          targetZone = 'right';
+          zoneItems = session.rightItems;
+        } else {
+          targetZone = 'left';
+          zoneItems = session.leftItems;
+        }
+      } else {
+        targetZone = 'left';
+        zoneItems = session.leftItems;
+      }
+    }
+
+    const measured = measureSorted(zoneItems);
+    let targetId = null;
+    let placement = 'after';
+    let rawIndicatorX = null;
+
+    if (measured.length > 0) {
+      let hit = null;
+      for (const m of measured) {
+        const mid = m.rect.left + m.rect.width / 2;
+        if (clientX < mid) {
+          hit = m;
+          break;
+        }
+      }
+      if (hit) {
+        targetId = String(hit.item.id);
+        placement = 'before';
+        rawIndicatorX = hit.rect.left - headerRect.left - 2;
+      } else {
+        const last = measured[measured.length - 1];
+        targetId = String(last.item.id);
+        placement = 'after';
+        rawIndicatorX = last.rect.right - headerRect.left + 2;
+      }
+    }
+
+    if (rawIndicatorX !== null && navRect) {
+      const minX = Math.max(2, navRect.left - headerRect.left + 1);
+      const maxX = Math.min(headerRect.width - 5, navRect.right - headerRect.left - 4);
+      rawIndicatorX = Math.max(minX, Math.min(maxX, rawIndicatorX));
+    }
+
+    return { targetZone, targetId, placement, indicatorX: rawIndicatorX };
+  }, []);
+
+  useEffect(() => {
+    if (!l2DragListening) return undefined;
+    let prevCursor = null;
+    let prevSelect = null;
+
+    const restoreBodyStyles = () => {
+      if (prevCursor !== null) {
+        document.body.style.cursor = prevCursor;
+        prevCursor = null;
+      }
+      if (prevSelect !== null) {
+        document.body.style.userSelect = prevSelect;
+        prevSelect = null;
+      }
+    };
+
+    const cleanup = () => {
+      restoreBodyStyles();
+      l2DragSessionRef.current = null;
+      setL2PointerDrag(null);
+      setL2DragListening(false);
+    };
+
+    const onPointerMove = (e) => {
+      const session = l2DragSessionRef.current;
+      if (!session || (session.pointerId != null && e.pointerId !== session.pointerId)) return;
+
+      if (!session.activated) {
+        if (Math.hypot(e.clientX - session.startX, e.clientY - session.startY) < session.dragThresholdPx) return;
+        session.activated = true;
+        prevCursor = document.body.style.cursor;
+        prevSelect = document.body.style.userSelect;
+        document.body.style.cursor = 'grabbing';
+        document.body.style.userSelect = 'none';
+      }
+
+      const navEl = l2NavRef.current;
+      if (
+        navEl &&
+        navEl.scrollWidth > navEl.clientWidth &&
+        session.autoScrollEdgePx > 0 &&
+        session.autoScrollStepPx > 0
+      ) {
+        const navRect = navEl.getBoundingClientRect();
+        if (e.clientX < navRect.left + session.autoScrollEdgePx) {
+          navEl.scrollLeft -= session.autoScrollStepPx;
+        } else if (e.clientX > navRect.right - session.autoScrollEdgePx) {
+          navEl.scrollLeft += session.autoScrollStepPx;
+        }
+      }
+
+      const drop = computeL2PointerDrop(session, e.clientX);
+      setL2PointerDrag({
+        itemId: session.itemId,
+        label: session.label,
+        kind: session.kind,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pillTop: session.pillTop,
+        pillHeight: session.pillHeight,
+        pillWidth: session.pillWidth,
+        grabOffsetX: session.grabOffsetX,
+        targetZone: drop?.targetZone ?? session.sourceZone,
+        targetId: drop?.targetId ?? null,
+        placement: drop?.placement ?? 'after',
+        indicatorX: drop?.indicatorX ?? null,
+      });
+    };
+
+    const onPointerUp = (e) => {
+      const session = l2DragSessionRef.current;
+      if (!session || (session.pointerId != null && e.pointerId !== session.pointerId)) return;
+      const wasActivated = session.activated;
+      const drop = wasActivated ? computeL2PointerDrop(session, e.clientX) : null;
+      cleanup();
+
+      if (!wasActivated) return;
+      l2JustDraggedAtRef.current = Date.now();
+
+      if (session.kind === 'internal') {
+        const resolvedTargetZone = session.allowCrossAlign
+          ? drop?.targetZone || session.sourceZone
+          : session.sourceZone;
+        const { changed, updates } = computeReorderedL2Groups({
+          leftItems: session.leftItems,
+          rightItems: session.rightItems,
+          sourceId: session.itemId,
+          targetZone: resolvedTargetZone,
+          targetId: drop?.targetId ?? null,
+          placement: drop?.placement || 'after',
+        });
+        if (changed && updates.length > 0) {
+          void persistReorderUpdates({ updates, level: 2, parentId: session.l2ParentId });
+        }
+      } else if (drop?.targetId) {
+        const { changed, updates } = computeReorderedSiblings(
+          session.extItems,
+          session.itemId,
+          drop.targetId,
+          drop.placement
+        );
+        if (changed && updates.length > 0) {
+          void persistReorderUpdates({ updates, level: 2, parentId: session.l2ParentId });
+        }
+      }
+    };
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') cleanup();
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', cleanup);
+    window.addEventListener('blur', cleanup);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      restoreBodyStyles();
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', cleanup);
+      window.removeEventListener('blur', cleanup);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [l2DragListening, computeL2PointerDrop, persistReorderUpdates]);
 
   const getNavDragProps = ({
     item,
@@ -1273,7 +1693,7 @@ export default function SynolicWorkspaceShell() {
     enabled = true,
     label,
   }) => {
-    if (!canReorderNav || !enabled || !item?.id || !Array.isArray(siblings) || siblings.length < 2) {
+    if (!canReorderDesktopHtmlDrag || !enabled || !item?.id || !Array.isArray(siblings) || siblings.length < 2) {
       return {
         isDraggable: false,
         isDragging: false,
@@ -1426,6 +1846,53 @@ export default function SynolicWorkspaceShell() {
   }, [settingsCategories, activeSettingsBladeKey]);
 
   const fullPath = `${location.pathname}${location.search || ''}`;
+
+  const isEmbeddedAppRoute = useMemo(() => {
+    const p = normalizePath(location.pathname);
+    return p === '/collaboration/app' || /^\/collaboration\/[^/]+\/app$/i.test(p);
+  }, [location.pathname]);
+
+  const activeEmbeddedParams = useMemo(() => {
+    if (!isEmbeddedAppRoute) return { url: null, navKey: '' };
+    const sp = new URLSearchParams(location.search || '');
+    return {
+      url: normalizeExternalAppUrl(sp.get('url') || ''),
+      navKey: String(sp.get('navKey') || '').trim().toLowerCase(),
+    };
+  }, [isEmbeddedAppRoute, location.search]);
+
+  const isExternalItemActiveInPane = useCallback(
+    (item) => {
+      if (!isEmbeddedAppRoute || !item) return false;
+      const itemKey = String(item.nav_key || item.slug || '').trim().toLowerCase();
+      if (activeEmbeddedParams.navKey && itemKey && activeEmbeddedParams.navKey === itemKey) {
+        return true;
+      }
+      const itemUrl = normalizeExternalAppUrl(item.href);
+      return Boolean(itemUrl && activeEmbeddedParams.url && itemUrl === activeEmbeddedParams.url);
+    },
+    [isEmbeddedAppRoute, activeEmbeddedParams]
+  );
+
+  const openUrlInEditorPane = useCallback(
+    (href, { title = '', navKey = '' } = {}) => {
+      const target = String(href || '').trim();
+      if (/^https?:\/\//i.test(target)) {
+        const embeddedRoute = buildEmbeddedAppRoute({
+          url: target,
+          title,
+          navKey,
+          workspaceSlug: activeWorkspaceSlug,
+        });
+        if (embeddedRoute) {
+          navigate(embeddedRoute);
+          return;
+        }
+      }
+      navigate(href);
+    },
+    [activeWorkspaceSlug, navigate]
+  );
 
   const scopeApplyHref = useCallback(
     (href) => {
@@ -1726,7 +2193,109 @@ export default function SynolicWorkspaceShell() {
     return normalizePath(location.pathname);
   }, [activeL3?.href, location.pathname]);
 
+  const isBacklogItemsL3Active = useMemo(() => {
+    if (isSettingsRoute) return false;
+    const p = normalizePath(location.pathname).toLowerCase();
+    return activeL3?.nav_key === 'l3_backlog_items' || p.includes('/backlog/items');
+  }, [isSettingsRoute, activeL3?.nav_key, location.pathname]);
+
+  const [backlogEpicData, setBacklogEpicData] = useState({
+    epics: [],
+    c6951Milestones: [],
+    milestones: [],
+    workItems: [],
+  });
+
+  const loadBacklogEpicData = useCallback(async () => {
+    if (!isBacklogItemsL3Active || !user) return;
+    try {
+      const [epRes, c6951Res, msRes, aggRes] = await Promise.all([
+        readEntities('epic', { workspaceSlug: activeWorkspaceSlug || null }),
+        readEntities('c6951_milestone'),
+        readEntities('milestone'),
+        readAggregatedBacklog({ workspaceSlug: activeWorkspaceSlug || null }),
+      ]);
+      setBacklogEpicData({
+        epics: epRes?.ok ? epRes.items || [] : [],
+        c6951Milestones: c6951Res?.ok ? c6951Res.items || [] : [],
+        milestones: msRes?.ok ? msRes.items || [] : [],
+        workItems: aggRes?.ok ? aggRes.items || [] : [],
+      });
+    } catch {
+      setBacklogEpicData({ epics: [], c6951Milestones: [], milestones: [], workItems: [] });
+    }
+  }, [isBacklogItemsL3Active, user, activeWorkspaceSlug]);
+
+  useEffect(() => {
+    if (!isBacklogItemsL3Active || !user) {
+      setBacklogEpicData({ epics: [], c6951Milestones: [], milestones: [], workItems: [] });
+      return undefined;
+    }
+    void loadBacklogEpicData();
+    const onUpdated = () => void loadBacklogEpicData();
+    window.addEventListener(BACKLOG_EPICS_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(BACKLOG_EPICS_UPDATED_EVENT, onUpdated);
+  }, [isBacklogItemsL3Active, user, viewAs?.role, loadBacklogEpicData]);
+
+  const backlogItemsBasePath = useMemo(() => {
+    if (activeL3?.href && normalizePath(activeL3.href).includes('/backlog/items')) {
+      return normalizePath(activeL3.href);
+    }
+    return normalizePath(location.pathname).replace(/\/(ready|in-progress|blocked|done)$/i, '');
+  }, [activeL3?.href, location.pathname]);
+
   const effectiveL4Items = useMemo(() => {
+    if (isBacklogItemsL3Active) {
+      const { catalog, countsBySlug, unassignedCount, totalCount } = buildBacklogEpicCatalog({
+        epics: backlogEpicData.epics,
+        c6951Milestones: backlogEpicData.c6951Milestones,
+        milestones: backlogEpicData.milestones,
+        workItems: backlogEpicData.workItems,
+        workspaceSlug: activeWorkspaceSlug || null,
+      });
+      const currentEpicParam = String(new URLSearchParams(location.search || '').get('epic') || '')
+        .trim()
+        .toLowerCase();
+      const items = [
+        {
+          id: 'backlog-epic:all',
+          nav_key: 'l4_backlog_items_all',
+          slug: 'all',
+          label: 'All Items',
+          href: backlogItemsBasePath,
+          icon: 'layers',
+          data: { group: 'Epics', count: totalCount },
+        },
+        ...catalog.map((ep) => {
+          const slugLower = String(ep.slug || '').trim().toLowerCase();
+          return {
+            id: `backlog-epic:${ep.slug}`,
+            nav_key: `l4_backlog_epic_${ep.slug}`,
+            slug: ep.slug,
+            label: ep.name || ep.slug,
+            href: `${backlogItemsBasePath}?epic=${encodeURIComponent(ep.slug)}`,
+            icon: 'flag',
+            data: {
+              group: 'Epics',
+              epic_slug: ep.slug,
+              count: countsBySlug[slugLower] || 0,
+            },
+          };
+        }),
+      ];
+      if (unassignedCount > 0 || currentEpicParam === 'unassigned') {
+        items.push({
+          id: 'backlog-epic:unassigned',
+          nav_key: 'l4_backlog_epic_unassigned',
+          slug: 'unassigned',
+          label: 'Unassigned',
+          href: `${backlogItemsBasePath}?epic=unassigned`,
+          icon: 'circle',
+          data: { group: 'Epics', epic_slug: 'unassigned', count: unassignedCount },
+        });
+      }
+      return items;
+    }
     if (!isWsrL3Active) return activeL4Items;
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     const fmtShort = (startIso, endIso) => {
@@ -1766,7 +2335,17 @@ export default function SynolicWorkspaceShell() {
         },
       };
     });
-  }, [isWsrL3Active, activeL4Items, wsrItems, wsrBasePath]);
+  }, [
+    isBacklogItemsL3Active,
+    backlogEpicData,
+    activeWorkspaceSlug,
+    backlogItemsBasePath,
+    location.search,
+    isWsrL3Active,
+    activeL4Items,
+    wsrItems,
+    wsrBasePath,
+  ]);
 
   const [lastClickedL4Label, setLastClickedL4Label] = useState('');
   const [l4Counts, setL4Counts] = useState({});
@@ -1831,6 +2410,7 @@ export default function SynolicWorkspaceShell() {
           const entries = Array.from(new URLSearchParams(rawQs).entries());
           return entries.length > 0 && entries.every(([k, v]) => currentSearchParams.get(k) === v);
         }
+        if (isBacklogItemsL3Active && currentSearchParams.get('epic')) return false;
         return normalizePath(location.pathname) === normalizePath(href);
       };
       const selected = effectiveL4Items.find((item) => matchesHref(item.href)) || effectiveL4Items[0];
@@ -1844,6 +2424,7 @@ export default function SynolicWorkspaceShell() {
     activeSettingsBladeMeta,
     activeSettingsFilterSlug,
     effectiveL4Items,
+    isBacklogItemsL3Active,
     location.search,
     location.pathname,
     fullPath,
@@ -1921,7 +2502,7 @@ export default function SynolicWorkspaceShell() {
 
   const isDark = appearance.config.mode !== 'light';
   const activeMobileHeights = isLandscapeCompact ? mobileShellSpec.landscape : mobileShellSpec.portrait;
-  const showMobileFilterButton = isCompactViewport && (isSettingsRoute || isTaxByYearL3Active || activeL4Items.length > 0);
+  const showMobileFilterButton = isCompactViewport && (isSettingsRoute || isTaxByYearL3Active || effectiveL4Items.length > 0);
   const showMobileL1Bar =
     isCompactViewport &&
     mobileShellSpec.showTopL1Bar &&
@@ -1981,88 +2562,120 @@ export default function SynolicWorkspaceShell() {
           )}
 
           <div className="p-2 space-y-3 flex-1 overflow-y-auto">
-            {settingsCategories.map((cat) => (
-              <div key={cat.key} className="space-y-0.5">
-                {!collapsedState && (
-                  <div
-                    className="px-2 py-0.5 font-semibold"
-                    style={{
-                      fontSize: 'var(--font-meta-size, 10px)',
-                      color: 'color-mix(in srgb, currentColor 60%, transparent)',
-                    }}
-                  >
-                    {cat.label}
-                  </div>
-                )}
-                {(() => {
-                  const settingsL3Siblings = cat.items.map((b) => b.navItem).filter(Boolean);
-                  const canDragSettingsL3 =
-                    !collapsedState && settingsL3Siblings.length === cat.items.length && settingsL3Siblings.length > 1;
-                  return cat.items.map((blade) => {
-                    const BladeIcon = SETTINGS_BLADE_ICONS[blade.key] || SlidersHorizontal;
-                    const isActive = blade.key === activeSettingsBladeMeta.key;
-                    const defaultFilterSlug = blade.filters?.[0]?.slug || 'all';
-                    const drag = getNavDragProps({
-                      item: blade.navItem,
-                      siblings: settingsL3Siblings,
-                      groupKey: `settings-l3:${cat.key}`,
-                      axis: 'vertical',
-                      level: 3,
-                      parentId: cat.key,
-                      enabled: canDragSettingsL3,
-                      label: blade.label,
-                    });
-                    return (
-                      <Link
-                        key={blade.key}
-                        to={`/settings/${blade.key}/${defaultFilterSlug}`}
-                        {...drag.dragProps}
-                        onClick={(e) => {
-                          if (wasRecentlyDragged()) {
-                            e.preventDefault();
-                            return;
-                          }
-                          setMobileNavOpen(false);
+            {(() => {
+              const settingsL2Siblings = settingsCategories.map((c) => c.navItem).filter(Boolean);
+              const canDragSettingsL2 =
+                !collapsedState &&
+                tier2L2Spec.allowSettingsL2 &&
+                settingsL2Siblings.length === settingsCategories.length &&
+                settingsL2Siblings.length > 1;
+              return settingsCategories.map((cat) => {
+                const catDrag = getNavDragProps({
+                  item: cat.navItem,
+                  siblings: settingsL2Siblings,
+                  groupKey: 'settings-l2:hub_settings',
+                  axis: 'vertical',
+                  level: 2,
+                  parentId: 'hub_settings',
+                  enabled: canDragSettingsL2,
+                  label: cat.label,
+                });
+                return (
+                  <div key={cat.key} className="space-y-0.5">
+                    {!collapsedState && (
+                      <div
+                        {...catDrag.dragProps}
+                        className={`group flex items-center justify-between gap-1 px-2 py-0.5 rounded font-semibold select-none transition-opacity ${
+                          catDrag.isDragging ? 'opacity-50' : ''
+                        } ${catDrag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                        style={{
+                          fontSize: 'var(--font-meta-size, 10px)',
+                          color: 'color-mix(in srgb, currentColor 60%, transparent)',
+                          boxShadow: catDrag.dropIndicatorStyle,
                         }}
-                        className={`group flex items-center gap-2 px-2 py-1.5 rounded font-medium select-none transition-opacity ${
-                          collapsedState ? 'justify-center' : ''
-                        } ${drag.isDragging ? 'opacity-50' : ''} ${
-                          drag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''
-                        }`}
-                        style={
-                          isActive
-                            ? {
-                                fontSize: 'var(--font-l3-size, 13px)',
-                                fontWeight: 600,
-                                background: 'var(--accent-soft)',
-                                color: 'var(--accent)',
-                                boxShadow: drag.dropIndicatorStyle,
-                              }
-                            : {
-                                fontSize: 'var(--font-l3-size, 13px)',
-                                color: 'color-mix(in srgb, currentColor 76%, transparent)',
-                                boxShadow: drag.dropIndicatorStyle,
-                              }
-                        }
                         title={
-                          collapsedState
-                            ? blade.label
-                            : drag.isDraggable
-                              ? 'Drag up/down to reorder'
-                              : undefined
+                          catDrag.isDraggable && tier2L2Spec.settingsCategoryReorderTooltip
+                            ? tier2L2Spec.settingsCategoryReorderTooltip
+                            : undefined
                         }
                       >
-                        <BladeIcon className="w-3.5 h-3.5 shrink-0" />
-                        {!collapsedState && <span className="truncate flex-1 min-w-0">{blade.label}</span>}
-                        {drag.isDraggable && !collapsedState && (
+                        <span className="truncate">{cat.label}</span>
+                        {catDrag.isDraggable && tier2L2Spec.showGripHandle && (
                           <GripVertical className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
                         )}
-                      </Link>
-                    );
-                  });
-                })()}
-              </div>
-            ))}
+                      </div>
+                    )}
+                    {(() => {
+                      const settingsL3Siblings = cat.items.map((b) => b.navItem).filter(Boolean);
+                      const canDragSettingsL3 =
+                        !collapsedState && settingsL3Siblings.length === cat.items.length && settingsL3Siblings.length > 1;
+                      return cat.items.map((blade) => {
+                        const BladeIcon = SETTINGS_BLADE_ICONS[blade.key] || SlidersHorizontal;
+                        const isActive = blade.key === activeSettingsBladeMeta.key;
+                        const defaultFilterSlug = blade.filters?.[0]?.slug || 'all';
+                        const drag = getNavDragProps({
+                          item: blade.navItem,
+                          siblings: settingsL3Siblings,
+                          groupKey: `settings-l3:${cat.key}`,
+                          axis: 'vertical',
+                          level: 3,
+                          parentId: cat.key,
+                          enabled: canDragSettingsL3,
+                          label: blade.label,
+                        });
+                        return (
+                          <Link
+                            key={blade.key}
+                            to={`/settings/${blade.key}/${defaultFilterSlug}`}
+                            {...drag.dragProps}
+                            onClick={(e) => {
+                              if (wasRecentlyDragged()) {
+                                e.preventDefault();
+                                return;
+                              }
+                              setMobileNavOpen(false);
+                            }}
+                            className={`group flex items-center gap-2 px-2 py-1.5 rounded font-medium select-none transition-opacity ${
+                              collapsedState ? 'justify-center' : ''
+                            } ${drag.isDragging ? 'opacity-50' : ''} ${
+                              drag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''
+                            }`}
+                            style={
+                              isActive
+                                ? {
+                                    fontSize: 'var(--font-l3-size, 13px)',
+                                    fontWeight: 600,
+                                    background: 'var(--accent-soft)',
+                                    color: 'var(--accent)',
+                                    boxShadow: drag.dropIndicatorStyle,
+                                  }
+                                : {
+                                    fontSize: 'var(--font-l3-size, 13px)',
+                                    color: 'color-mix(in srgb, currentColor 76%, transparent)',
+                                    boxShadow: drag.dropIndicatorStyle,
+                                  }
+                            }
+                            title={
+                              collapsedState
+                                ? blade.label
+                                : drag.isDraggable
+                                  ? 'Drag up/down to reorder'
+                                  : undefined
+                            }
+                          >
+                            <BladeIcon className="w-3.5 h-3.5 shrink-0" />
+                            {!collapsedState && <span className="truncate flex-1 min-w-0">{blade.label}</span>}
+                            {drag.isDraggable && !collapsedState && (
+                              <GripVertical className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
+                            )}
+                          </Link>
+                        );
+                      });
+                    })()}
+                  </div>
+                );
+              });
+            })()}
           </div>
         </>
       ) : activeL1?.nav_key === 'hub_home' ? (
@@ -2073,8 +2686,12 @@ export default function SynolicWorkspaceShell() {
           activeWorkspace={activeWorkspaceSlug}
           effectiveRoles={navUserRoles}
           workspaceTargetRole={workspaceTargetRole}
-          canReorderNav={canReorderNav && !collapsedState}
+          canReorderNav={canReorderDesktopHtmlDrag && !collapsedState}
           onReorderNavGroup={handleNavGroupReorder}
+          onOpenShareModal={() => {
+            setMobileNavOpen(false);
+            setShareModalOpen(true);
+          }}
         />
       ) : (
         <>
@@ -2110,26 +2727,46 @@ export default function SynolicWorkspaceShell() {
                     label: item.label,
                   });
                   if (item.is_external) {
+                    const extHref =
+                      buildEmbeddedAppRoute({
+                        url: item.href,
+                        title: item.label,
+                        navKey: item.nav_key || item.slug,
+                        workspaceSlug: activeWorkspaceSlug,
+                      }) || item.href;
+                    const isExtActive = isExternalItemActiveInPane(item);
                     return (
-                      <a
+                      <Link
                         key={item.id}
-                        href={item.href}
-                        target="_blank"
-                        rel="noopener noreferrer"
+                        to={extHref}
                         {...drag.dragProps}
                         onClick={(e) => {
-                          if (wasRecentlyDragged()) e.preventDefault();
+                          if (wasRecentlyDragged()) {
+                            e.preventDefault();
+                            return;
+                          }
+                          setMobileNavOpen(false);
                         }}
                         className={`group flex items-center gap-2 px-2 py-1.5 rounded font-medium hover:opacity-90 select-none ${
                           collapsedState ? 'justify-center' : ''
                         } ${drag.isDragging ? 'opacity-50' : ''} ${
                           drag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''
                         }`}
-                        style={{
-                          fontSize: 'var(--font-l3-size, 13px)',
-                          color: 'color-mix(in srgb, currentColor 76%, transparent)',
-                          boxShadow: drag.dropIndicatorStyle,
-                        }}
+                        style={
+                          isExtActive
+                            ? {
+                                fontSize: 'var(--font-l3-size, 13px)',
+                                fontWeight: 600,
+                                background: 'var(--accent-soft)',
+                                color: 'var(--accent)',
+                                boxShadow: drag.dropIndicatorStyle,
+                              }
+                            : {
+                                fontSize: 'var(--font-l3-size, 13px)',
+                                color: 'color-mix(in srgb, currentColor 76%, transparent)',
+                                boxShadow: drag.dropIndicatorStyle,
+                              }
+                        }
                         title={
                           collapsedState
                             ? item.label
@@ -2143,7 +2780,7 @@ export default function SynolicWorkspaceShell() {
                         {drag.isDraggable && !collapsedState && (
                           <GripVertical className="w-3 h-3 shrink-0 opacity-0 group-hover:opacity-60 transition-opacity" />
                         )}
-                      </a>
+                      </Link>
                     );
                   }
                   const isActive = activeL3?.id === item.id || activeL2?.id === item.id;
@@ -2278,7 +2915,7 @@ export default function SynolicWorkspaceShell() {
           type="button"
           onClick={() => {
             setMobileNavOpen(false);
-            navigate('/settings/profile/account-info');
+            setShareModalOpen(true);
           }}
           className={`w-full flex items-center gap-2 px-2 py-1.5 rounded font-medium cursor-pointer hover:opacity-90 ${
             collapsedState ? 'justify-center' : ''
@@ -2287,7 +2924,7 @@ export default function SynolicWorkspaceShell() {
             fontSize: 'var(--font-l3-size, 13px)',
             color: 'color-mix(in srgb, currentColor 76%, transparent)',
           }}
-          title="Invite Others"
+          title="Invite Others & Share Workspace"
         >
           <UserPlus className="w-3.5 h-3.5 shrink-0" />
           {!collapsedState && <span className="truncate">Invite Others</span>}
@@ -2530,6 +3167,7 @@ export default function SynolicWorkspaceShell() {
                     entries.every(([k, v]) => currentSearchParams.get(k) === v)
                   );
                 }
+                if (isBacklogItemsL3Active && currentSearchParams.get('epic')) return false;
                 return normalizePath(location.pathname) === normalizePath(href);
               };
               const hasExactMatch = effectiveL4Items.some((item) => matchesItemHref(scopeApplyHref(item.href)));
@@ -2560,7 +3198,7 @@ export default function SynolicWorkspaceShell() {
                   axis: 'vertical',
                   level: 4,
                   parentId: l4ParentId,
-                  enabled: !isWsrL3Active && !isTaxByYearL3Active,
+                  enabled: !isWsrL3Active && !isTaxByYearL3Active && !isBacklogItemsL3Active,
                   label: f.label,
                 });
                 return (
@@ -2694,6 +3332,7 @@ export default function SynolicWorkspaceShell() {
 
   return (
     <div
+      data-presentation-mode={presentationMode ? 'true' : 'false'}
       className="synolic-shell h-dvh w-full overflow-hidden flex flex-col"
       style={{
         background: 'var(--bg-primary)',
@@ -2702,7 +3341,9 @@ export default function SynolicWorkspaceShell() {
       }}
     >
       {/* TIER 1 TOPBAR (59px desktop / 52px mobile) */}
-      {viewAs?.role && (
+      {!presentationMode && (
+        <>
+          {viewAs?.role && (
         <div
           className="shrink-0 px-3 sm:px-4 py-1.5 sm:py-1 border-b flex flex-wrap items-center justify-between gap-2 text-xs"
           style={{
@@ -2749,18 +3390,18 @@ export default function SynolicWorkspaceShell() {
           isCompactViewport
             ? {
                 height: `${activeMobileHeights.tier1HeightPx}px`,
-                background: 'var(--bg-surface)',
-                color: 'var(--text-primary)',
-                borderColor: 'rgb(var(--tw-border))',
+                background: 'var(--bg-topbar, #151b24)',
+                color: 'var(--text-topbar, #f1f5f9)',
+                borderColor: 'var(--border-topbar, #263041)',
               }
             : {
                 height: 'var(--tier1-height, 59px)',
                 paddingLeft: '16px',
                 paddingRight: '16px',
                 gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)',
-                background: 'var(--bg-surface)',
-                color: 'var(--text-primary)',
-                borderColor: 'rgb(var(--tw-border))',
+                background: 'var(--bg-topbar, #151b24)',
+                color: 'var(--text-topbar, #f1f5f9)',
+                borderColor: 'var(--border-topbar, #263041)',
               }
         }
       >
@@ -2777,8 +3418,8 @@ export default function SynolicWorkspaceShell() {
               className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0 cursor-pointer hover:opacity-80"
               style={
                 mobileNavOpen
-                  ? { background: 'var(--accent-soft)', color: 'var(--accent)' }
-                  : { color: 'var(--text-primary)' }
+                  ? { background: 'var(--accent-topbar-soft, var(--accent-soft))', color: 'var(--accent-topbar, var(--accent))' }
+                  : { color: 'var(--text-topbar, #f1f5f9)' }
               }
               title="Open navigation menu"
               aria-label="Open navigation menu"
@@ -2798,6 +3439,7 @@ export default function SynolicWorkspaceShell() {
             className="flex items-center gap-2 shrink-0 min-w-0 hover:opacity-80 active:opacity-70 transition-opacity group text-left"
           >
             <BrandLogo
+              variant="dark"
               useConfiguredSize={!isCompactViewport}
               sizePx={isCompactViewport ? activeMobileHeights.logoSizePx : undefined}
               className="rounded shrink-0 object-contain"
@@ -2808,12 +3450,12 @@ export default function SynolicWorkspaceShell() {
                 isCompactViewport
                   ? {
                       lineHeight: 1.25,
-                      color: 'var(--text-primary)',
+                      color: 'var(--text-topbar, #f1f5f9)',
                     }
                   : {
                       fontSize: 'var(--font-brand-size, 21px)',
                       lineHeight: 1.25,
-                      color: 'var(--text-primary)',
+                      color: 'var(--text-topbar, #f1f5f9)',
                     }
               }
             >
@@ -2827,14 +3469,14 @@ export default function SynolicWorkspaceShell() {
               value={searchQuery}
               onQueryChange={setSearchQuery}
               onNavigate={(href) => {
-                if (/^https?:\/\//i.test(String(href || ''))) {
-                  window.open(href, '_blank', 'noopener,noreferrer');
-                } else {
-                  navigate(href);
-                }
+                const matchedItem = globalSearchItems.find((g) => g.href === href);
+                openUrlInEditorPane(href, {
+                  title: matchedItem?.label || '',
+                  navKey: String(matchedItem?.id || ''),
+                });
               }}
               spec={searchBoxSpec}
-              surfaceTone="auto"
+              surfaceTone="dark-chrome"
               fullWidth
             />
           </div>
@@ -2872,14 +3514,14 @@ export default function SynolicWorkspaceShell() {
                       ? {
                           fontSize: 'var(--font-l1-size, 16px)',
                           fontWeight: 600,
-                          background: 'var(--bg-elevated)',
-                          color: 'var(--text-primary)',
-                          border: '1px solid var(--border-strong)',
+                          background: 'var(--bg-topbar-elevated, #1c2430)',
+                          color: 'var(--text-topbar, #f1f5f9)',
+                          border: '1px solid var(--border-topbar-strong, #334155)',
                           boxShadow: drag.dropIndicatorStyle,
                         }
                       : {
                           fontSize: 'var(--font-l1-size, 16px)',
-                          color: 'color-mix(in srgb, var(--text-primary) 92%, transparent)',
+                          color: 'color-mix(in srgb, var(--text-topbar, #f1f5f9) 92%, transparent)',
                           boxShadow: drag.dropIndicatorStyle,
                         }
                   }
@@ -2893,22 +3535,18 @@ export default function SynolicWorkspaceShell() {
 
         {/* Right: Workspace Switcher + Utilities + Avatar */}
         <div className="flex items-center justify-end gap-1.5 sm:gap-2 relative shrink-0">
-          {!isSettingsRoute && (
-            <>
-              <WorkspaceSwitcher
-                variant="topbar"
-                activeWorkspace={activeWorkspaceSlug}
-                appName={branding.name}
-                activeRoles={navUserRoles}
-                fallbackRoles={navRealRoles.length > 0 ? navRealRoles : navUserRoles}
-              />
-              <span
-                className="hidden sm:inline-block h-4 w-px shrink-0"
-                style={{ background: 'var(--border)' }}
-                aria-hidden="true"
-              />
-            </>
-          )}
+          <CloudBaudWorkspaceSwitcher
+            variant="topbar"
+            activeWorkspace={activeWorkspaceSlug}
+            appName={branding.name}
+            activeRoles={navUserRoles}
+            fallbackRoles={navRealRoles.length > 0 ? navRealRoles : navUserRoles}
+          />
+          <span
+            className="hidden sm:inline-block h-4 w-px shrink-0"
+            style={{ background: 'var(--border-topbar, #263041)' }}
+            aria-hidden="true"
+          />
           <button
             type="button"
             onClick={() => {
@@ -2917,31 +3555,49 @@ export default function SynolicWorkspaceShell() {
               setTheme(nextMode);
             }}
             className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer hover:opacity-80"
-            style={{ color: 'var(--text-muted)' }}
+            style={{ color: 'var(--text-topbar-muted, #94a3b8)' }}
             title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             aria-label="Toggle color theme"
           >
             {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
           </button>
 
+          <button
+            type="button"
+            onClick={() => setPresentationMode(true)}
+            className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer hover:opacity-80"
+            style={{ color: 'var(--text-topbar-muted, #94a3b8)' }}
+            title="Presentation Mode (Ctrl+Shift+P)"
+            aria-label="Enter Presentation Mode"
+          >
+            <Presentation className="w-3.5 h-3.5" />
+          </button>
+
           {!isCompactViewport && (
             <>
-              <button
-                type="button"
-                onClick={() => navigate('/settings/profile/account-info')}
-                className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer hover:opacity-80"
-                style={{ color: 'var(--text-muted)' }}
-                title="Invite Members & User Actions"
-                aria-label="Invite members and user actions"
-              >
-                <UserPlus className="w-3.5 h-3.5" />
-              </button>
+              {user && !isRecruiterWorkspace && (
+                <button
+                  type="button"
+                  onClick={() => setShareModalOpen(true)}
+                  className="h-7 px-2 rounded-lg border flex items-center gap-1.5 transition-colors cursor-pointer hover:opacity-85"
+                  style={{
+                    backgroundColor: 'var(--bg-topbar-elevated, #1c2430)',
+                    borderColor: 'var(--border-topbar, #263041)',
+                    color: 'var(--text-topbar, #f1f5f9)',
+                  }}
+                  title="Share & Invite Members"
+                  aria-label="Share and invite workspace members"
+                >
+                  <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden md:inline text-xs font-medium">Share</span>
+                </button>
+              )}
 
               <button
                 type="button"
                 onClick={() => setRightOpen(true)}
                 className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer relative hover:opacity-80"
-                style={{ color: 'var(--text-muted)' }}
+                style={{ color: 'var(--text-topbar-muted, #94a3b8)' }}
                 title="Notifications & Activity"
                 aria-label="Open notifications pane"
               >
@@ -2960,8 +3616,8 @@ export default function SynolicWorkspaceShell() {
             className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer hover:opacity-80"
             style={
               rightOpen
-                ? { background: 'var(--accent-soft)', color: 'var(--accent)' }
-                : { color: 'var(--text-muted)' }
+                ? { background: 'var(--accent-topbar-soft, var(--accent-soft))', color: 'var(--accent-topbar, var(--accent))' }
+                : { color: 'var(--text-topbar-muted, #94a3b8)' }
             }
             title="Toggle AI Assistant Pane"
             aria-label="Toggle AI Assistant Pane"
@@ -2971,7 +3627,7 @@ export default function SynolicWorkspaceShell() {
 
           <div
             className="w-px h-4 mx-0.5"
-            style={{ background: 'rgb(var(--tw-border))' }}
+            style={{ background: 'var(--border-topbar, #263041)' }}
             aria-hidden="true"
           />
 
@@ -2981,9 +3637,9 @@ export default function SynolicWorkspaceShell() {
               onClick={() => setAvatarOpen((v) => !v)}
               className="flex h-6 w-6 items-center justify-center rounded-full border text-xs font-bold cursor-pointer hover:opacity-90 transition-all overflow-hidden"
               style={{
-                background: 'var(--bg-primary)',
-                color: 'var(--text-primary)',
-                borderColor: 'rgb(var(--tw-border))',
+                background: 'var(--bg-topbar-elevated, #1c2430)',
+                color: 'var(--text-topbar, #f1f5f9)',
+                borderColor: 'var(--border-topbar-strong, #334155)',
               }}
               title={
                 user?.email
@@ -3125,13 +3781,20 @@ export default function SynolicWorkspaceShell() {
           />
         </div>
       )}
+        </>
+      )}
 
-      {/* TIER 2 SUB-HEADER (40px, clean L2 domain tabs parity with SDP AppDashboardMasterPage) */}
-      {showTier2Header && (
+      {/* TIER 2 SUB-HEADER (clean L2 domain tabs hydrated from component-tier2-l2-bar screen primitive) */}
+      {!presentationMode && showTier2Header && (
         <header
+          ref={l2HeaderRef}
           className="synolic-shell-header shrink-0 border-b flex items-center gap-2 px-2.5 sm:px-3 relative z-30 transition-colors"
           style={{
-            height: isCompactViewport ? `${activeMobileHeights.tier2HeightPx}px` : 'var(--tier2-height, 40px)',
+            height: isCompactViewport
+              ? `${activeMobileHeights.tier2HeightPx}px`
+              : tier2L2Spec.heightPx
+                ? `${tier2L2Spec.heightPx}px`
+                : 'var(--tier2-height, 40px)',
             background: 'var(--bg-surface)',
             borderColor: 'rgb(var(--tw-border))',
           }}
@@ -3177,7 +3840,10 @@ export default function SynolicWorkspaceShell() {
             </>
           )}
           {!isSettingsRoute && (
-          <nav className="synolic-shell-nav flex items-center gap-1 overflow-x-auto no-scrollbar touch-scroll min-w-0 flex-1">
+          <nav
+            ref={l2NavRef}
+            className="synolic-shell-nav flex items-center gap-1 overflow-x-auto no-scrollbar touch-scroll min-w-0 flex-1"
+          >
             {isApplyRoute && applyWorkspaceSlug && (() => {
               const isOnWorkspaceHome = activeL1?.nav_key === 'hub_home';
               const hasOtherL2 = activeL2Items.some(
@@ -3236,36 +3902,97 @@ export default function SynolicWorkspaceShell() {
               const showExternalDivider =
                 leftInternalL2.length > 0 || (isApplyRoute && Boolean(applyWorkspaceSlug));
               const l2ParentId = activeL1?.nav_key || activeL1?.id || null;
-              const renderInternalL2Tab = (l2, siblings, groupKey) => {
-                const isActive = activeL2?.id === l2.id;
+              const canDragInternalL2 =
+                canReorderL2 &&
+                (tier2L2Spec.allowCrossAlign
+                  ? visibleInternalL2.length >= 2
+                  : leftInternalL2.length >= 2 || rightInternalL2.length >= 2);
+              const canDragExternalL2 =
+                canReorderL2 && tier2L2Spec.allowExternalPortals && externalL2Portals.length >= 2;
+
+              const canDragInternalZone = (zone) =>
+                canReorderL2 &&
+                (tier2L2Spec.allowCrossAlign
+                  ? visibleInternalL2.length >= 2
+                  : (zone === 'right' ? rightInternalL2.length : leftInternalL2.length) >= 2);
+
+              const startL2PointerDrag = (e, { item, label, kind, sourceZone }) => {
+                if (!canReorderL2 || e.button !== 0 || e.pointerType === 'touch') return;
+                if (kind === 'internal' && !canDragInternalZone(sourceZone)) return;
+                if (kind === 'external' && !canDragExternalL2) return;
+                const rect = e.currentTarget.getBoundingClientRect();
+                l2DragSessionRef.current = {
+                  itemId: String(item.id),
+                  label: String(label || item.label || item.name || 'Item'),
+                  kind,
+                  sourceZone,
+                  startX: e.clientX,
+                  startY: e.clientY,
+                  grabOffsetX: e.clientX - rect.left,
+                  pillTop: rect.top,
+                  pillHeight: rect.height,
+                  pillWidth: rect.width,
+                  pointerId: e.pointerId,
+                  activated: false,
+                  leftItems: leftInternalL2,
+                  rightItems: rightInternalL2,
+                  extItems: externalL2Portals,
+                  l2ParentId,
+                  allowCrossAlign: tier2L2Spec.allowCrossAlign,
+                  dragThresholdPx: tier2L2Spec.dragThresholdPx,
+                  autoScrollEdgePx: tier2L2Spec.autoScrollEdgePx,
+                  autoScrollStepPx: tier2L2Spec.autoScrollStepPx,
+                  rightZoneThresholdPx: tier2L2Spec.rightZoneThresholdPx,
+                };
+                setL2DragListening(true);
+              };
+
+              const registerL2TabRef = (id) => (el) => {
+                const key = String(id);
+                if (el) l2TabRefs.current.set(key, el);
+                else l2TabRefs.current.delete(key);
+              };
+
+              const shouldSuppressL2Click = () =>
+                (tier2L2Spec.clickSuppressMs > 0 &&
+                  Date.now() - l2JustDraggedAtRef.current < tier2L2Spec.clickSuppressMs) ||
+                wasRecentlyDragged();
+
+              const renderInternalL2Tab = (l2, zone) => {
+                const isActive = !isEmbeddedAppRoute && activeL2?.id === l2.id;
                 const isHomePortalTab = l2.nav_key === 'app_home_portal' || l2.label === 'Home Workspace';
                 const tabLabel = isHomePortalTab && activeWorkspaceName ? activeWorkspaceName : l2.label;
                 const tabHref =
                   isHomePortalTab && isApplyRoute && applyWorkspaceSlug
                     ? `/apply/${applyWorkspaceSlug}`
                     : scopeApplyHref(l2.href);
-                const drag = getNavDragProps({
-                  item: l2,
-                  siblings,
-                  groupKey,
-                  axis: 'horizontal',
-                  level: 2,
-                  parentId: l2ParentId,
-                  enabled: true,
-                  label: tabLabel,
-                });
+                const isPointerDragging = l2PointerDrag?.itemId === String(l2.id);
+                const canDragThisTab = canDragInternalZone(zone);
                 return (
                   <Link
                     key={l2.id}
+                    ref={registerL2TabRef(l2.id)}
                     to={tabHref}
-                    {...drag.dragProps}
+                    draggable={canDragThisTab ? false : undefined}
+                    onDragStart={canDragThisTab ? (e) => e.preventDefault() : undefined}
+                    onPointerDown={
+                      canDragThisTab
+                        ? (e) =>
+                            startL2PointerDrag(e, {
+                              item: l2,
+                              label: tabLabel,
+                              kind: 'internal',
+                              sourceZone: zone,
+                            })
+                        : undefined
+                    }
                     onClick={(e) => {
-                      if (wasRecentlyDragged()) e.preventDefault();
+                      if (shouldSuppressL2Click()) e.preventDefault();
                     }}
-                    title={drag.isDraggable ? 'Drag left/right to reorder' : undefined}
-                    className={`px-3 py-1 rounded-md font-medium transition-all whitespace-nowrap shrink-0 select-none ${
-                      drag.isDragging ? 'opacity-50' : ''
-                    } ${drag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                    title={canDragThisTab && tier2L2Spec.reorderTooltip ? tier2L2Spec.reorderTooltip : undefined}
+                    className={`group inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-medium transition-all whitespace-nowrap shrink-0 select-none ${
+                      isPointerDragging ? 'opacity-35' : ''
+                    } ${canDragThisTab ? 'cursor-grab active:cursor-grabbing' : ''}`}
                     style={
                       isActive
                         ? {
@@ -3274,25 +4001,23 @@ export default function SynolicWorkspaceShell() {
                             color: 'var(--accent)',
                             background: 'var(--accent-soft)',
                             border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
-                            boxShadow: drag.dropIndicatorStyle,
                           }
                         : {
                             fontSize: 'var(--font-l2-size, 14px)',
                             color: 'var(--text-secondary)',
-                            boxShadow: drag.dropIndicatorStyle,
                           }
                     }
                   >
-                    {tabLabel}
+                    {canDragThisTab && tier2L2Spec.showGripHandle && (
+                      <GripVertical className="w-3 h-3 shrink-0 opacity-30 group-hover:opacity-75 transition-opacity" />
+                    )}
+                    <span>{tabLabel}</span>
                   </Link>
                 );
               };
-              const leftGroupKey = `l2-left:${l2ParentId || 'root'}`;
-              const extGroupKey = `l2-ext:${l2ParentId || 'root'}`;
-              const rightGroupKey = `l2-right:${l2ParentId || 'root'}`;
               return (
                 <>
-                  {leftInternalL2.map((l2) => renderInternalL2Tab(l2, leftInternalL2, leftGroupKey))}
+                  {leftInternalL2.map((l2) => renderInternalL2Tab(l2, 'left'))}
                   {externalL2Portals.length > 0 && (
                     <>
                       {showExternalDivider && (
@@ -3303,50 +4028,76 @@ export default function SynolicWorkspaceShell() {
                         />
                       )}
                       {externalL2Portals.map((portal) => {
-                        const drag = getNavDragProps({
-                          item: portal,
-                          siblings: externalL2Portals,
-                          groupKey: extGroupKey,
-                          axis: 'horizontal',
-                          level: 2,
-                          parentId: l2ParentId,
-                          enabled: true,
-                          label: portal.label,
-                        });
                         const baseTitle = portal.data?.portal_role
                           ? `${portal.label} — ${portal.data.portal_role}`
                           : portal.href;
+                        const portalRoute =
+                          buildEmbeddedAppRoute({
+                            url: portal.href,
+                            title: portal.label,
+                            navKey: portal.nav_key || portal.slug,
+                            workspaceSlug: activeWorkspaceSlug,
+                          }) || portal.href;
+                        const isPortalActive = isExternalItemActiveInPane(portal);
+                        const isPointerDragging = l2PointerDrag?.itemId === String(portal.id);
                         return (
-                          <a
+                          <Link
                             key={portal.id}
-                            href={portal.href}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            {...drag.dragProps}
+                            ref={registerL2TabRef(portal.id)}
+                            to={portalRoute}
+                            draggable={canDragExternalL2 ? false : undefined}
+                            onDragStart={canDragExternalL2 ? (e) => e.preventDefault() : undefined}
+                            onPointerDown={
+                              canDragExternalL2
+                                ? (e) =>
+                                    startL2PointerDrag(e, {
+                                      item: portal,
+                                      label: portal.label,
+                                      kind: 'external',
+                                      sourceZone: 'ext',
+                                    })
+                                : undefined
+                            }
                             onClick={(e) => {
-                              if (wasRecentlyDragged()) e.preventDefault();
+                              if (shouldSuppressL2Click()) e.preventDefault();
                             }}
-                            title={drag.isDraggable ? `${baseTitle} · Drag left/right to reorder` : baseTitle}
-                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-all whitespace-nowrap shrink-0 hover:opacity-85 select-none ${
-                              drag.isDragging ? 'opacity-50' : ''
-                            } ${drag.isDraggable ? 'cursor-grab active:cursor-grabbing' : ''}`}
-                            style={{
-                              fontSize: 'var(--font-l3-size, 13px)',
-                              background: 'var(--bg-elevated)',
-                              borderColor: 'var(--border)',
-                              color: 'var(--text-primary)',
-                              boxShadow: drag.dropIndicatorStyle,
-                            }}
+                            title={
+                              canDragExternalL2 && tier2L2Spec.reorderTooltip
+                                ? `${baseTitle} · ${tier2L2Spec.reorderTooltip}`
+                                : baseTitle
+                            }
+                            className={`group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-all whitespace-nowrap shrink-0 hover:opacity-85 select-none ${
+                              isPointerDragging ? 'opacity-35' : ''
+                            } ${canDragExternalL2 ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                            style={
+                              isPortalActive
+                                ? {
+                                    fontSize: 'var(--font-l3-size, 13px)',
+                                    fontWeight: 600,
+                                    background: 'var(--accent-soft)',
+                                    borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
+                                    color: 'var(--accent)',
+                                  }
+                                : {
+                                    fontSize: 'var(--font-l3-size, 13px)',
+                                    background: 'var(--bg-elevated)',
+                                    borderColor: 'var(--border)',
+                                    color: 'var(--text-primary)',
+                                  }
+                            }
                           >
+                            {canDragExternalL2 && tier2L2Spec.showGripHandle && (
+                              <GripVertical className="w-3 h-3 shrink-0 opacity-30 group-hover:opacity-75 transition-opacity" />
+                            )}
                             <span>{portal.label}</span>
                             <ExternalLink className="w-3 h-3 shrink-0 opacity-70" />
-                          </a>
+                          </Link>
                         );
                       })}
                     </>
                   )}
                   {rightInternalL2.length > 0 && (
-                    <div className="ml-auto pl-2 flex items-center gap-1 shrink-0">
+                    <div ref={l2RightZoneRef} className="ml-auto pl-2 flex items-center gap-1 shrink-0">
                       {(leftInternalL2.length > 0 ||
                         externalL2Portals.length > 0 ||
                         (isApplyRoute && Boolean(applyWorkspaceSlug))) && (
@@ -3356,7 +4107,7 @@ export default function SynolicWorkspaceShell() {
                           aria-hidden="true"
                         />
                       )}
-                      {rightInternalL2.map((l2) => renderInternalL2Tab(l2, rightInternalL2, rightGroupKey))}
+                      {rightInternalL2.map((l2) => renderInternalL2Tab(l2, 'right'))}
                     </div>
                   )}
                 </>
@@ -3364,18 +4115,52 @@ export default function SynolicWorkspaceShell() {
             })()}
           </nav>
           )}
+          {tier2L2Spec.showDropIndicator && l2PointerDrag?.indicatorX != null && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute z-[60]"
+              style={{
+                top: `${tier2L2Spec.indicatorInsetYPx}px`,
+                bottom: `${tier2L2Spec.indicatorInsetYPx}px`,
+                width: `${tier2L2Spec.indicatorWidthPx}px`,
+                borderRadius: '9999px',
+                background: 'var(--accent)',
+                left: `${l2PointerDrag.indicatorX}px`,
+              }}
+            />
+          )}
+          {tier2L2Spec.showDragGhost && l2PointerDrag && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none fixed z-[100] shadow-md rounded-md px-3 py-1 flex items-center gap-1.5 font-medium whitespace-nowrap"
+              style={{
+                left: `${l2PointerDrag.clientX - l2PointerDrag.grabOffsetX}px`,
+                top: `${l2PointerDrag.pillTop}px`,
+                height: `${l2PointerDrag.pillHeight}px`,
+                fontSize: l2PointerDrag.kind === 'external' ? 'var(--font-l3-size, 13px)' : 'var(--font-l2-size, 14px)',
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--accent)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              {tier2L2Spec.showGripHandle && (
+                <GripVertical className="w-3 h-3 shrink-0 opacity-70" style={{ color: 'var(--accent)' }} />
+              )}
+              <span>{l2PointerDrag.label}</span>
+            </div>
+          )}
         </header>
       )}
 
       {/* BODY: Desktop 4-Column Layout vs Mobile Full-Width Canvas + Slide-Over Drawers */}
       <div
         className={`flex-1 min-h-0 flex overflow-hidden transition-[padding] duration-200 ${
-          footerVisible ? 'pb-10' : 'pb-1.5'
+          presentationMode ? 'pb-0' : footerVisible ? 'pb-10' : 'pb-1.5'
         }`}
       >
-        {!isCompactViewport && !navAccessDenied ? (
+        {!presentationMode && !isCompactViewport && !navAccessDenied ? (
           <>
-            {/* COLUMN 1: DARK LEFT RAIL */}
+            {/* COLUMN 1: L3 LEFT RAIL */}
             {l3Collapsed ? (
               <button
                 type="button"
@@ -3549,7 +4334,21 @@ export default function SynolicWorkspaceShell() {
 
         {/* OFFICE-FLUSH CENTER CANVAS */}
         <main
-          className={`flex-1 min-w-0 min-h-0 flex flex-col overflow-auto rounded-none border-0 pb-[var(--mobile-bottom-bar-height,0px)] lg:pb-0 ${
+          className={`flex-1 min-w-0 min-h-0 flex flex-col ${
+            isEmbeddedAppRoute ||
+            Boolean(
+              resolveEmbeddedAppForNavNode({
+                node: matchedNode,
+                pathname: location.pathname,
+                navMode: navMeta.navMode,
+                navAppSlug: navMeta.navAppSlug,
+                targetDomain: navMeta.targetDomain,
+                workspaceSlug: activeWorkspaceSlug,
+              })
+            )
+              ? 'overflow-hidden'
+              : 'overflow-auto'
+          } rounded-none border-0 pb-[var(--mobile-bottom-bar-height,0px)] lg:pb-0 ${
             resizingPane ? 'pointer-events-none select-none' : ''
           }`}
           style={{ background: 'var(--bg-primary)' }}
@@ -3624,7 +4423,7 @@ export default function SynolicWorkspaceShell() {
         </main>
 
         {/* DEDICATED RIGHT ASSISTANT PANE (Inline on desktop, drawer on compact) */}
-        {!isCompactViewport && !navAccessDenied && (
+        {!presentationMode && !isCompactViewport && !navAccessDenied && (
           rightOpen ? (
             <>
               <div
@@ -3646,8 +4445,9 @@ export default function SynolicWorkspaceShell() {
                 workspaceId={activeWorkspaceSlug || workspaceId}
                 activeWorkspaceSlug={activeWorkspaceSlug || ''}
                 botName={activeBotName}
+                workspaceBotOverride={workspaceCustomBotName}
                 onBotNameChange={(nextName) => {
-                  if (nextName && !isRecruiterWorkspace) setActiveBotName(nextName);
+                  if (nextName && !isRecruiterWorkspace && !workspaceCustomBotName) setActiveBotName(nextName);
                 }}
                 onMutationsApplied={(mutations) => {
                   if (Array.isArray(mutations) && mutations.length > 0) {
@@ -3663,13 +4463,7 @@ export default function SynolicWorkspaceShell() {
                 roleSlug={applyWorkspaceSlug || ''}
                 roleContextLabel={activeWorkspaceName}
                 getAuthToken={() => session?.access_token ?? null}
-                onNavigate={(href) => {
-                  if (/^https?:\/\//i.test(String(href || ''))) {
-                    window.open(href, '_blank', 'noopener,noreferrer');
-                  } else {
-                    navigate(href);
-                  }
-                }}
+                onNavigate={(href) => openUrlInEditorPane(href)}
                 onClose={() => setRightOpen(false)}
               />
             </>
@@ -3793,8 +4587,9 @@ export default function SynolicWorkspaceShell() {
               workspaceId={activeWorkspaceSlug || workspaceId}
               activeWorkspaceSlug={activeWorkspaceSlug || ''}
               botName={activeBotName}
+              workspaceBotOverride={workspaceCustomBotName}
               onBotNameChange={(nextName) => {
-                if (nextName && !isRecruiterWorkspace) setActiveBotName(nextName);
+                if (nextName && !isRecruiterWorkspace && !workspaceCustomBotName) setActiveBotName(nextName);
               }}
               onMutationsApplied={(mutations) => {
                 if (Array.isArray(mutations) && mutations.length > 0) {
@@ -3810,13 +4605,7 @@ export default function SynolicWorkspaceShell() {
               roleSlug={applyWorkspaceSlug || ''}
               roleContextLabel={activeWorkspaceName}
               getAuthToken={() => session?.access_token ?? null}
-              onNavigate={(href) => {
-                if (/^https?:\/\//i.test(String(href || ''))) {
-                  window.open(href, '_blank', 'noopener,noreferrer');
-                } else {
-                  navigate(href);
-                }
-              }}
+              onNavigate={(href) => openUrlInEditorPane(href)}
               onClose={() => setRightOpen(false)}
             />
           </div>
@@ -3824,7 +4613,7 @@ export default function SynolicWorkspaceShell() {
       )}
 
       {/* MOBILE BOTTOM ACTION BAR (Policy shell.mobile_bottom_action_bar) */}
-      {!navAccessDenied && (
+      {!presentationMode && !navAccessDenied && (
         <MobileBottomActionBar
           items={mobileBottomItems}
           activePath={location.pathname}
@@ -3839,6 +4628,7 @@ export default function SynolicWorkspaceShell() {
       )}
 
       {/* 40px FOOTER STATUS BAR (Policy shell.footer_status_bar: canonical ShellFooterStatusBar from synolic.core/blueprints) */}
+      {!presentationMode && (
       <ShellFooterStatusBar
         serviceOnline={!navLoading}
         serviceStatusText={navLoading ? 'Hydrating primitives...' : 'Online'}
@@ -3863,6 +4653,66 @@ export default function SynolicWorkspaceShell() {
           </div>
         }
         rightExtra={<span className="hidden sm:inline">{ensureTimeZoneSuffix(lastSyncedLabel)}</span>}
+      />
+      )}
+
+      {presentationMode && (
+        <div
+          className={`fixed top-3 right-3 z-[80] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-opacity duration-200 ${
+            presentHudVisible ? 'opacity-100' : 'opacity-0 hover:opacity-100 focus-within:opacity-100'
+          }`}
+          style={{
+            background: 'var(--bg-topbar, #151b24)',
+            borderColor: 'var(--border-topbar-strong, #334155)',
+            color: 'var(--text-topbar, #f1f5f9)',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              if (document.fullscreenElement) {
+                document.exitFullscreen?.().catch(() => {});
+              } else {
+                document.documentElement.requestFullscreen?.().catch(() => {});
+              }
+            }}
+            className="h-6 px-2 rounded border flex items-center gap-1 cursor-pointer"
+            style={{
+              background: 'var(--bg-topbar-elevated, #1c2430)',
+              borderColor: 'var(--border-topbar, #263041)',
+              color: 'var(--text-topbar, #f1f5f9)',
+            }}
+            title={isBrowserFullscreen ? 'Exit Fullscreen' : 'Browser Fullscreen'}
+          >
+            {isBrowserFullscreen ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+            <span>{isBrowserFullscreen ? 'Windowed' : 'Fullscreen'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPresentationMode(false);
+              if (document.fullscreenElement) {
+                document.exitFullscreen?.().catch(() => {});
+              }
+            }}
+            className="h-6 px-2 rounded border flex items-center gap-1 font-medium cursor-pointer"
+            style={{
+              background: 'var(--accent-topbar-soft, var(--accent-soft))',
+              borderColor: 'var(--accent-topbar, var(--accent))',
+              color: 'var(--accent-topbar, var(--accent))',
+            }}
+            title="Exit Presentation Mode (Esc)"
+          >
+            <X className="w-3 h-3" />
+            <span>Exit Presentation (Esc)</span>
+          </button>
+        </div>
+      )}
+
+      <WorkspaceShareModal
+        isOpen={shareModalOpen}
+        onClose={() => setShareModalOpen(false)}
+        activeWorkspaceSlug={activeWorkspaceSlug}
       />
     </div>
   );

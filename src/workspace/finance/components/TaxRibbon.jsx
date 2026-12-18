@@ -8,7 +8,7 @@ import {
     PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen,
     ExternalLink, CheckCircle2, AlertCircle, ShieldCheck,
     Globe, Car, Home, Sliders, RotateCcw, Link2, MessageSquare, Table, Sparkles,
-    Plus, X, XCircle
+    Plus, X, XCircle, Calendar
 } from 'lucide-react';
 import { Ribbon } from 'synolic.core/blueprints';
 import TaxAssumptionsModal from './TaxAssumptionsModal';
@@ -73,9 +73,11 @@ const YEAR_DOCUMENTS = {
         consolidated: { label: 'Tax Items', file: '2019 Consolidated Tax Items Jishnu & Deepika Nath.xlsx' },
         docs: [
             { id: 'w2', short: 'W-2', label: '2019 W2.pdf', status: 'tracked', file: '2019 W2.pdf' },
-            { id: '1099b', short: '1099-B', label: 'Fidelity 1099', status: 'tracked', file: '2019-Fidelity-9414-Consolidated-Form-1099.pdf' },
-            { id: '1098', short: '1098', label: 'Mortgage 1098', status: 'tracked', file: 'Mortgage_1098.pdf' },
-            { id: 'rental', short: 'Rental', label: 'Cherry Crest 1099', status: 'tracked', file: 'CherryCrest_1099_2019.pdf' },
+            { id: '1099b', short: '1099-B (9414)', label: '2019-Operations-9414-CORRECTED-Consolidated-Form-1099.pdf', status: 'tracked', file: '2019-Operations-9414-CORRECTED-Consolidated-Form-1099.pdf' },
+            { id: '1099b_wr', short: '1099-B (7692)', label: '2019-Woodridge-7692-Consolidated-Form-1099.pdf', status: 'tracked', file: '2019-Woodridge-7692-Consolidated-Form-1099.pdf' },
+            { id: '1098', short: 'Mortgage 1098', label: 'Mortgage_1098.pdf', status: 'tracked', file: 'Mortgage_1098.pdf' },
+            { id: 'rental', short: 'Cherry Crest 1099', label: 'CherryCrest_1099_2019.pdf', status: 'tracked', file: 'CherryCrest_1099_2019.pdf' },
+            { id: 'sep_5498', short: 'SEP 5498', label: '2019-SEP IRA-3704-Form-5498.pdf', status: 'tracked', file: '2019-SEP IRA-3704-Form-5498.pdf' },
         ]
     },
     2018: {
@@ -364,6 +366,19 @@ export default function TaxRibbon({
                             <Table className="size-3" />
                             <span className="hidden sm:inline">Calculation Grid</span>
                             <span className="sm:hidden">Grid</span>
+                        </button>
+                        <button
+                            onClick={() => onActiveSheetChange?.('monthly')}
+                            className={`px-2 py-0.5 rounded font-semibold flex items-center gap-1 transition text-[11px] ${
+                                activeSheet === 'monthly'
+                                    ? 'bg-cyan-600 text-white shadow-sm'
+                                    : 'text-white/60 hover:text-white hover:bg-white/5'
+                            }`}
+                            title="Monthly Jan–Dec ledgers (CB, CC, OC, Home Office) synced to Grid & Form 1040"
+                        >
+                            <Calendar className="size-3" />
+                            <span className="hidden sm:inline">Monthly Ledgers</span>
+                            <span className="sm:hidden">Monthly</span>
                         </button>
                         <button
                             onClick={() => onActiveSheetChange?.('xlsx_master')}

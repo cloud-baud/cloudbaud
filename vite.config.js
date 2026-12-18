@@ -3,7 +3,12 @@ import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 import fs from 'fs';
+import os from 'os';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { fileURLToPath } from 'url';
+
+const execFileAsync = promisify(execFile);
 import { handleNavRequest } from './netlify/functions/nav.js';
 import { handleSettingsRequest } from './netlify/functions/settings.js';
 import { handleThemeRequest } from './netlify/functions/theme.js';
@@ -23,6 +28,11 @@ function cloudbaudNavApiPlugin(env) {
   return {
     name: 'cloudbaud-nav-api',
     configureServer(server) {
+      server.middlewares.use('/decks', (req, res, next) => {
+        res.setHeader('Cache-Control', 'no-store, must-revalidate');
+        next();
+      });
+
       server.middlewares.use('/api/theme', async (req, res, next) => {
         if (!req.url) return next();
         try {
@@ -449,6 +459,338 @@ function cloudbaudNavApiPlugin(env) {
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ ok: false, error: err?.message || 'Recruiter Chat API middleware error' }));
+        }
+      });
+
+      const oneDrivePath =
+        env.SC_IT_DECK_ONEDRIVE_PATH ||
+        'D:\\Users\\Jishn\\OneDrive - Seattle Colleges\\Seattle Technical BYOC Bootcamps - IT Alignment Briefing (3).pptx';
+      const localPptxPath = path.resolve(
+        __dirname,
+        'public',
+        'decks',
+        'sc-it-alignment-briefing',
+        'Seattle-Technical-BYOC-Bootcamps-IT-Alignment-Briefing.pptx'
+      );
+      const bidirPsScript = path.resolve(__dirname, 'scripts', 'sync_sc_it_deck_bidirectional.ps1');
+      const pyManifestScript = path.resolve(__dirname, 'scripts', 'extract_sc_it_deck_manifest.py');
+
+      const statMtime = (p) => {
+        try {
+          return fs.existsSync(p) ? fs.statSync(p).mtimeMs : 0;
+        } catch {
+          return 0;
+        }
+      };
+
+      const syncState = {
+        revision: 1,
+        syncing: false,
+        lastSyncAt: null,
+        lastDirection: null,
+        lastError: null,
+        lastKnownOneDriveMtimeMs: statMtime(oneDrivePath),
+        suppressWatchUntilMs: 0,
+      };
+      let syncMutex = Promise.resolve();
+
+      const runBidirectionalSync = (direction, payloadObj = null) => {
+        const job = syncMutex.then(async () => {
+          syncState.syncing = true;
+          syncState.lastError = null;
+          if (direction === 'push') {
+            syncState.suppressWatchUntilMs = Date.now() + 15000;
+          }
+          const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          const tmpPayload = path.join(os.tmpdir(), `cbdc-bidir-${stamp}.json`);
+          try {
+            const args = [
+              '-NoProfile',
+              '-ExecutionPolicy',
+              'Bypass',
+              '-File',
+              bidirPsScript,
+              '-Direction',
+              direction,
+              '-OneDrivePath',
+              oneDrivePath,
+            ];
+            if (direction === 'push') {
+              fs.writeFileSync(
+                tmpPayload,
+                JSON.stringify({
+                  editsBySlide: payloadObj?.editsBySlide || {},
+                  notesBySlide: payloadObj?.notesBySlide || {},
+                  slideOrder: Array.isArray(payloadObj?.slideOrder) ? payloadObj.slideOrder : [],
+                  deleteHiddenSlides: Array.isArray(payloadObj?.deleteHiddenSlides)
+                    ? payloadObj.deleteHiddenSlides
+                    : [],
+                }),
+                'utf8'
+              );
+              args.push('-PayloadPath', tmpPayload);
+            }
+            await execFileAsync('powershell.exe', args, { cwd: __dirname, timeout: 120000 });
+            await execFileAsync('python', [pyManifestScript], { cwd: __dirname, timeout: 60000 });
+
+            syncState.revision += 1;
+            syncState.lastSyncAt = new Date().toISOString();
+            syncState.lastDirection = direction;
+            syncState.lastKnownOneDriveMtimeMs = statMtime(oneDrivePath);
+            if (direction === 'push') {
+              syncState.suppressWatchUntilMs = Date.now() + 8000;
+            }
+            server.ws.send({
+              type: 'custom',
+              event: 'sc-deck-synced',
+              data: {
+                revision: syncState.revision,
+                direction,
+                updatedAt: syncState.lastSyncAt,
+              },
+            });
+            return {
+              ok: true,
+              direction,
+              revision: syncState.revision,
+              updatedAt: syncState.lastSyncAt,
+              syncedToSharePoint: fs.existsSync(oneDrivePath),
+            };
+          } catch (err) {
+            syncState.lastError = err?.message || `Bi-directional ${direction} failed`;
+            throw err;
+          } finally {
+            syncState.syncing = false;
+            try {
+              if (fs.existsSync(tmpPayload)) fs.unlinkSync(tmpPayload);
+            } catch {}
+          }
+        });
+        syncMutex = job.catch(() => {});
+        return job;
+      };
+
+      const watchTimer = setInterval(() => {
+        if (syncState.syncing || Date.now() < syncState.suppressWatchUntilMs) return;
+        const curMtime = statMtime(oneDrivePath);
+        if (curMtime <= 0) return;
+        if (syncState.lastKnownOneDriveMtimeMs <= 0) {
+          syncState.lastKnownOneDriveMtimeMs = curMtime;
+          return;
+        }
+        if (curMtime > syncState.lastKnownOneDriveMtimeMs + 500) {
+          syncState.lastKnownOneDriveMtimeMs = curMtime;
+          runBidirectionalSync('pull').catch(() => {});
+        }
+      }, 5000);
+      server.httpServer?.once('close', () => clearInterval(watchTimer));
+
+      server.middlewares.use('/api/pptx-sync', async (req, res, next) => {
+        if (!req.url) return next();
+        const sub = req.url.split('?')[0];
+        try {
+          if (req.method === 'GET' && (sub === '/status' || sub === '/')) {
+            const oneDriveExists = fs.existsSync(oneDrivePath);
+            const oneDriveMtimeMs = statMtime(oneDrivePath);
+            const localMtimeMs = statMtime(localPptxPath);
+            const inSync =
+              !oneDriveExists ||
+              localMtimeMs >= oneDriveMtimeMs - 1500 ||
+              syncState.lastDirection === 'push' ||
+              syncState.lastDirection === 'pull';
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(
+              JSON.stringify({
+                ok: true,
+                mode: oneDriveExists ? 'onedrive-bridge' : 'local-only',
+                oneDrivePath,
+                oneDriveExists,
+                oneDriveMtimeMs,
+                localMtimeMs,
+                inSync,
+                revision: syncState.revision,
+                syncing: syncState.syncing,
+                lastSyncAt: syncState.lastSyncAt,
+                lastDirection: syncState.lastDirection,
+                lastError: syncState.lastError,
+              })
+            );
+            return;
+          }
+
+          if (req.method === 'POST' && sub === '/pull') {
+            const result = await runBidirectionalSync('pull');
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(JSON.stringify(result));
+            return;
+          }
+
+          if (req.method === 'POST' && sub === '/push') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            const body = raw.trim() ? JSON.parse(raw) : {};
+            const result = await runBidirectionalSync('push', body);
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(JSON.stringify(result));
+            return;
+          }
+
+          res.statusCode = 404;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: 'Unknown /api/pptx-sync route' }));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'PPTX sync failed' }));
+        }
+      });
+
+      server.middlewares.use('/api/pptx-edit', async (req, res, next) => {
+        if (!req.url) return next();
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: 'Method not allowed' }));
+          return;
+        }
+        const tmpFile = path.join(os.tmpdir(), `cbdc-pptx-edit-${Date.now()}.json`);
+        try {
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          const raw = Buffer.concat(chunks).toString('utf8');
+          const body = raw.trim() ? JSON.parse(raw) : {};
+
+          if (fs.existsSync(oneDrivePath)) {
+            const result = await runBidirectionalSync('push', body);
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/json');
+            res.setHeader('Cache-Control', 'no-store');
+            res.end(JSON.stringify(result));
+            return;
+          }
+
+          fs.writeFileSync(tmpFile, JSON.stringify({
+            editsBySlide: body.editsBySlide || {},
+            notesBySlide: body.notesBySlide || {},
+            slideOrder: Array.isArray(body.slideOrder) ? body.slideOrder : [],
+          }), 'utf8');
+
+          const psScript = path.resolve(__dirname, 'scripts', 'apply_sc_it_deck_edits.ps1');
+
+          await execFileAsync('powershell.exe', [
+            '-NoProfile',
+            '-ExecutionPolicy',
+            'Bypass',
+            '-File',
+            psScript,
+            '-PayloadPath',
+            tmpFile,
+          ], { cwd: __dirname, timeout: 120000 });
+
+          await execFileAsync('python', [pyManifestScript], { cwd: __dirname, timeout: 60000 });
+
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify({ ok: true, updatedAt: new Date().toISOString() }));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'PPTX edit sync failed' }));
+        } finally {
+          try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch {}
+        }
+      });
+
+      server.middlewares.use('/api/pptx-download', async (req, res, next) => {
+        if (!req.url) return next();
+        if (req.method !== 'POST') {
+          res.statusCode = 405;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: 'Method not allowed' }));
+          return;
+        }
+        const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const tmpJson = path.join(os.tmpdir(), `cbdc-pptx-dl-${stamp}.json`);
+        const tmpPptx = path.join(os.tmpdir(), `cbdc-pptx-dl-${stamp}.pptx`);
+        try {
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          const raw = Buffer.concat(chunks).toString('utf8');
+          const body = raw.trim() ? JSON.parse(raw) : {};
+          const editsBySlide = body.editsBySlide && typeof body.editsBySlide === 'object' ? body.editsBySlide : {};
+          const notesBySlide = body.notesBySlide && typeof body.notesBySlide === 'object' ? body.notesBySlide : {};
+          const slideOrder = Array.isArray(body.slideOrder) ? body.slideOrder : [];
+          const hiddenSlides = Array.isArray(body.hiddenSlides) ? body.hiddenSlides : [];
+
+          const canonicalPptx = path.resolve(
+            __dirname,
+            'public',
+            'decks',
+            'sc-it-alignment-briefing',
+            'Seattle-Technical-BYOC-Bootcamps-IT-Alignment-Briefing.pptx'
+          );
+
+          const hasEdits = Object.keys(editsBySlide).length > 0;
+          const hasNotes = Object.keys(notesBySlide).length > 0;
+          const hasOrderOverride = slideOrder.some((idx, pos) => Number(idx) !== pos + 1);
+          const hasHidden = hiddenSlides.length > 0;
+
+          let outBuf;
+          if (!hasEdits && !hasNotes && !hasOrderOverride && !hasHidden) {
+            outBuf = fs.readFileSync(canonicalPptx);
+          } else {
+            fs.writeFileSync(
+              tmpJson,
+              JSON.stringify({ editsBySlide, notesBySlide, slideOrder, hiddenSlides }),
+              'utf8'
+            );
+            const psScript = path.resolve(__dirname, 'scripts', 'apply_sc_it_deck_edits.ps1');
+            await execFileAsync(
+              'powershell.exe',
+              [
+                '-NoProfile',
+                '-ExecutionPolicy',
+                'Bypass',
+                '-File',
+                psScript,
+                '-PayloadPath',
+                tmpJson,
+                '-OutputPptxPath',
+                tmpPptx,
+              ],
+              { cwd: __dirname, timeout: 120000 }
+            );
+            outBuf = fs.readFileSync(tmpPptx);
+          }
+
+          res.statusCode = 200;
+          res.setHeader(
+            'Content-Type',
+            'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+          );
+          res.setHeader(
+            'Content-Disposition',
+            'attachment; filename="Seattle Technical BYOC Bootcamps - IT Alignment Briefing.pptx"'
+          );
+          res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          res.setHeader('Content-Length', String(outBuf.length));
+          res.end(outBuf);
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'PPTX export failed' }));
+        } finally {
+          try { if (fs.existsSync(tmpJson)) fs.unlinkSync(tmpJson); } catch {}
+          try { if (fs.existsSync(tmpPptx)) fs.unlinkSync(tmpPptx); } catch {}
         }
       });
     },

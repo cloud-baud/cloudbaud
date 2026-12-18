@@ -29,6 +29,9 @@ import BacklogWorkspace from '@/workspace/engineering/BacklogWorkspace';
 import WeeklyStatusReportWorkbench from '@/workspace/engineering/WeeklyStatusReportWorkbench';
 import ScEducationHub from '@/workspace/education/ScEducationHub';
 import ProgramDocsWorkbench from '@/workspace/education/ProgramDocsWorkbench';
+import ScItMeetingWorkbench from '@/workspace/education/ScItMeetingWorkbench';
+import EmbeddedAppFrame from './EmbeddedAppFrame';
+import { buildEmbeddedAppRoute, resolveEmbeddedAppForNavNode } from '@/shared/lib/embeddedApps';
 import { useAuth } from '@/shared/contexts/AuthContext';
 
 const ENTITY_STRUCTURE_OPTIONS = [
@@ -203,6 +206,7 @@ export default function SynolicSectionView() {
   const location = useLocation();
   const { viewAs, effectiveRoles } = useAuth();
   const [navItems, setNavItems] = useState([]);
+  const [navMeta, setNavMeta] = useState({ navMode: 'inherit', navAppSlug: null, targetDomain: null });
   const [navLoading, setNavLoading] = useState(true);
 
   const [entitiesByType, setEntitiesByType] = useState({});
@@ -239,7 +243,14 @@ export default function SynolicSectionView() {
       setNavLoading(true);
       try {
         const ctx = await readNavContext({ workspaceSlug: activeWorkspaceSlug });
-        if (active) setNavItems(ctx.items || []);
+        if (active) {
+          setNavItems(ctx.items || []);
+          setNavMeta({
+            navMode: ctx.navMode || 'inherit',
+            navAppSlug: ctx.navAppSlug || null,
+            targetDomain: ctx.targetDomain || null,
+          });
+        }
       } finally {
         if (active) setNavLoading(false);
       }
@@ -549,6 +560,19 @@ export default function SynolicSectionView() {
     }
   };
 
+  const embeddedApp = useMemo(
+    () =>
+      resolveEmbeddedAppForNavNode({
+        node: activeNode,
+        pathname: currentPath,
+        navMode: navMeta.navMode,
+        navAppSlug: navMeta.navAppSlug,
+        targetDomain: navMeta.targetDomain,
+        workspaceSlug: activeWorkspaceSlug,
+      }),
+    [activeNode, currentPath, navMeta.navMode, navMeta.navAppSlug, navMeta.targetDomain, activeWorkspaceSlug]
+  );
+
   const isCorporateGovernance =
     currentPath === '/collaboration/operations/legal/governance' ||
     currentPath === '/collaboration/operations/legal/governance/entities' ||
@@ -568,7 +592,7 @@ export default function SynolicSectionView() {
 
   // Normalize workspace-prefixed & friendly-slug URLs (e.g. /collaboration/sc-bootcamp/curriculum/backlog/sprints)
   const wsPrefixMatch = currentPath.match(/^\/collaboration\/([a-z0-9][a-z0-9_-]{1,63})(\/.*)?$/i);
-  const RESERVED_SEGMENTS = new Set(['home', 'calendar', 'engineering', 'curriculum', 'finance', 'sales-marketing', 'operations', 'settings', 'inbox', 'directory', 'people', 'teams', 'consulting', 'sites']);
+  const RESERVED_SEGMENTS = new Set(['app', 'home', 'calendar', 'engineering', 'curriculum', 'finance', 'sales-marketing', 'operations', 'settings', 'inbox', 'directory', 'people', 'teams', 'consulting', 'sites']);
   const urlWorkspaceSlug =
     wsPrefixMatch && !RESERVED_SEGMENTS.has(wsPrefixMatch[1].toLowerCase())
       ? wsPrefixMatch[1].toLowerCase()
@@ -623,6 +647,39 @@ export default function SynolicSectionView() {
     if (urlWorkspaceSlug && (!wsPrefixMatch[2] || wsPrefixMatch[2] === '/')) {
       return <ScEducationHub mode="executive" />;
     }
+    // Program Overview L3 "IT Alignment" + L4 Sub-Views (Dec 15, 2026 SC IT Meeting Prep)
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/it-alignment/deck') ||
+      navKey === 'l4_sc_it_deck'
+    ) {
+      return <ScItMeetingWorkbench initialTab="deck" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/it-alignment/federation') ||
+      navKey === 'l4_sc_it_federation'
+    ) {
+      return <ScItMeetingWorkbench initialTab="federation" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/it-alignment/graph-api') ||
+      navKey === 'l4_sc_it_graph'
+    ) {
+      return <ScItMeetingWorkbench initialTab="graph-api" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/it-alignment/azure-devtest') ||
+      navKey === 'l4_sc_it_azure'
+    ) {
+      return <ScItMeetingWorkbench initialTab="azure-devtest" />;
+    }
+    if (
+      canonicalSubPath.startsWith('/collaboration/engineering/program-overview/it-alignment') ||
+      navKey === 'l3_sc_overview_it_alignment' ||
+      navKey === 'l4_sc_it_overview'
+    ) {
+      return <ScItMeetingWorkbench initialTab="overview" />;
+    }
+
     // Program Overview L3 "ETPL Filing" + L4 Bootcamp Filters
     if (
       canonicalSubPath.startsWith('/collaboration/engineering/program-overview/etpl-filing/platforms-engineering') ||
@@ -766,6 +823,16 @@ export default function SynolicSectionView() {
     ) {
       return <ScEducationHub mode="marketing" />;
     }
+  }
+
+  if (embeddedApp) {
+    return (
+      <EmbeddedAppFrame
+        url={embeddedApp.url}
+        title={embeddedApp.title}
+        subtitle={embeddedApp.subtitle}
+      />
+    );
   }
 
   const HeaderIcon = entityConfig?.icon || Layers;
@@ -1174,10 +1241,19 @@ export default function SynolicSectionView() {
             </div>
           ) : (
             <div className="divide-y" style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)' }}>
-              {directChildren.map((child) => (
+              {directChildren.map((child) => {
+                const childHref = child.is_external
+                  ? buildEmbeddedAppRoute({
+                      url: child.href,
+                      title: child.label,
+                      navKey: child.nav_key || child.slug,
+                      workspaceSlug: activeWorkspaceSlug,
+                    }) || child.href
+                  : child.href;
+                return (
                 <Link
                   key={child.id}
-                  to={child.href}
+                  to={childHref}
                   className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs hover:opacity-90"
                   style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                 >
@@ -1195,7 +1271,8 @@ export default function SynolicSectionView() {
                   </span>
                   <ChevronRight className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
                 </Link>
-              ))}
+                );
+              })}
             </div>
           )}
 
@@ -1206,10 +1283,19 @@ export default function SynolicSectionView() {
                 Sub-views
               </div>
               <div className="flex flex-wrap gap-2">
-                {directChildren.map((c) => (
+                {directChildren.map((c) => {
+                  const childHref = c.is_external
+                    ? buildEmbeddedAppRoute({
+                        url: c.href,
+                        title: c.label,
+                        navKey: c.nav_key || c.slug,
+                        workspaceSlug: activeWorkspaceSlug,
+                      }) || c.href
+                    : c.href;
+                  return (
                   <Link
                     key={c.id}
-                    to={c.href}
+                    to={childHref}
                     className="px-2.5 py-1 rounded border text-xs hover:opacity-85"
                     style={{
                       borderColor: 'var(--border)',
@@ -1219,7 +1305,8 @@ export default function SynolicSectionView() {
                   >
                     {c.label}
                   </Link>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}

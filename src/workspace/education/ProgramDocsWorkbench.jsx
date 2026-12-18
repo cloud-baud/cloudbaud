@@ -945,7 +945,9 @@ function PaperTextarea({ value, onChange, rows = 3, className = '', style = {}, 
           }
         }}
         title="Click text to edit (click blue links to open)"
-        className={`w-full whitespace-pre-wrap break-words rounded-sm px-1 py-0.5 border border-transparent hover:border-slate-300/60 cursor-text transition-colors ${className}`}
+        className={`w-full whitespace-pre-wrap break-words rounded-sm px-1 py-0.5 border border-transparent cursor-text transition-colors ${className}`}
+        onMouseEnter={(e) => { e.currentTarget.style.borderColor = 'var(--border-strong)'; }}
+        onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'transparent'; }}
         style={{
           color: 'inherit',
           font: 'inherit',
@@ -2412,10 +2414,39 @@ export default function ProgramDocsWorkbench({ section = 'etpl', trackFilter = n
           <textarea
             value={content}
             onChange={(e) => {
-              setContent(e.target.value);
+              const nextMd = e.target.value;
+              setContent(nextMd);
+              if (trackForm) {
+                setTrackForm((prev) => {
+                  if (!prev) return prev;
+                  const next = { ...prev };
+                  const provMatch = nextMd.match(/^- \*\*Provider:\*\*\s*(.+)$/m);
+                  if (provMatch?.[1]) next.provider = provMatch[1].trim();
+                  const durMatch = nextMd.match(/^- \*\*Duration:\*\*\s*(.+)$/m);
+                  if (durMatch?.[1]) next.duration = durMatch[1].trim();
+                  const datesMatch = nextMd.match(/^- \*\*Cohort Dates:\*\*\s*(.+)$/m);
+                  if (datesMatch?.[1]) next.cohort_dates = datesMatch[1].trim();
+                  const schedMatch = nextMd.match(/^- \*\*Schedule:\*\*\s*(.+)$/m);
+                  if (schedMatch?.[1]) next.schedule = schedMatch[1].trim();
+                  const noteMatch = nextMd.match(/^> \*\*Filing Note:\*\*\s*(.+)$/m);
+                  if (noteMatch?.[1]) next.portal_note = noteMatch[1].trim();
+                  const modsMatch = nextMd.match(/### Core Curriculum Modules\r?\n([\s\S]*?)(?:\r?\n## |\s*$)/);
+                  if (modsMatch?.[1]) {
+                    const lines = modsMatch[1]
+                      .split(/\r?\n/)
+                      .map((l) => l.replace(/^- /, '').trim())
+                      .filter(Boolean);
+                    if (lines.length > 0) {
+                      next.modules_text = lines.join('\n');
+                      next.modules = lines;
+                    }
+                  }
+                  return next;
+                });
+              }
               setDirty(true);
             }}
-            readOnly={Boolean(trackForm)}
+            aria-label="Program document Markdown editor"
             className="flex-1 w-full h-full p-4 resize-none border-0 outline-none font-mono text-xs leading-relaxed"
             style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}
           />

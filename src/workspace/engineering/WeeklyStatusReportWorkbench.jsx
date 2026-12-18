@@ -15,6 +15,7 @@ import {
   Import,
   Plus,
   Printer,
+  RefreshCw,
   Save,
   Trash2,
 } from 'lucide-react';
@@ -24,6 +25,10 @@ import {
   buildStandardRibbon,
 } from 'synolic.core/blueprints';
 import { formatTimeWithZone } from 'synolic.core/footer';
+import {
+  PaperInput,
+  PaperTextarea,
+} from '@/shared/components/PaperInlineControls';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import {
   detectWorkspaceFromPath,
@@ -201,6 +206,7 @@ function rowToForm(row, workspaceSlug) {
     next_week_targets: normalizeBullets(row?.next_week_targets),
     risks_bottlenecks: normalizeBullets(row?.risks_bottlenecks),
     conclusions_recommendations: String(row?.conclusions_recommendations || ''),
+    markdown_override: String(row?.markdown_override || ''),
   };
   return base;
 }
@@ -233,6 +239,7 @@ function buildNextDraftForm(latestRow, workspaceSlug, user) {
       next_week_targets: [],
       risks_bottlenecks: [],
       conclusions_recommendations: '',
+      markdown_override: '',
     };
   }
 
@@ -267,6 +274,7 @@ function buildNextDraftForm(latestRow, workspaceSlug, user) {
     next_week_targets: [],
     risks_bottlenecks: [],
     conclusions_recommendations: '',
+    markdown_override: '',
   };
 }
 
@@ -291,6 +299,7 @@ function canonicalFormSnapshot(form) {
     next_week_targets: form.next_week_targets,
     risks_bottlenecks: form.risks_bottlenecks,
     conclusions_recommendations: form.conclusions_recommendations,
+    markdown_override: form.markdown_override || '',
   });
 }
 
@@ -808,7 +817,11 @@ export default function WeeklyStatusReportWorkbench({ workspaceSlug = null }) {
   const updateField = useCallback(
     (field, value) => {
       setForm((prev) => {
-        const next = { ...prev, [field]: value };
+        const next = {
+          ...prev,
+          [field]: value,
+          ...(field === 'markdown_override' ? {} : { markdown_override: '' }),
+        };
         if (field === 'reporting_period') {
           setReportingPeriodCustom(true);
         } else if (
@@ -829,6 +842,16 @@ export default function WeeklyStatusReportWorkbench({ workspaceSlug = null }) {
     },
     [reportingPeriodCustom, reportingDateCustom]
   );
+
+  const updateBulletItem = useCallback((sectionField, index, itemField, value) => {
+    setForm((prev) => {
+      const list = Array.isArray(prev[sectionField]) ? [...prev[sectionField]] : [];
+      if (!list[index]) return prev;
+      list[index] = { ...list[index], [itemField]: value };
+      return { ...prev, markdown_override: '', [sectionField]: list };
+    });
+    setDirty(true);
+  }, []);
 
   const persistCurrent = useCallback(
     async ({ saveAsCopy = false } = {}) => {
@@ -940,11 +963,36 @@ export default function WeeklyStatusReportWorkbench({ workspaceSlug = null }) {
   };
 
   const markdownOutput = useMemo(() => buildWsrMarkdown(form), [form]);
+  const activeMarkdown = form.markdown_override ? form.markdown_override : markdownOutput;
   const nextTargetsSubtitle = useMemo(() => computeNextTargetsSubtitle(form), [form]);
+
+  const handleMarkdownChange = useCallback((nextMd) => {
+    setForm((prev) => {
+      const next = { ...prev, markdown_override: nextMd };
+      const periodMatch = nextMd.match(/^\*\*Reporting Period:\*\*\s*(.+)$/m);
+      if (periodMatch?.[1] && periodMatch[1].trim() !== '—') next.reporting_period = periodMatch[1].trim();
+      const dateMatch = nextMd.match(/^\*\*Reporting Date:\*\*\s*(.+)$/m);
+      if (dateMatch?.[1] && dateMatch[1].trim() !== '—') next.reporting_date = dateMatch[1].trim();
+      const prepMatch = nextMd.match(/^\*\*Prepared By:\*\*\s*(.+)$/m);
+      if (prepMatch?.[1] && prepMatch[1].trim() !== '—') next.prepared_by = prepMatch[1].trim();
+      const sumMatch = nextMd.match(/## REPORT SUMMARY\r?\n([\s\S]*?)(?:\r?\n## |\s*$)/);
+      if (sumMatch) {
+        const cleaned = sumMatch[1].trim();
+        next.report_summary = cleaned === '_No summary entered yet._' ? '' : cleaned;
+      }
+      const concMatch = nextMd.match(/## CONCLUSIONS \/ RECOMMENDATIONS\r?\n([\s\S]*)$/);
+      if (concMatch) {
+        const cleaned = concMatch[1].trim();
+        next.conclusions_recommendations = cleaned === '_None._' ? '' : cleaned;
+      }
+      return next;
+    });
+    setDirty(true);
+  }, []);
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(markdownOutput);
+      await navigator.clipboard.writeText(activeMarkdown);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
@@ -954,7 +1002,7 @@ export default function WeeklyStatusReportWorkbench({ workspaceSlug = null }) {
 
   const handleDownloadMd = () => {
     const filename = `${(selectedSlug || buildWsrSlug(resolvedWorkspaceSlug, form)).replace(/[^a-z0-9-]+/gi, '-')}.md`;
-    const blob = new Blob([markdownOutput], { type: 'text/markdown;charset=utf-8;' });
+    const blob = new Blob([activeMarkdown], { type: 'text/markdown;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -1444,46 +1492,51 @@ export default function WeeklyStatusReportWorkbench({ workspaceSlug = null }) {
     </div>
   );
 
-  const summaryParagraphs = useMemo(
-    () =>
-      String(form.report_summary || '')
-        .split(/\n{2,}/)
-        .map((p) => p.trim())
-        .filter(Boolean),
-    [form.report_summary]
-  );
-
-  // RIGHT PANE: Live US Letter Document Preview & Markdown
+  // RIGHT PANE: Live US Letter Document Preview & Markdown (Editable in Both Panes)
   const rightPane = (
     <div className="h-full flex flex-col overflow-hidden" style={{ background: 'var(--bg-secondary)' }}>
       <div
         className="h-8 px-2 border-b flex items-center justify-between gap-1.5 shrink-0 text-xs overflow-x-auto"
         style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       >
-        <div className="flex items-center rounded border overflow-hidden shrink-0" style={{ borderColor: 'var(--border)' }}>
-          {[
-            { id: 'preview', label: 'Preview', icon: Eye },
-            { id: 'markdown', label: 'Markdown', icon: FileCode2 },
-          ].map((m) => {
-            const Icon = m.icon;
-            const active = rightMode === m.id;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => setRightMode(m.id)}
-                className="h-6 px-2 flex items-center gap-1 text-xs cursor-pointer whitespace-nowrap"
-                style={
-                  active
-                    ? { background: 'var(--accent-soft)', color: 'var(--accent)' }
-                    : { background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
-                }
-              >
-                <Icon className="w-3 h-3" />
-                <span>{m.label}</span>
-              </button>
-            );
-          })}
+        <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center rounded border overflow-hidden shrink-0" style={{ borderColor: 'var(--border)' }}>
+            {[
+              { id: 'preview', label: 'Preview', icon: Eye },
+              { id: 'markdown', label: 'Markdown', icon: FileCode2 },
+            ].map((m) => {
+              const Icon = m.icon;
+              const active = rightMode === m.id;
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setRightMode(m.id)}
+                  className="h-6 px-2 flex items-center gap-1 text-xs cursor-pointer whitespace-nowrap"
+                  style={
+                    active
+                      ? { background: 'var(--accent-soft)', color: 'var(--accent)' }
+                      : { background: 'var(--bg-elevated)', color: 'var(--text-secondary)' }
+                  }
+                >
+                  <Icon className="w-3 h-3" />
+                  <span>{m.label}</span>
+                </button>
+              );
+            })}
+          </div>
+          {rightMode === 'markdown' && Boolean(form.markdown_override) && (
+            <button
+              type="button"
+              onClick={() => updateField('markdown_override', '')}
+              className="h-6 px-2 rounded border flex items-center gap-1 text-xs cursor-pointer whitespace-nowrap"
+              style={{ background: 'var(--bg-elevated)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
+              title="Rebuild Markdown from structured form fields"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Sync from Form</span>
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -1525,6 +1578,7 @@ export default function WeeklyStatusReportWorkbench({ workspaceSlug = null }) {
               style={{
                 backgroundColor: '#ffffff',
                 color: '#111827',
+                colorScheme: 'light',
                 borderColor: 'var(--border-strong)',
                 fontFamily: "'Calibri', 'Segoe UI', system-ui, sans-serif",
                 fontSize: '13px',
@@ -1532,161 +1586,247 @@ export default function WeeklyStatusReportWorkbench({ workspaceSlug = null }) {
               }}
             >
               <h1
-                className="text-center text-xl font-bold tracking-wide mb-6"
+                className="text-center text-xl font-bold mb-6"
                 style={{ color: '#0f172a' }}
               >
-                WEEKLY STATUS REPORT
+                Weekly Status Report
               </h1>
 
               {/* Stacked Metadata Block matching classic consulting layout */}
-              <div className="space-y-3 mb-6 text-[13px]">
+              <div className="space-y-3 mb-6 text-xs">
                 <div>
                   <div className="font-bold" style={{ color: '#0f172a' }}>Project Sponsor</div>
-                  <div className="pl-5 break-words" style={{ color: '#1f2937' }}>
-                    {form.project_sponsor || '—'}
-                    {form.sponsor_title ? ` · ${form.sponsor_title}` : ''}
+                  <div className="pl-5 flex flex-wrap items-center gap-1" style={{ color: '#1f2937' }}>
+                    <PaperInput
+                      value={form.project_sponsor}
+                      onChange={(v) => updateField('project_sponsor', v)}
+                      autoSize
+                      placeholder="Project sponsor"
+                      style={{ color: '#1f2937' }}
+                      ariaLabel="Project sponsor (preview)"
+                    />
+                    <span>·</span>
+                    <PaperInput
+                      value={form.sponsor_title}
+                      onChange={(v) => updateField('sponsor_title', v)}
+                      autoSize
+                      placeholder="Sponsor title"
+                      style={{ color: '#1f2937' }}
+                      ariaLabel="Sponsor title (preview)"
+                    />
                   </div>
                 </div>
                 <div>
                   <div className="font-bold" style={{ color: '#0f172a' }}>Reporting Period</div>
-                  <div className="pl-5 break-words" style={{ color: '#1f2937' }}>
-                    {form.reporting_period || '—'}
+                  <div className="pl-5" style={{ color: '#1f2937' }}>
+                    <PaperInput
+                      value={form.reporting_period}
+                      onChange={(v) => updateField('reporting_period', v)}
+                      className="w-full"
+                      placeholder="Reporting period"
+                      style={{ color: '#1f2937' }}
+                      ariaLabel="Reporting period (preview)"
+                    />
                   </div>
                 </div>
                 <div>
                   <div className="font-bold" style={{ color: '#0f172a' }}>Reporting Date</div>
-                  <div className="pl-5 font-mono text-[12.5px]" style={{ color: '#1f2937' }}>
-                    {form.reporting_date || '—'}
+                  <div className="pl-5 font-mono text-xs" style={{ color: '#1f2937' }}>
+                    <PaperInput
+                      value={form.reporting_date}
+                      onChange={(v) => updateField('reporting_date', v)}
+                      autoSize
+                      className="font-mono"
+                      placeholder="YYYY-MM-DD"
+                      style={{ color: '#1f2937' }}
+                      ariaLabel="Reporting date (preview)"
+                    />
                   </div>
                 </div>
                 <div>
                   <div className="font-bold" style={{ color: '#0f172a' }}>Prepared By</div>
-                  <div className="pl-5 break-words" style={{ color: '#1f2937' }}>
-                    {form.prepared_by || '—'}
+                  <div className="pl-5" style={{ color: '#1f2937' }}>
+                    <PaperInput
+                      value={form.prepared_by}
+                      onChange={(v) => updateField('prepared_by', v)}
+                      className="w-full"
+                      placeholder="Prepared by"
+                      style={{ color: '#1f2937' }}
+                      ariaLabel="Prepared by (preview)"
+                    />
                   </div>
                 </div>
               </div>
 
               {/* REPORT SUMMARY */}
               <section className="mb-5">
-                <h2 className="text-sm font-bold uppercase tracking-wide mb-2" style={{ color: '#0f172a' }}>
-                  REPORT SUMMARY
+                <h2 className="text-sm font-bold mb-2" style={{ color: '#0f172a' }}>
+                  Report Summary
                 </h2>
-                {summaryParagraphs.length === 0 ? (
-                  <p className="italic text-xs" style={{ color: '#64748b' }}>
-                    Enter a report summary on the left to preview it here.
-                  </p>
-                ) : (
-                  <div className="space-y-2.5">
-                    {summaryParagraphs.map((para, idx) => (
-                      <p key={idx} className="whitespace-pre-wrap break-words" style={{ color: '#1f2937' }}>
-                        {renderTextWithLinks(para)}
-                      </p>
-                    ))}
-                  </div>
-                )}
+                <PaperTextarea
+                  rows={4}
+                  value={form.report_summary}
+                  onChange={(v) => updateField('report_summary', v)}
+                  placeholder="Write or edit report summary..."
+                  style={{ color: '#1f2937' }}
+                  ariaLabel="Report summary (preview)"
+                />
               </section>
 
               {/* WORK ACCOMPLISHED */}
               <section className="mb-5">
-                <h2 className="text-sm font-bold uppercase tracking-wide mb-2" style={{ color: '#0f172a' }}>
-                  WORK ACCOMPLISHED
+                <h2 className="text-sm font-bold mb-2" style={{ color: '#0f172a' }}>
+                  Work Accomplished
                 </h2>
                 {form.work_accomplished.filter((i) => i.title.trim() || i.detail.trim()).length === 0 ? (
-                  <p className="italic text-xs" style={{ color: '#64748b' }}>No accomplishments logged yet.</p>
+                  <button
+                    type="button"
+                    onClick={() => updateField('work_accomplished', [...form.work_accomplished, { title: 'Accomplishment', detail: '' }])}
+                    className="italic text-xs cursor-pointer underline"
+                    style={{ color: '#64748b' }}
+                  >
+                    No accomplishments logged yet — click to add one.
+                  </button>
                 ) : (
                   <ul className="list-disc pl-6 space-y-2.5">
-                    {form.work_accomplished
-                      .filter((i) => i.title.trim() || i.detail.trim())
-                      .map((item, idx) => (
+                    {form.work_accomplished.map((item, idx) =>
+                      item.title.trim() || item.detail.trim() ? (
                         <li key={idx}>
-                          <div className="font-bold break-words" style={{ color: '#0f172a' }}>
-                            {item.title.trim() || 'Item'}
+                          <PaperInput
+                            value={item.title}
+                            onChange={(v) => updateBulletItem('work_accomplished', idx, 'title', v)}
+                            className="w-full font-bold"
+                            placeholder="Accomplishment heading"
+                            style={{ color: '#0f172a', fontWeight: 700 }}
+                            ariaLabel={`Work accomplished ${idx + 1} title`}
+                          />
+                          <div className="pl-2 mt-0.5">
+                            <PaperTextarea
+                              rows={1}
+                              value={item.detail}
+                              onChange={(v) => updateBulletItem('work_accomplished', idx, 'detail', v)}
+                              placeholder="Add details..."
+                              style={{ color: '#1f2937' }}
+                              ariaLabel={`Work accomplished ${idx + 1} detail`}
+                            />
                           </div>
-                          {item.detail.trim() && (
-                            <div className="pl-2 mt-0.5 whitespace-pre-wrap break-words" style={{ color: '#1f2937' }}>
-                              {renderTextWithLinks(item.detail.trim())}
-                            </div>
-                          )}
                         </li>
-                      ))}
+                      ) : null
+                    )}
                   </ul>
                 )}
               </section>
 
               {/* NEXT WEEK'S TARGETS */}
               <section className="mb-5">
-                <h2 className="text-sm font-bold uppercase tracking-wide mb-2" style={{ color: '#0f172a' }}>
-                  NEXT WEEK&apos;S TARGETS
+                <h2 className="text-sm font-bold mb-2" style={{ color: '#0f172a' }}>
+                  Next Week&apos;s Targets
                   {nextTargetsSubtitle && (
-                    <span className="font-normal normal-case text-xs ml-1.5" style={{ color: '#475569' }}>
+                    <span className="font-normal text-xs ml-1.5" style={{ color: '#475569' }}>
                       ({nextTargetsSubtitle})
                     </span>
                   )}
                 </h2>
                 {form.next_week_targets.filter((i) => i.title.trim() || i.detail.trim()).length === 0 ? (
-                  <p className="italic text-xs" style={{ color: '#64748b' }}>No targets logged yet.</p>
+                  <button
+                    type="button"
+                    onClick={() => updateField('next_week_targets', [...form.next_week_targets, { title: 'Target', detail: '' }])}
+                    className="italic text-xs cursor-pointer underline"
+                    style={{ color: '#64748b' }}
+                  >
+                    No targets logged yet — click to add one.
+                  </button>
                 ) : (
                   <ul className="list-disc pl-6 space-y-2.5">
-                    {form.next_week_targets
-                      .filter((i) => i.title.trim() || i.detail.trim())
-                      .map((item, idx) => (
+                    {form.next_week_targets.map((item, idx) =>
+                      item.title.trim() || item.detail.trim() ? (
                         <li key={idx}>
-                          <div className="font-bold break-words" style={{ color: '#0f172a' }}>
-                            {item.title.trim() || 'Item'}
+                          <PaperInput
+                            value={item.title}
+                            onChange={(v) => updateBulletItem('next_week_targets', idx, 'title', v)}
+                            className="w-full font-bold"
+                            placeholder="Target heading"
+                            style={{ color: '#0f172a', fontWeight: 700 }}
+                            ariaLabel={`Next week target ${idx + 1} title`}
+                          />
+                          <div className="pl-2 mt-0.5">
+                            <PaperTextarea
+                              rows={1}
+                              value={item.detail}
+                              onChange={(v) => updateBulletItem('next_week_targets', idx, 'detail', v)}
+                              placeholder="Add deliverable context..."
+                              style={{ color: '#1f2937' }}
+                              ariaLabel={`Next week target ${idx + 1} detail`}
+                            />
                           </div>
-                          {item.detail.trim() && (
-                            <div className="pl-2 mt-0.5 whitespace-pre-wrap break-words" style={{ color: '#1f2937' }}>
-                              {renderTextWithLinks(item.detail.trim())}
-                            </div>
-                          )}
                         </li>
-                      ))}
+                      ) : null
+                    )}
                   </ul>
                 )}
               </section>
 
               {/* RISKS & BOTTLENECKS */}
               <section className="mb-5">
-                <h2 className="text-sm font-bold uppercase tracking-wide mb-2" style={{ color: '#0f172a' }}>
-                  RISKS &amp; BOTTLENECKS
+                <h2 className="text-sm font-bold mb-2" style={{ color: '#0f172a' }}>
+                  Risks &amp; Bottlenecks
                 </h2>
                 {form.risks_bottlenecks.filter((i) => i.title.trim() || i.detail.trim()).length === 0 ? (
-                  <p className="italic text-xs" style={{ color: '#64748b' }}>No risks logged.</p>
+                  <button
+                    type="button"
+                    onClick={() => updateField('risks_bottlenecks', [...form.risks_bottlenecks, { title: 'Risk / Blocker', detail: '' }])}
+                    className="italic text-xs cursor-pointer underline"
+                    style={{ color: '#64748b' }}
+                  >
+                    No risks logged — click to add one.
+                  </button>
                 ) : (
                   <ul className="list-disc pl-6 space-y-2.5">
-                    {form.risks_bottlenecks
-                      .filter((i) => i.title.trim() || i.detail.trim())
-                      .map((item, idx) => (
+                    {form.risks_bottlenecks.map((item, idx) =>
+                      item.title.trim() || item.detail.trim() ? (
                         <li key={idx}>
-                          <div className="font-bold break-words" style={{ color: '#0f172a' }}>
-                            {item.title.trim() || 'Item'}
+                          <PaperInput
+                            value={item.title}
+                            onChange={(v) => updateBulletItem('risks_bottlenecks', idx, 'title', v)}
+                            className="w-full font-bold"
+                            placeholder="Risk heading"
+                            style={{ color: '#0f172a', fontWeight: 700 }}
+                            ariaLabel={`Risk ${idx + 1} title`}
+                          />
+                          <div className="pl-2 mt-0.5">
+                            <PaperTextarea
+                              rows={1}
+                              value={item.detail}
+                              onChange={(v) => updateBulletItem('risks_bottlenecks', idx, 'detail', v)}
+                              placeholder="Add mitigation..."
+                              style={{ color: '#1f2937' }}
+                              ariaLabel={`Risk ${idx + 1} detail`}
+                            />
                           </div>
-                          {item.detail.trim() && (
-                            <div className="pl-2 mt-0.5 whitespace-pre-wrap break-words" style={{ color: '#1f2937' }}>
-                              {renderTextWithLinks(item.detail.trim())}
-                            </div>
-                          )}
                         </li>
-                      ))}
+                      ) : null
+                    )}
                   </ul>
                 )}
               </section>
 
               {/* CONCLUSIONS / RECOMMENDATIONS */}
               <section className="mb-6">
-                <h2 className="text-sm font-bold uppercase tracking-wide mb-2" style={{ color: '#0f172a' }}>
-                  CONCLUSIONS / RECOMMENDATIONS
+                <h2 className="text-sm font-bold mb-2" style={{ color: '#0f172a' }}>
+                  Conclusions / Recommendations
                 </h2>
-                <p className="whitespace-pre-wrap break-words" style={{ color: '#1f2937' }}>
-                  {form.conclusions_recommendations?.trim()
-                    ? renderTextWithLinks(form.conclusions_recommendations.trim())
-                    : 'No conclusions entered yet.'}
-                </p>
+                <PaperTextarea
+                  rows={3}
+                  value={form.conclusions_recommendations}
+                  onChange={(v) => updateField('conclusions_recommendations', v)}
+                  placeholder="Write conclusions or recommendations..."
+                  style={{ color: '#1f2937' }}
+                  ariaLabel="Conclusions / Recommendations (preview)"
+                />
               </section>
 
               <div
-                className="mt-8 pt-2.5 flex items-center justify-between gap-2 text-[11px]"
+                className="mt-8 pt-2.5 flex items-center justify-between gap-2 text-xs"
                 style={{ borderTop: '1px solid #cbd5e1', color: '#64748b' }}
               >
                 <span>Generated on {formatGeneratedDateUs()}</span>
@@ -1701,8 +1841,9 @@ export default function WeeklyStatusReportWorkbench({ workspaceSlug = null }) {
           </div>
         ) : (
           <textarea
-            readOnly
-            value={markdownOutput}
+            value={activeMarkdown}
+            onChange={(e) => handleMarkdownChange(e.target.value)}
+            aria-label="Weekly Status Report Markdown Editor"
             className="flex-1 w-full h-full p-4 resize-none border-0 outline-none font-mono text-xs leading-relaxed"
             style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}
           />

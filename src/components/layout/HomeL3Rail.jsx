@@ -19,6 +19,7 @@ import {
   Rocket,
   Server,
   ShieldCheck,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import {
@@ -63,6 +64,7 @@ export default function HomeL3Rail({
   workspaceTargetRole = null,
   canReorderNav = false,
   onReorderNavGroup,
+  onOpenShareModal,
 }) {
   const location = useLocation();
   const { user, viewAs } = useAuth();
@@ -91,11 +93,13 @@ export default function HomeL3Rail({
     (!viewAs?.role && userRoles.includes('recruiter') && !isAdminReal);
   const targetWsSlug = viewAs?.workspace || activeWorkspace || null;
 
+  const activeWsLower = String(activeWorkspace || '').trim().toLowerCase();
   const base = activeWorkspace ? `/collaboration/${activeWorkspace}` : '/collaboration';
 
   useEffect(() => {
     let active = true;
     const canFetchPrivate = Boolean(user) && !isRecruiterView;
+    const isScopedWorkspace = Boolean(activeWorkspace);
     const fetchWorkspaceMembers = async () => {
       if (!activeWorkspace) return [];
       try {
@@ -119,20 +123,39 @@ export default function HomeL3Rail({
         return [];
       }
     };
-    Promise.all([
-      canFetchPrivate ? listSpokeEntities('workspace', { limit: 50 }).catch(() => []) : Promise.resolve([]),
-      listSpokeEntities('job_application', { publicRead: true, limit: 20 }).catch(() => []),
-      canFetchPrivate ? listSpokeEntities('account', { limit: 8 }).catch(() => []) : Promise.resolve([]),
-      fetchWorkspaceMembers(),
-    ]).then(([wsRows, appRows, acctRows, memberRows]) => {
+    const loadMembersAndMeta = () => {
+      Promise.all([
+        !isScopedWorkspace && canFetchPrivate
+          ? listSpokeEntities('workspace', { limit: 50 }).catch(() => [])
+          : Promise.resolve([]),
+        !isScopedWorkspace || isRecruiterView
+          ? listSpokeEntities('job_application', { publicRead: true, limit: 20 }).catch(() => [])
+          : Promise.resolve([]),
+        !isScopedWorkspace && canFetchPrivate
+          ? listSpokeEntities('account', { limit: 8 }).catch(() => [])
+          : Promise.resolve([]),
+        fetchWorkspaceMembers(),
+      ]).then(([wsRows, appRows, acctRows, memberRows]) => {
+        if (!active) return;
+        setWorkspaces(Array.isArray(wsRows) ? wsRows : []);
+        setJobApps(Array.isArray(appRows) ? appRows : []);
+        setPeople(Array.isArray(acctRows) ? acctRows : []);
+        setWorkspaceMembers(Array.isArray(memberRows) ? memberRows : []);
+      });
+    };
+
+    loadMembersAndMeta();
+
+    const onMembersUpdated = () => {
       if (!active) return;
-      setWorkspaces(Array.isArray(wsRows) ? wsRows : []);
-      setJobApps(Array.isArray(appRows) ? appRows : []);
-      setPeople(Array.isArray(acctRows) ? acctRows : []);
-      setWorkspaceMembers(Array.isArray(memberRows) ? memberRows : []);
-    });
+      void fetchWorkspaceMembers().then((memberRows) => {
+        if (active) setWorkspaceMembers(Array.isArray(memberRows) ? memberRows : []);
+      });
+    };
+    window.addEventListener('synolic:workspace-members-updated', onMembersUpdated);
     return () => {
       active = false;
+      window.removeEventListener('synolic:workspace-members-updated', onMembersUpdated);
     };
   }, [activeWorkspace, user, isRecruiterView, viewAs?.role, viewAs?.workspace]);
 
@@ -183,17 +206,56 @@ export default function HomeL3Rail({
   };
 
   const overviewItems = useMemo(() => {
-    return [
+    const items = [
       { id: 'ov_feed', label: 'My Feed', href: base, icon: FileText },
       { id: 'ov_inbox', label: 'Unified Inbox', href: `${base}/inbox`, icon: Mail },
       { id: 'ov_cal', label: 'Calendar', href: `${base}/calendar`, icon: Calendar },
-      { id: 'ov_net', label: 'My Network', href: '/collaboration/directory', icon: Users },
     ];
-  }, [base]);
+    if (!activeWorkspace) {
+      items.push({ id: 'ov_net', label: 'My Network', href: '/collaboration/directory', icon: Users });
+    }
+    return items;
+  }, [activeWorkspace, base]);
+
+  const workspaceFavorites = useMemo(() => {
+    if (!activeWsLower) return [];
+    return (navItems || [])
+      .filter((n) => {
+        if (Number(n.level) !== 3 || !n.href || n.parent_id === 'hub_home') return false;
+        const itemWs = String(n.data?.workspace_slug || '').trim().toLowerCase();
+        const visList = Array.isArray(n.data?.visible_in_workspaces)
+          ? n.data.visible_in_workspaces.map((s) => String(s || '').trim().toLowerCase())
+          : [];
+        return itemWs === activeWsLower || visList.includes(activeWsLower);
+      })
+      .sort((a, b) => {
+        const favDiff = Number(Boolean(b.data?.is_favorite)) - Number(Boolean(a.data?.is_favorite));
+        if (favDiff !== 0) return favDiff;
+        const ovDiff =
+          Number(String(b.parent_id || '').includes('overview')) -
+          Number(String(a.parent_id || '').includes('overview'));
+        if (ovDiff !== 0) return ovDiff;
+        return Number(a.rank ?? 100) - Number(b.rank ?? 100);
+      })
+      .slice(0, 6);
+  }, [activeWsLower, navItems]);
 
   const backlogItem = navItems.find((n) => n.nav_key === 'app_backlog');
   const displayPeople = useMemo(() => {
-    if (activeWorkspace && workspaceMembers.length > 0) return workspaceMembers;
+    if (activeWorkspace) {
+      if (workspaceMembers.length > 0) return workspaceMembers;
+      if (user?.email) {
+        return [
+          {
+            id: 'self',
+            name: user.user_metadata?.full_name || user.email.split('@')[0],
+            email: user.email,
+            access: 'owner',
+          },
+        ];
+      }
+      return [];
+    }
     if (people.length > 0) return people.slice(0, 5);
     if (user?.email) {
       return [
@@ -294,7 +356,7 @@ export default function HomeL3Rail({
           </button>
         )}
 
-        {/* Inline Quick-Create Menu (zero modals) */}
+        {/* Inline Quick-Create Menu (zero modals, workspace-scoped when inside a project) */}
         {!isRecruiterView && showCreateMenu && (
           <div
             className="rounded-lg border p-1.5 space-y-1"
@@ -304,27 +366,60 @@ export default function HomeL3Rail({
               background: 'color-mix(in srgb, currentColor 6%, transparent)',
             }}
           >
-            <Link
-              to="/settings/profile/account-info"
-              onClick={() => setShowCreateMenu(false)}
-              className="block px-2 py-1.5 rounded hover:opacity-90"
-            >
-              + New Workspace
-            </Link>
-            <Link
-              to={backlogItem?.href || `${base}/curriculum/backlog/sprints`}
-              onClick={() => setShowCreateMenu(false)}
-              className="block px-2 py-1.5 rounded hover:opacity-90"
-            >
-              + New Sprint Card
-            </Link>
-            <Link
-              to={`${base}/finance`}
-              onClick={() => setShowCreateMenu(false)}
-              className="block px-2 py-1.5 rounded hover:opacity-90"
-            >
-              + Log Revenue / Expense
-            </Link>
+            {activeWorkspace ? (
+              <>
+                <Link
+                  to={backlogItem?.href || `${base}/engineering/backlog/items`}
+                  onClick={() => setShowCreateMenu(false)}
+                  className="block px-2 py-1.5 rounded hover:opacity-90"
+                >
+                  + New Backlog Item
+                </Link>
+                <Link
+                  to={`${base}/engineering/backlog/wsr?wsr=new`}
+                  onClick={() => setShowCreateMenu(false)}
+                  className="block px-2 py-1.5 rounded hover:opacity-90"
+                >
+                  + Weekly Status Report
+                </Link>
+                {onOpenShareModal && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCreateMenu(false);
+                      onOpenShareModal();
+                    }}
+                    className="w-full text-left block px-2 py-1.5 rounded hover:opacity-90 cursor-pointer"
+                  >
+                    + Share &amp; Invite
+                  </button>
+                )}
+              </>
+            ) : (
+              <>
+                <Link
+                  to="/settings/profile/account-info"
+                  onClick={() => setShowCreateMenu(false)}
+                  className="block px-2 py-1.5 rounded hover:opacity-90"
+                >
+                  + New Workspace
+                </Link>
+                <Link
+                  to={backlogItem?.href || `${base}/curriculum/backlog/sprints`}
+                  onClick={() => setShowCreateMenu(false)}
+                  className="block px-2 py-1.5 rounded hover:opacity-90"
+                >
+                  + New Sprint Card
+                </Link>
+                <Link
+                  to={`${base}/finance`}
+                  onClick={() => setShowCreateMenu(false)}
+                  className="block px-2 py-1.5 rounded hover:opacity-90"
+                >
+                  + Log Revenue / Expense
+                </Link>
+              </>
+            )}
           </div>
         )}
 
@@ -508,7 +603,7 @@ export default function HomeL3Rail({
           </div>
           {!isRecruiterView && (
             <Link
-              to={backlogItem?.href || `${base}/curriculum/backlog`}
+              to={backlogItem?.href || `${base}/engineering/backlog/items`}
               className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
               style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
             >
@@ -517,6 +612,28 @@ export default function HomeL3Rail({
             </Link>
           )}
           {!isRecruiterView &&
+            activeWorkspace &&
+            workspaceFavorites.map((fav) => {
+              const FavIcon = iconForNavKey(fav.nav_key, fav.label);
+              const active = isPathActive(fav.href);
+              return (
+                <Link
+                  key={fav.id || fav.nav_key}
+                  to={fav.href}
+                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
+                  style={
+                    active
+                      ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
+                      : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
+                  }
+                >
+                  <FavIcon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{fav.label}</span>
+                </Link>
+              );
+            })}
+          {!isRecruiterView &&
+            !activeWorkspace &&
             workspaces
               .filter((w) => w.workspace_kind !== 'job_application')
               .map((w) => (
@@ -536,30 +653,31 @@ export default function HomeL3Rail({
                   </span>
                 </Link>
               ))}
-          {(workspaces.filter((w) => w.workspace_kind === 'job_application').length > 0
-            ? workspaces.filter((w) => w.workspace_kind === 'job_application')
-            : jobApps
-          )
-            .filter((app) => !isRecruiterView || !targetWsSlug || app.slug === targetWsSlug)
-            .map((app) => {
-              const href = app.route || `/apply/${app.slug}`;
-              const active = location.pathname === href;
-              return (
-                <Link
-                  key={app.id || app.slug}
-                  to={href}
-                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
-                  style={
-                    active
-                      ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
-                      : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
-                  }
-                >
-                  <Briefcase className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{app.name || `${app.company} — ${app.roleTitle}`}</span>
-                </Link>
-              );
-            })}
+          {(!activeWorkspace || isRecruiterView) &&
+            (workspaces.filter((w) => w.workspace_kind === 'job_application').length > 0
+              ? workspaces.filter((w) => w.workspace_kind === 'job_application')
+              : jobApps
+            )
+              .filter((app) => !isRecruiterView || !targetWsSlug || app.slug === targetWsSlug)
+              .map((app) => {
+                const href = app.route || `/apply/${app.slug}`;
+                const active = location.pathname === href;
+                return (
+                  <Link
+                    key={app.id || app.slug}
+                    to={href}
+                    className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
+                    style={
+                      active
+                        ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
+                        : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
+                    }
+                  >
+                    <Briefcase className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{app.name || `${app.company} — ${app.roleTitle}`}</span>
+                  </Link>
+                );
+              })}
         </div>
 
         {isRecruiterView && (
@@ -670,16 +788,30 @@ export default function HomeL3Rail({
             style={{ fontSize: 'var(--font-meta-size, 10px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
           >
             <span>People</span>
-            <span
-              className="px-1.5 py-0.5 rounded font-mono"
-              style={{
-                fontSize: 'var(--font-meta-size, 10px)',
-                background: 'color-mix(in srgb, currentColor 10%, transparent)',
-                color: 'color-mix(in srgb, currentColor 70%, transparent)',
-              }}
-            >
-              {displayPeople.length.toLocaleString()}
-            </span>
+            <div className="flex items-center gap-1">
+              {onOpenShareModal && user && !isRecruiterView && (
+                <button
+                  type="button"
+                  onClick={onOpenShareModal}
+                  title="Share & Invite Members"
+                  aria-label="Share and invite members"
+                  className="p-0.5 rounded cursor-pointer hover:opacity-80"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <span
+                className="px-1.5 py-0.5 rounded font-mono"
+                style={{
+                  fontSize: 'var(--font-meta-size, 10px)',
+                  background: 'color-mix(in srgb, currentColor 10%, transparent)',
+                  color: 'color-mix(in srgb, currentColor 70%, transparent)',
+                }}
+              >
+                {displayPeople.length.toLocaleString()}
+              </span>
+            </div>
           </div>
           {displayPeople.length === 0 ? (
             <div
@@ -691,8 +823,46 @@ export default function HomeL3Rail({
           ) : (
             displayPeople.map((p) => {
               const label = p.name || p.email || p.slug;
-              const badge = p.access || p.role || '';
+              const inviteStatus = p.invite_status || '';
+              const badge =
+                inviteStatus === 'pending'
+                  ? 'pending'
+                  : inviteStatus === 'expired'
+                  ? 'expired'
+                  : inviteStatus === 'accepted'
+                  ? 'accepted'
+                  : p.access || p.role || '';
               const badgeLabel = badge ? badge.charAt(0).toUpperCase() + badge.slice(1) : '';
+              const badgeStyle =
+                badge === 'pending'
+                  ? {
+                      fontSize: 'var(--font-meta-size, 10px)',
+                      background: 'color-mix(in srgb, var(--status-warn, #f59e0b) 16%, transparent)',
+                      color: 'var(--status-warn, #f59e0b)',
+                    }
+                  : badge === 'expired'
+                  ? {
+                      fontSize: 'var(--font-meta-size, 10px)',
+                      background: 'color-mix(in srgb, var(--status-error, #ef4444) 16%, transparent)',
+                      color: 'var(--status-error, #ef4444)',
+                    }
+                  : badge === 'accepted'
+                  ? {
+                      fontSize: 'var(--font-meta-size, 10px)',
+                      background: 'color-mix(in srgb, var(--status-ok, #10b981) 16%, transparent)',
+                      color: 'var(--status-ok, #10b981)',
+                    }
+                  : badge === 'invited'
+                  ? {
+                      fontSize: 'var(--font-meta-size, 10px)',
+                      background: 'var(--accent-soft)',
+                      color: 'var(--accent)',
+                    }
+                  : {
+                      fontSize: 'var(--font-meta-size, 10px)',
+                      background: 'color-mix(in srgb, currentColor 10%, transparent)',
+                      color: 'color-mix(in srgb, currentColor 72%, transparent)',
+                    };
               const rowContent = (
                 <>
                   <span
@@ -707,20 +877,7 @@ export default function HomeL3Rail({
                   </span>
                   <span className="truncate flex-1 min-w-0">{label}</span>
                   {badgeLabel && (
-                    <span
-                      className="px-1.5 py-0.5 rounded font-medium shrink-0"
-                      style={{
-                        fontSize: 'var(--font-meta-size, 10px)',
-                        background:
-                          badge === 'invited'
-                            ? 'var(--accent-soft)'
-                            : 'color-mix(in srgb, currentColor 10%, transparent)',
-                        color:
-                          badge === 'invited'
-                            ? 'var(--accent)'
-                            : 'color-mix(in srgb, currentColor 72%, transparent)',
-                      }}
-                    >
+                    <span className="px-1.5 py-0.5 rounded font-medium shrink-0" style={badgeStyle}>
                       {badgeLabel}
                     </span>
                   )}
@@ -730,7 +887,12 @@ export default function HomeL3Rail({
                 Array.isArray(p.allowed_apps) && p.allowed_apps.length > 0
                   ? ` · Apps: ${p.allowed_apps.join(', ')}`
                   : '';
-              const memberTitle = (p.email ? `${label} (${p.email})` : label) + appSuffix;
+              const statusSuffix = p.accepted_at
+                ? ` · Accepted ${new Date(p.accepted_at).toLocaleDateString()}`
+                : p.invited_at && (inviteStatus === 'pending' || inviteStatus === 'expired')
+                ? ` · Invited ${new Date(p.invited_at).toLocaleDateString()}`
+                : '';
+              const memberTitle = (p.email ? `${label} (${p.email})` : label) + statusSuffix + appSuffix;
               return isRecruiterView ? (
                 <div
                   key={p.id}
@@ -740,6 +902,28 @@ export default function HomeL3Rail({
                 >
                   {rowContent}
                 </div>
+              ) : activeWorkspace ? (
+                onOpenShareModal && user ? (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={onOpenShareModal}
+                    title={memberTitle}
+                    className="w-full text-left flex items-center gap-2 px-2 py-1.5 rounded-md font-medium cursor-pointer"
+                    style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
+                  >
+                    {rowContent}
+                  </button>
+                ) : (
+                  <div
+                    key={p.id}
+                    title={memberTitle}
+                    className="flex items-center gap-2 px-2 py-1.5 rounded-md font-medium"
+                    style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
+                  >
+                    {rowContent}
+                  </div>
+                )
               ) : (
                 <Link
                   key={p.id}

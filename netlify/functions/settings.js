@@ -3,6 +3,8 @@
 // security.never_read_env_secrets_in_ide, security.api_routes_hub_auth_required,
 // security.sysadmin_no_business_data, infra.credential_status_enum.
 
+import { resolveDefaultBotName } from 'synolic.core/ai';
+
 const APP_SLUG = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
 const APP_DOMAIN = String(process.env.APP_DOMAIN || process.env.VITE_APP_DOMAIN || 'cloudbaud.com').trim().toLowerCase();
 
@@ -123,7 +125,7 @@ const CANONICAL_ENV_KEYS = [
   { key: 'NETLIFY_AUTH_TOKEN', group: 'Application Identity', publicSafe: false },
 ];
 
-export async function handleSettingsRequest({ method, headers, env = process.env }) {
+export async function handleSettingsRequest({ method, headers, env = process.env, userCountry = null }) {
   const cfg = resolveEnv(env);
   if (!cfg.hubUrl || !cfg.hubKey) {
     return { status: 500, body: { ok: false, error: 'CloudBaud Hub credentials are not configured on the server.' } };
@@ -301,7 +303,7 @@ export async function handleSettingsRequest({ method, headers, env = process.env
         backups: 'Supabase PITR + .synolic-snapshots local pre-apply snapshot',
       },
       llm: {
-        defaultProvider: 'Vidur AI (Local Ollama / Workspace Copilot)',
+        defaultProvider: `${resolveDefaultBotName(APP_SLUG, { domain: APP_DOMAIN, headers, userCountry })} AI (Local Ollama / Workspace Copilot)`,
         defaultTemperature: 0.2,
         maxTokens: 4096,
         toolsEnabled: ['nav_context', 'workspace_chat', 'finance_tax_docs'],
@@ -324,11 +326,12 @@ export async function handleSettingsRequest({ method, headers, env = process.env
   };
 }
 
-export default async (req) => {
+export default async (req, context) => {
   const result = await handleSettingsRequest({
     method: req.method,
     headers: req.headers,
     env: process.env,
+    userCountry: context?.geo?.country?.code || null,
   });
   return new Response(JSON.stringify(result.body), {
     status: result.status,

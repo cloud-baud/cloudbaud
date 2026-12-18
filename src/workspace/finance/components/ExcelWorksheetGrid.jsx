@@ -39,8 +39,10 @@ import { updateTaxCell } from '../api/taxService';
 import { fetchTaxDriveLinks, getCachedTaxDriveLinks, saveTaxDriveLinks, deriveSheetLabel } from '../api/taxDriveLinksService';
 import { DataGrid } from 'synolic.core/blueprints';
 import SpreadsheetPreview from './SpreadsheetPreview';
+import MonthlyLedgerGrid from './MonthlyLedgerGrid';
 import { SUMMARY_TAB_NAMED_ROWS, SUMMARY_TAB_NAMED_RANGES, GOOGLE_SHEET_YEAR_COLUMNS, getNamedCell, CONNECTED_TAX_NODES, findConnectedNode } from '../data/taxNamedRanges';
 import { EXTRACTED_SHEET_THREADS } from '../data/extractedTaxSheetComments';
+import { ASSEMBLED_SCHEDULES_BY_YEAR } from '../data/assembledWorksheetData';
 import { DEFAULT_TAX_YEARS } from '../api/taxYearsService';
 import { TAX_SHEET_URL } from '@/shared/lib/appConfig';
 import { Link2 } from 'lucide-react';
@@ -423,14 +425,28 @@ export default function ExcelWorksheetGrid({
       }
     });
 
-    // Sample fallback accounting baseline values
+    // Multi-year first-attempt assembled baselines (2017-2025) from all 49 workbook tabs
     const defaults = {
-      'W2 Wages': { 2024: 84200.00, 2023: 59110.59, 2022: 37995.76, 2021: 49793.32, 2020: 69549.66, 2019: 84444.89, 2018: 70399.57, 2017: 63132.46 },
-      'Comfort Foods': { 2020: -44581.92, 2019: -12500.00, 2018: -8400.00, 2017: -44581.92 },
-      'CloudBaud LLC': { 2024: 153952.00, 2023: 38376.00, 2022: 365772.34, 2021: 67285.01, 2020: 365772.34, 2019: 79825.51, 2018: 485019.41, 2017: 334565.42 },
-      'Home Office & Utilities': { 2020: 8450.00, 2019: 7600.00, 2018: 6200.00, 2017: 5800.00 },
-      'Professional Services / CPA': { 2020: 4500.00, 2019: 3800.00, 2018: 3200.00, 2017: 2900.00 }
+      'W2 Wages': {},
+      'Taxes Withheld': {},
+      'Comfort Foods': {},
+      'CloudBaud LLC': {},
+      'Home Office & Utilities': {},
+      'Rental Olympic Court': { 2025: 13977.15, 2024: 11739.78, 2023: 11027.41, 2022: 6830.57, 2021: 8146.39, 2020: 8311.70, 2019: 4373.59, 2018: 0, 2017: 0 },
+      'Rental Cherry Crest': { 2025: 21019.10, 2024: 17808.93, 2023: 18752.84, 2022: 14985.02, 2021: 21747.96, 2020: 0, 2019: -1581.93, 2018: 0, 2017: 0 },
+      'Rental Woodridge': { 2025: 21173.48, 2024: 22465.00, 2023: -24945.34, 2022: 0, 2021: 0, 2020: 0, 2019: 0, 2018: 0, 2017: 0 },
+      'SEP IRA': {},
     };
+    Object.values(ASSEMBLED_SCHEDULES_BY_YEAR || {}).forEach((yrData) => {
+      const y = Number(yrData?.year);
+      if (!Number.isFinite(y)) return;
+      defaults['W2 Wages'][y] = yrData.w2Box1;
+      defaults['Taxes Withheld'][y] = yrData.w2Box2;
+      defaults['Comfort Foods'][y] = yrData.schCRobertos;
+      defaults['CloudBaud LLC'][y] = yrData.schCCloudBaud;
+      defaults['Home Office & Utilities'][y] = yrData.homeOffice8829;
+      defaults['SEP IRA'][y] = yrData.sepIra;
+    });
 
     accounts.forEach(acc => {
       if (defaults[acc.name]) {
@@ -1208,6 +1224,14 @@ export default function ExcelWorksheetGrid({
             className="w-full flex-1 min-h-0"
           />
         </div>
+      ) : activeSheet === 'monthly' ? (
+        <MonthlyLedgerGrid
+          year={year}
+          isLocked={isLocked}
+          onSaveCell={onSaveCell}
+          accounts={accounts}
+          openReviewPanel={openReviewPanel}
+        />
       ) : (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
           {/* ── EXCEL GRID: Synolic DataGrid (policy blueprint.data_grid, factory.components_from_synolic_only) ── */}

@@ -1,0 +1,138 @@
+.al-canvas {
+  container-type: inline-size;
+  container-name: al-canvas;
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.al-hairline {
+  border-color: color-mix(in srgb, var(--border) 55%, transparent);
+}
+
+.al-row-divider {
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 42%, transparent);
+}
+
+.al-row-divider:last-child {
+  border-bottom: none;
+}
+
+.al-row-hover {
+  transition: background-color 140ms ease;
+}
+
+.al-row-hover:hover {
+  background-color: color-mix(in srgb, var(--text-primary) 3.5%, transparent);
+}
+
+.al-surface {
+  background-color: var(--bg-surface);
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.al-surface-hover {
+  background-color: var(--bg-surface);
+  border: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.al-surface-hover:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background-color: color-mix(in srgb, var(--text-primary) 2%, var(--bg-surface));
+}
+
+.al-ghost-btn {
+  border: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  background-color: transparent;
+  color: var(--text-primary);
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.al-ghost-btn:hover {
+  background-color: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  border-color: color-mix(in srgb, var(--text-primary) 22%, transparent);
+}
+
+.al-tag-accent {
+  background-color: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+}
+
+.al-tag-ok {
+  background-color: color-mix(in srgb, rgb(var(--tw-status-ok)) 14%, transparent);
+  color: rgb(var(--tw-status-ok));
+}
+
+.al-tag-warn {
+  background-color: color-mix(in srgb, rgb(var(--tw-status-warn)) 15%, transparent);
+  color: rgb(var(--tw-status-warn));
+}
+
+.al-tag-error {
+  background-color: color-mix(in srgb, rgb(var(--tw-status-error)) 14%, transparent);
+  color: rgb(var(--tw-status-error));
+}
+
+.al-tag-info {
+  background-color: color-mix(in srgb, rgb(var(--tw-status-info)) 14%, transparent);
+  color: rgb(var(--tw-status-info));
+}
+
+.al-tag-muted {
+  background-color: color-mix(in srgb, var(--text-muted) 12%, transparent);
+  color: var(--text-muted);
+}
+
+.al-progress-track {
+  background-color: color-mix(in srgb, var(--text-muted) 16%, transparent);
+}
+
+.al-kpi-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.al-analytics-grid,
+.al-workqueue-grid,
+.al-modules-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+@container al-canvas (min-width: 460px) {
+  .al-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container al-canvas (min-width: 540px) {
+  .al-modules-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container al-canvas (min-width: 760px) {
+  .al-kpi-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@container al-canvas (min-width: 780px) {
+  .al-analytics-grid {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+    gap: 16px;
+  }
+
+  .al-workqueue-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+}
+
+@container al-canvas (min-width: 860px) {
+  .al-modules-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

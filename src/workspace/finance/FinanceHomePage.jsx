@@ -1577,13 +1577,13 @@ export default function FinanceHomePage() {
           <Link
             to={
               detectedWorkspace
-                ? `/collaboration/${detectedWorkspace}/finance/accounting/expenses`
-                : '/collaboration/finance/accounting/expenses'
+                ? `/collaboration/${detectedWorkspace}/finance/synolic-in`
+                : '/collaboration/finance/synolic-in'
             }
             className="h-7 px-2.5 rounded-md text-xs font-medium inline-flex items-center gap-1"
             style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
           >
-            <span>Indian Books (Synolic.in)</span>
+            <span>CloudBaud India (Synolic.in)</span>
           </Link>
         </div>
       </div>

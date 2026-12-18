@@ -17,7 +17,16 @@ export function notifyWsrListUpdated(detail = {}) {
     window.dispatchEvent(new CustomEvent(WSR_LIST_UPDATED_EVENT, { detail }));
   }
 }
+
+export const BACKLOG_EPICS_UPDATED_EVENT = 'synolic:backlog_epics_updated';
+
+export function notifyBacklogEpicsUpdated(detail = {}) {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(BACKLOG_EPICS_UPDATED_EVENT, { detail }));
+  }
+}
 export const TOPBAR_BRAND_SCREEN_SLUG = 'component-topbar-brand';
+export const TIER2_L2_BAR_SCREEN_SLUG = 'component-tier2-l2-bar';
 export const DEFAULT_TOPBAR_SEARCH_SPEC = {
   widthPx: 220,
   heightPx: 32,
@@ -28,6 +37,91 @@ export const DEFAULT_TOPBAR_SEARCH_SPEC = {
   marginLeftPx: 4,
   visible: true,
 };
+
+const EMPTY_TIER2_L2_BAR_SPEC = Object.freeze({
+  loaded: false,
+  heightPx: null,
+  enabled: false,
+  mode: null,
+  allowedRoles: [],
+  allowCrossAlign: false,
+  allowExternalPortals: false,
+  allowIsolatedWorkspaces: false,
+  allowCompactDesktop: false,
+  allowSettingsL2: false,
+  showGripHandle: false,
+  showDropIndicator: false,
+  showDragGhost: false,
+  dragThresholdPx: 0,
+  autoScrollEdgePx: 0,
+  autoScrollStepPx: 0,
+  rightZoneThresholdPx: 0,
+  clickSuppressMs: 0,
+  indicatorWidthPx: 0,
+  indicatorInsetYPx: 0,
+  reorderTooltip: '',
+  settingsCategoryReorderTooltip: '',
+});
+
+function nonNegNumberOrZero(val) {
+  const num = Number(val);
+  return Number.isFinite(num) && num >= 0 ? num : 0;
+}
+
+/**
+ * Extracts Tier 2 L2 bar & mouse-reorder configuration strictly from the Supabase
+ * `component-tier2-l2-bar` screen entity (zero hardcoded enablement or roles).
+ */
+export function extractTier2L2BarSpec(screen) {
+  if (!screen || typeof screen !== 'object') {
+    return { ...EMPTY_TIER2_L2_BAR_SPEC, allowedRoles: [] };
+  }
+  const controls = Array.isArray(screen.controls) ? screen.controls : [];
+  const ctrl =
+    controls.find((c) => c?.id === 't2_l2_nav') ||
+    controls.find((c) => c?.kind === 'nav_bar') ||
+    null;
+  const ctrlProps = ctrl?.props && typeof ctrl.props === 'object' ? ctrl.props : {};
+  const reorderOverrides =
+    screen.reorder && typeof screen.reorder === 'object' ? screen.reorder : {};
+  const merged = { ...ctrlProps, ...reorderOverrides };
+
+  const rawHeight = Number(screen.heightPx);
+  const heightPx = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : null;
+  const rawMode = merged.mode ?? merged.reorderMode;
+  const mode = typeof rawMode === 'string' && rawMode.trim() ? rawMode.trim().toLowerCase() : null;
+  const allowedRoles = Array.isArray(merged.allowedRoles)
+    ? [...new Set(merged.allowedRoles.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean))]
+    : [];
+
+  return {
+    loaded: true,
+    heightPx,
+    enabled: Boolean(merged.enabled ?? merged.reorderEnabled),
+    mode,
+    allowedRoles,
+    allowCrossAlign: Boolean(merged.allowCrossAlign),
+    allowExternalPortals: Boolean(merged.allowExternalPortals),
+    allowIsolatedWorkspaces: Boolean(merged.allowIsolatedWorkspaces),
+    allowCompactDesktop: Boolean(merged.allowCompactDesktop),
+    allowSettingsL2: Boolean(merged.allowSettingsL2),
+    showGripHandle: Boolean(merged.showGripHandle),
+    showDropIndicator: Boolean(merged.showDropIndicator),
+    showDragGhost: Boolean(merged.showDragGhost),
+    dragThresholdPx: nonNegNumberOrZero(merged.dragThresholdPx),
+    autoScrollEdgePx: nonNegNumberOrZero(merged.autoScrollEdgePx),
+    autoScrollStepPx: nonNegNumberOrZero(merged.autoScrollStepPx),
+    rightZoneThresholdPx: nonNegNumberOrZero(merged.rightZoneThresholdPx),
+    clickSuppressMs: nonNegNumberOrZero(merged.clickSuppressMs),
+    indicatorWidthPx: nonNegNumberOrZero(merged.indicatorWidthPx),
+    indicatorInsetYPx: nonNegNumberOrZero(merged.indicatorInsetYPx),
+    reorderTooltip: typeof merged.reorderTooltip === 'string' ? merged.reorderTooltip : '',
+    settingsCategoryReorderTooltip:
+      typeof merged.settingsCategoryReorderTooltip === 'string'
+        ? merged.settingsCategoryReorderTooltip
+        : '',
+  };
+}
 
 function clampInt(val, min, max, fallback) {
   const num = Number(val);
@@ -100,10 +194,10 @@ function ensureNavCacheListeners() {
 
 ensureNavCacheListeners();
 
-export function notifyNavUpdated() {
+export function notifyNavUpdated(detail = {}) {
   invalidateNavCache();
   if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent(NAV_UPDATED_EVENT));
+    window.dispatchEvent(new CustomEvent(NAV_UPDATED_EVENT, { detail }));
   }
 }
 
@@ -274,10 +368,28 @@ const PINNED_NAV_ROWS = [
   },
 ];
 
-function ensurePinnedNavRows(rows) {
-  const list = Array.isArray(rows) ? [...rows] : [];
+const PIPELINE_INBOX_NAV_KEYS = new Set([
+  'l4_inbox_prospects',
+  'l4_inbox_qualify',
+  'l4_inbox_develop',
+  'l4_inbox_solution',
+  'l4_inbox_proof',
+  'l4_inbox_applied',
+  'l4_inbox_rejected',
+]);
+
+function ensurePinnedNavRows(rows, workspaceSlug = null) {
+  const wsLower = String(workspaceSlug || '').trim().toLowerCase();
   const keyOf = (r) => String(r?.data?.nav_key || r?.slug || '');
+  const list = (Array.isArray(rows) ? rows : []).filter((r) => {
+    if (!wsLower) return true;
+    const k = keyOf(r);
+    if (!PIPELINE_INBOX_NAV_KEYS.has(k)) return true;
+    const rowWs = String(r?.data?.workspace_slug || '').trim().toLowerCase();
+    return rowWs === wsLower;
+  });
   for (const pinned of PINNED_NAV_ROWS) {
+    if (wsLower && PIPELINE_INBOX_NAV_KEYS.has(pinned.data.nav_key)) continue;
     const idx = list.findIndex((r) => keyOf(r) === pinned.data.nav_key);
     if (idx === -1) {
       list.push(pinned);
@@ -299,7 +411,7 @@ function ensurePinnedNavRows(rows) {
 }
 
 function normalizeNavRows(rows, { pin = true, workspaceSlug = null } = {}) {
-  const list = pin ? ensurePinnedNavRows(rows) : Array.isArray(rows) ? rows : [];
+  const list = pin ? ensurePinnedNavRows(rows, workspaceSlug) : Array.isArray(rows) ? rows : [];
   const byNavKey = new Map();
   for (const r of list) {
     const key = String(r?.data?.nav_key || r?.slug || '');
@@ -347,7 +459,7 @@ async function getBearerToken() {
 }
 
 const RESERVED_COLLAB_SEGMENTS = new Set([
-  'home', 'engineering', 'curriculum', 'finance', 'sales-marketing', 'operations',
+  'app', 'home', 'engineering', 'curriculum', 'finance', 'sales-marketing', 'operations',
   'settings', 'inbox', 'calendar', 'directory', 'people', 'teams', 'consulting', 'sites',
 ]);
 
@@ -367,7 +479,15 @@ export function detectWorkspaceFromPath(pathname) {
 export async function readNavContext({ includeAll = false, workspaceSlug = null, forceRefresh = false } = {}) {
   const token = await getBearerToken();
   if (!token) {
-    return { items: [], user: null, source: 'unauthenticated', topbarScreen: null, mobileShellScreen: null };
+    return {
+      items: [],
+      user: null,
+      source: 'unauthenticated',
+      topbarScreen: null,
+      mobileShellScreen: null,
+      tier2L2Screen: null,
+      screens: null,
+    };
   }
 
   const urlWs = includeAll ? null : (workspaceSlug || detectWorkspaceFromPath());
@@ -417,8 +537,11 @@ export async function readNavContext({ includeAll = false, workspaceSlug = null,
         error: json?.error || `HTTP ${res.status}`,
         navMode: json?.navMode || 'inherit',
         navAppSlug: json?.navAppSlug || null,
+        targetDomain: json?.targetDomain || null,
         topbarScreen: null,
         mobileShellScreen: null,
+        tier2L2Screen: null,
+        screens: null,
       };
     }
 
@@ -432,11 +555,14 @@ export async function readNavContext({ includeAll = false, workspaceSlug = null,
       workspaceTargetRole: json.workspaceTargetRole || null,
       topbarScreen: json.topbarScreen || null,
       mobileShellScreen: json.mobileShellScreen || null,
+      tier2L2Screen: json.tier2L2Screen || json.screens?.[TIER2_L2_BAR_SCREEN_SLUG] || null,
+      screens: json.screens || null,
       source: json.source || 'saas.entities',
       status: res.status,
       code: null,
       navMode: json.navMode || 'inherit',
       navAppSlug: json.navAppSlug || null,
+      targetDomain: json.targetDomain || null,
     };
 
     if (startGen === navCacheGeneration) {
@@ -714,35 +840,124 @@ export function computeReorderedSiblings(siblings, sourceId, targetId, placement
     ? sortedRanks
     : nextSiblings.map((_, idx) => (idx + 1) * 10);
 
-  const updates = nextSiblings.map((item, idx) => {
-    const rank = targetRanks[idx];
-    const idStr = String(item.id);
-    const base = {
-      id: idStr,
-      nav_key: item.nav_key || item.slug || null,
-      rank,
-      sort_order: rank,
-    };
-    if (idStr.startsWith('pinned:')) {
-      return {
-        ...base,
-        label: item.label || item.name || item.slug || '',
-        slug: item.slug || item.nav_key || '',
-        level: Number(item.level ?? 4),
-        parent_id: item.parent_id || null,
-        landing_page: item.landing_page || item.data?.landing_page || item.href || null,
-        roles: Array.isArray(item.roles) ? item.roles : [],
-        data: item.data && typeof item.data === 'object' ? item.data : {},
-      };
-    }
-    return base;
-  });
+  const updates = nextSiblings.map((item, idx) => buildReorderUpdateEntry(item, targetRanks[idx]));
 
   return { changed: true, nextSiblings, updates };
 }
 
+function buildReorderUpdateEntry(item, rank, extra = null) {
+  const idStr = String(item.id);
+  const base = {
+    id: idStr,
+    nav_key: item.nav_key || item.slug || null,
+    rank,
+    sort_order: rank,
+    ...(extra || {}),
+  };
+  if (idStr.startsWith('pinned:')) {
+    return {
+      ...base,
+      label: item.label || item.name || item.slug || '',
+      slug: item.slug || item.nav_key || '',
+      level: Number(item.level ?? 4),
+      parent_id: item.parent_id || null,
+      landing_page: item.landing_page || item.data?.landing_page || item.href || null,
+      roles: Array.isArray(item.roles) ? item.roles : [],
+      data: item.data && typeof item.data === 'object' ? item.data : {},
+    };
+  }
+  return base;
+}
+
 /**
- * Immutably applies reordered rank values onto a flat navItems list and re-sorts it.
+ * Pure helper to reorder internal L2 tabs across both left-aligned and right-aligned zones.
+ * Preserves strictly increasing rank slots when possible and updates `l2_align` (`'right'` vs `null`).
+ */
+export function computeReorderedL2Groups({
+  leftItems = [],
+  rightItems = [],
+  sourceId,
+  targetZone = 'left',
+  targetId = null,
+  placement = 'after',
+}) {
+  const left = Array.isArray(leftItems) ? [...leftItems] : [];
+  const right = Array.isArray(rightItems) ? [...rightItems] : [];
+  const srcKey = String(sourceId ?? '');
+  const tgtKey = targetId !== null && targetId !== undefined ? String(targetId) : '';
+  const zone = targetZone === 'right' ? 'right' : 'left';
+  if (!srcKey || (tgtKey && srcKey === tgtKey)) {
+    return { changed: false, nextLeft: left, nextRight: right, updates: [] };
+  }
+
+  let moved = null;
+  const nextLeft = [];
+  for (const item of left) {
+    if (String(item?.id) === srcKey && !moved) {
+      moved = item;
+    } else {
+      nextLeft.push(item);
+    }
+  }
+  const nextRight = [];
+  for (const item of right) {
+    if (String(item?.id) === srcKey && !moved) {
+      moved = item;
+    } else {
+      nextRight.push(item);
+    }
+  }
+  if (!moved) {
+    return { changed: false, nextLeft: left, nextRight: right, updates: [] };
+  }
+
+  const destList = zone === 'right' ? nextRight : nextLeft;
+  if (tgtKey) {
+    const tgtIdx = destList.findIndex((item) => String(item?.id) === tgtKey);
+    if (tgtIdx === -1) {
+      return { changed: false, nextLeft: left, nextRight: right, updates: [] };
+    }
+    const insertIdx = placement === 'before' ? tgtIdx : tgtIdx + 1;
+    destList.splice(insertIdx, 0, moved);
+  } else if (placement === 'before') {
+    destList.unshift(moved);
+  } else {
+    destList.push(moved);
+  }
+
+  const prevLeftKey = left.map((x) => String(x?.id)).join(',');
+  const prevRightKey = right.map((x) => String(x?.id)).join(',');
+  const nextLeftKey = nextLeft.map((x) => String(x?.id)).join(',');
+  const nextRightKey = nextRight.map((x) => String(x?.id)).join(',');
+  if (prevLeftKey === nextLeftKey && prevRightKey === nextRightKey) {
+    return { changed: false, nextLeft: left, nextRight: right, updates: [] };
+  }
+
+  const combined = [...nextLeft, ...nextRight];
+  const rawRanks = [...left, ...right]
+    .map((item) => Number(item?.rank ?? item?.sort_order ?? item?.data?.rank ?? item?.data?.sort_order))
+    .filter((n) => Number.isFinite(n));
+  const sortedRanks = [...rawRanks].sort((a, b) => a - b);
+  const strictlyIncreasing =
+    sortedRanks.length === combined.length &&
+    sortedRanks.every((val, idx) => idx === 0 || val > sortedRanks[idx - 1]);
+
+  const targetRanks = strictlyIncreasing
+    ? sortedRanks
+    : combined.map((_, idx) => (idx + 1) * 10);
+
+  const updates = [
+    ...nextLeft.map((item, idx) => buildReorderUpdateEntry(item, targetRanks[idx], { l2_align: null })),
+    ...nextRight.map((item, idx) =>
+      buildReorderUpdateEntry(item, targetRanks[nextLeft.length + idx], { l2_align: 'right' })
+    ),
+  ];
+
+  return { changed: true, nextLeft, nextRight, updates };
+}
+
+/**
+ * Immutably applies reordered rank values (and optional l2_align) onto a flat navItems list and re-sorts it.
  */
 export function applyReorderedRanksToNavList(navItems, updates) {
   if (!Array.isArray(navItems) || !Array.isArray(updates) || updates.length === 0) {
@@ -761,15 +976,28 @@ export function applyReorderedRanksToNavList(navItems, updates) {
         (item?.nav_key ? byNavKey.get(String(item.nav_key)) : undefined);
       if (!upd) return item;
       const nextRank = Number(upd.rank);
+      const hasAlign = Object.prototype.hasOwnProperty.call(upd, 'l2_align');
+      const nextAlign = hasAlign ? (upd.l2_align === 'right' ? 'right' : null) : item.l2_align;
+      const nextData = {
+        ...(item.data || {}),
+        rank: nextRank,
+        sort_order: nextRank,
+      };
+      if (hasAlign) {
+        if (nextAlign === 'right') {
+          nextData.l2_align = 'right';
+          delete nextData.align;
+        } else {
+          delete nextData.l2_align;
+          delete nextData.align;
+        }
+      }
       return {
         ...item,
         rank: nextRank,
         sort_order: nextRank,
-        data: {
-          ...(item.data || {}),
-          rank: nextRank,
-          sort_order: nextRank,
-        },
+        ...(hasAlign ? { l2_align: nextAlign } : {}),
+        data: nextData,
       };
     })
     .sort(
@@ -783,24 +1011,35 @@ export function applyReorderedRanksToNavList(navItems, updates) {
 /**
  * Persists a batch of reordered nav_item ranks to Spoke saas.entities via PATCH /api/nav.
  */
-export async function reorderNavItems({ level = null, parent_id = null, items = [], notify = true } = {}) {
+export async function reorderNavItems({
+  level = null,
+  parent_id = null,
+  items = [],
+  notify = true,
+  workspaceSlug = null,
+  appSlug = null,
+} = {}) {
   const token = await getBearerToken();
   if (!token) throw new Error('Hub session required to reorder navigation.');
   if (!Array.isArray(items) || items.length === 0) {
     return { ok: true, updated: 0, items: [] };
   }
 
+  const cleanWs = workspaceSlug ? String(workspaceSlug).trim().toLowerCase() : null;
+  const cleanApp = appSlug ? String(appSlug).trim().toLowerCase() : null;
   const res = await fetch('/api/nav', {
     method: 'PATCH',
     credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
+      ...(cleanWs ? { 'X-Synolic-Workspace': cleanWs } : {}),
     },
     body: JSON.stringify({
       action: 'reorder',
       level,
       parent_id,
+      ...(cleanApp ? { app_slug: cleanApp } : {}),
       items,
     }),
   });
@@ -809,7 +1048,9 @@ export async function reorderNavItems({ level = null, parent_id = null, items = 
     throw new Error(json?.error || `HTTP ${res.status}`);
   }
   invalidateNavCache();
-  if (notify) {
+  if (notify === 'external') {
+    notifyNavUpdated({ source: 'shell_optimistic_reorder' });
+  } else if (notify) {
     notifyNavUpdated();
   }
   return json;
@@ -818,17 +1059,22 @@ export async function reorderNavItems({ level = null, parent_id = null, items = 
 /**
  * Reads active Spoke saas.entities rows of a given entity_type via /api/entities.
  */
-export async function readEntities(entityType, { limit = 200 } = {}) {
+export async function readEntities(entityType, { limit = 200, workspaceSlug = null } = {}) {
   const token = await getBearerToken();
   if (!token) {
     return { ok: false, items: [], error: 'Hub session required to read Spoke entities.' };
   }
+  const cleanWs = workspaceSlug ? String(workspaceSlug).trim().toLowerCase() : '';
   const qs = new URLSearchParams({
     entity_type: String(entityType || '').trim(),
     limit: String(limit),
   });
+  if (cleanWs) qs.set('workspace', cleanWs);
   const res = await fetch(`/api/entities?${qs.toString()}`, {
-    headers: { Authorization: `Bearer ${token}` },
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(cleanWs ? { 'X-Synolic-Workspace': cleanWs } : {}),
+    },
     credentials: 'omit',
     cache: 'no-store',
   });

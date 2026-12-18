@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LoginScreen, LOGIN_SCREEN_HUB_POLICY_TYPE } from 'synolic.core/auth';
 import { AutoFitSection } from 'synolic.core/blueprints';
@@ -27,21 +27,54 @@ const CLOUDBAUD_LOGIN_SPEC = {
   },
 };
 
+const POST_LOGIN_NEXT_KEY = 'synolic_post_login_next';
+
+function isSafeRelativeNext(raw) {
+  return (
+    typeof raw === 'string' &&
+    raw.startsWith('/') &&
+    !raw.startsWith('//') &&
+    !raw.toLowerCase().startsWith('/login')
+  );
+}
+
 function resolvePostLoginPath() {
   if (typeof window === 'undefined') return '/collaboration';
   const rawNext = new URLSearchParams(window.location.search).get('next') || '';
-  if (
-    rawNext.startsWith('/') &&
-    !rawNext.startsWith('//') &&
-    !rawNext.toLowerCase().startsWith('/login')
-  ) {
+  if (isSafeRelativeNext(rawNext)) {
+    try {
+      sessionStorage.removeItem(POST_LOGIN_NEXT_KEY);
+    } catch {
+      // Ignore storage access errors
+    }
     return rawNext;
+  }
+  try {
+    const stored = sessionStorage.getItem(POST_LOGIN_NEXT_KEY) || '';
+    if (isSafeRelativeNext(stored)) {
+      sessionStorage.removeItem(POST_LOGIN_NEXT_KEY);
+      return stored;
+    }
+  } catch {
+    // Ignore storage access errors
   }
   return '/collaboration';
 }
 
 export default function LoginPage() {
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const rawNext = new URLSearchParams(window.location.search).get('next') || '';
+    if (isSafeRelativeNext(rawNext)) {
+      try {
+        sessionStorage.setItem(POST_LOGIN_NEXT_KEY, rawNext);
+      } catch {
+        // Ignore storage access errors
+      }
+    }
+  }, []);
 
   const loadSpec = useCallback(async () => {
     const { data, error } = await supabaseHub

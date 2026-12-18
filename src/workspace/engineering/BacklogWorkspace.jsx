@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight,
   Bug,
@@ -16,14 +16,21 @@ import {
   X,
 } from 'lucide-react';
 import {
+  L4_COUNTS_EVENT,
   createEntity,
   detectWorkspaceFromPath,
+  notifyBacklogEpicsUpdated,
   readAggregatedBacklog,
   readBacklogFederationStatus,
   readEntities,
   triggerSdpBacklogSync,
   updateEntity,
 } from '@/shared/lib/synolicPrimitives';
+import {
+  buildBacklogEpicCatalog,
+  normalizeItemEpicSlug,
+  normalizeWorkItemStatus,
+} from '@/shared/lib/backlogEpics';
 import SprintKanbanBoard from './SprintKanbanBoard';
 
 const WORK_ITEM_TYPES = ['Story', 'Task', 'Bug', 'Chore'];
@@ -62,6 +69,43 @@ const WORK_ITEM_STATUSES = [
   { value: 'blocked', label: 'Blocked' },
   { value: 'done', label: 'Done' },
 ];
+const STATUS_META = {
+  all: {
+    label: 'All',
+    dot: 'var(--text-muted)',
+    bg: 'var(--bg-secondary)',
+    color: 'var(--text-primary)',
+    border: 'var(--border)',
+  },
+  ready: {
+    label: 'Ready',
+    dot: 'var(--text-muted)',
+    bg: 'var(--bg-secondary)',
+    color: 'var(--text-secondary)',
+    border: 'var(--border)',
+  },
+  in_progress: {
+    label: 'In Progress',
+    dot: 'var(--accent)',
+    bg: 'var(--accent-soft)',
+    color: 'var(--accent)',
+    border: 'var(--accent)',
+  },
+  blocked: {
+    label: 'Blocked',
+    dot: 'var(--status-error)',
+    bg: 'color-mix(in srgb, var(--status-error) 12%, var(--bg-surface))',
+    color: 'var(--status-error)',
+    border: 'var(--status-error)',
+  },
+  done: {
+    label: 'Done',
+    dot: 'var(--status-ok)',
+    bg: 'color-mix(in srgb, var(--status-ok) 12%, var(--bg-surface))',
+    color: 'var(--status-ok)',
+    border: 'var(--status-ok)',
+  },
+};
 const SPRINT_STATUSES = [
   { value: 'active', label: 'Active Sprint' },
   { value: 'upcoming', label: 'Upcoming' },
@@ -104,7 +148,9 @@ function CopyableError({ message, onDismiss }) {
       await navigator.clipboard.writeText(message);
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
-    } catch {}
+    } catch {
+      /* clipboard unavailable */
+    }
   };
   return (
     <div
@@ -164,6 +210,8 @@ function DetailRow({ label, value }) {
 }
 
 export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug = null }) {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const effectiveWorkspaceSlug = useMemo(
     () => (workspaceSlug ? String(workspaceSlug).trim().toLowerCase() : detectWorkspaceFromPath(pathname)),
     [workspaceSlug, pathname]
@@ -174,9 +222,44 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     [pathname, activeNode]
   );
 
+  const selectedEpicSlug = String(searchParams.get('epic') || '').trim().toLowerCase();
+
+  const activeStatusFilter = useMemo(() => {
+    if (section !== 'items') return 'all';
+    const q = searchParams.get('status');
+    if (q) {
+      const norm = String(q).trim().toLowerCase().replace(/-/g, '_');
+      if (['ready', 'in_progress', 'blocked', 'done'].includes(norm)) return norm;
+      return 'all';
+    }
+    if (filter === 'ready') return 'ready';
+    if (filter === 'in-progress') return 'in_progress';
+    if (filter === 'blocked') return 'blocked';
+    if (filter === 'done') return 'done';
+    return 'all';
+  }, [section, searchParams, filter]);
+
+  const handleStatusFilterChange = useCallback(
+    (nextStatus) => {
+      const clean = String(nextStatus || 'all').trim().toLowerCase().replace(/-/g, '_');
+      const nextParams = new URLSearchParams(searchParams);
+      if (clean === 'all') nextParams.delete('status');
+      else nextParams.set('status', clean);
+      const basePath = String(pathname || '').replace(/\/(ready|in-progress|blocked|done)\/?$/i, '');
+      if (basePath !== String(pathname || '')) {
+        const qs = nextParams.toString();
+        navigate(qs ? `${basePath}?${qs}` : basePath);
+        return;
+      }
+      setSearchParams(nextParams);
+    },
+    [searchParams, setSearchParams, pathname, navigate]
+  );
+
   const [workItems, setWorkItems] = useState([]);
   const [sprints, setSprints] = useState([]);
   const [epics, setEpics] = useState([]);
+  const [c6951Milestones, setC6951Milestones] = useState([]);
   const [milestones, setMilestones] = useState([]);
   const [workspaces, setWorkspaces] = useState([]);
   const [aggSummary, setAggSummary] = useState(null);
@@ -193,13 +276,8 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   const [showCreateForm, setShowCreateForm] = useState(false);
 
   useEffect(() => {
-    if (section !== 'sprints') setOpenSprintId(null);
-  }, [section]);
-
-  const openSprint = useMemo(
-    () => (section === 'sprints' && openSprintId ? sprints.find((s) => s.id === openSprintId) || null : null),
-    [section, openSprintId, sprints]
-  );
+    setOpenSprintId(null);
+  }, [section, filter, effectiveWorkspaceSlug]);
 
   const handleKanbanMoveItem = async (item, nextStatus) => {
     const patch = buildStatusPatch(item, nextStatus);
@@ -218,6 +296,8 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     if (!res?.ok) {
       setLoadError(res?.error || 'Failed to move card');
       await loadAll();
+    } else {
+      notifyBacklogEpicsUpdated();
     }
   };
 
@@ -226,7 +306,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     const res = await createEntity({
       entity_type: 'work_item',
       name: title,
-      status: item_status,
+      status: 'ACTIVE',
       data: {
         kind: 'work_item',
         title,
@@ -245,6 +325,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       return;
     }
     await loadAll();
+    notifyBacklogEpicsUpdated();
   };
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -265,11 +346,16 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   });
 
   useEffect(() => {
+    const prefill =
+      selectedEpicSlug && selectedEpicSlug !== 'all' && selectedEpicSlug !== 'unassigned'
+        ? selectedEpicSlug
+        : '';
     setItemForm((f) => ({
       ...f,
       workspace_slug: effectiveWorkspaceSlug || '',
+      epic_slug: prefill,
     }));
-  }, [effectiveWorkspaceSlug]);
+  }, [effectiveWorkspaceSlug, selectedEpicSlug]);
 
   const [sprintForm, setSprintForm] = useState({
     name: '',
@@ -292,10 +378,11 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     setLoading(true);
     setLoadError('');
     try {
-      const [aggRes, sRes, eRes, mRes, fedRes] = await Promise.all([
+      const [aggRes, sRes, eRes, cRes, mRes, fedRes] = await Promise.all([
         readAggregatedBacklog({ workspaceSlug: effectiveWorkspaceSlug }),
-        readEntities('sprint'),
+        readEntities('sprint', { workspaceSlug: effectiveWorkspaceSlug }),
         readEntities('epic'),
+        readEntities('c6951_milestone'),
         readEntities('milestone'),
         effectiveWorkspaceSlug ? Promise.resolve(null) : readBacklogFederationStatus(),
       ]);
@@ -310,6 +397,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       setAggSummary(aggRes.summary || null);
       setSprints(sRes.items || []);
       setEpics(eRes.items || []);
+      setC6951Milestones(cRes?.ok ? cRes.items || [] : []);
       setMilestones(mRes.items || []);
       setFederationStatus(fedRes?.ok ? fedRes : null);
     } finally {
@@ -357,31 +445,79 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     return [...map.entries()].map(([slug, name]) => ({ slug, name }));
   }, [workspaces, workItems]);
 
-  const visibleRows = useMemo(() => {
-    const matchesFederationFilters = (w) => {
-      if (effectiveWorkspaceSlug) return true;
+  const federationFilteredWorkItems = useMemo(() => {
+    if (effectiveWorkspaceSlug) return workItems;
+    return workItems.filter((w) => {
       const d = w.data || {};
       const origin = d.origin_layer || 'local';
       if (originFilter !== 'all' && origin !== originFilter) return false;
       if (appFilter !== 'all' && String(d.source_app_slug || 'cloudbaud').toLowerCase() !== appFilter) return false;
       if (wsFilter !== 'all' && String(d.source_workspace_slug || '') !== wsFilter) return false;
       return true;
-    };
+    });
+  }, [workItems, effectiveWorkspaceSlug, originFilter, appFilter, wsFilter]);
 
+  const epicCatalog = useMemo(
+    () =>
+      buildBacklogEpicCatalog({
+        epics,
+        c6951Milestones,
+        milestones,
+        workItems: federationFilteredWorkItems,
+        workspaceSlug: effectiveWorkspaceSlug,
+      }),
+    [epics, c6951Milestones, milestones, federationFilteredWorkItems, effectiveWorkspaceSlug]
+  );
+
+  const epicNameBySlug = useMemo(() => {
+    const map = new Map();
+    for (const ep of epicCatalog.catalog) {
+      const s = String(ep.slug || '').trim().toLowerCase();
+      if (s) map.set(s, ep.name || ep.slug);
+    }
+    return map;
+  }, [epicCatalog.catalog]);
+
+  useEffect(() => {
+    if (section !== 'items') return;
+    const counts = {
+      l4_backlog_items_all: epicCatalog.totalCount,
+      l4_backlog_epic_unassigned: epicCatalog.unassignedCount,
+    };
+    for (const ep of epicCatalog.catalog) {
+      const s = String(ep.slug || '').trim().toLowerCase();
+      counts[`l4_backlog_epic_${s}`] = epicCatalog.countsBySlug[s] || 0;
+    }
+    window.dispatchEvent(new CustomEvent(L4_COUNTS_EVENT, { detail: { counts } }));
+  }, [section, epicCatalog]);
+
+  const epicScopedItems = useMemo(() => {
+    if (section !== 'items') return [];
+    if (!selectedEpicSlug || selectedEpicSlug === 'all') return federationFilteredWorkItems;
+    if (selectedEpicSlug === 'unassigned') {
+      return federationFilteredWorkItems.filter((w) => !normalizeItemEpicSlug(w));
+    }
+    return federationFilteredWorkItems.filter((w) => normalizeItemEpicSlug(w) === selectedEpicSlug);
+  }, [section, selectedEpicSlug, federationFilteredWorkItems]);
+
+  const statusCounts = useMemo(() => {
+    const counts = { all: epicScopedItems.length, ready: 0, in_progress: 0, blocked: 0, done: 0 };
+    for (const w of epicScopedItems) {
+      const norm = normalizeWorkItemStatus(w.data?.item_status || w.status);
+      counts[norm] += 1;
+    }
+    return counts;
+  }, [epicScopedItems]);
+
+  const visibleRows = useMemo(() => {
     if (section === 'items') {
-      return workItems.filter((w) => {
-        if (!matchesFederationFilters(w)) return false;
-        const st = String(w.data?.item_status || w.status || 'ready').toLowerCase();
-        if (filter === 'ready') return st === 'ready';
-        if (filter === 'in-progress') return st === 'in_progress' || st === 'in-progress';
-        if (filter === 'blocked') return st === 'blocked';
-        if (filter === 'done') return st === 'done' || st === 'completed';
-        return true;
-      });
+      if (activeStatusFilter === 'all') return epicScopedItems;
+      return epicScopedItems.filter(
+        (w) => normalizeWorkItemStatus(w.data?.item_status || w.status) === activeStatusFilter
+      );
     }
     if (section === 'bugs') {
-      return workItems.filter((w) => {
-        if (!matchesFederationFilters(w)) return false;
+      return federationFilteredWorkItems.filter((w) => {
         if (String(w.data?.item_type || '').toLowerCase() !== 'bug') return false;
         const st = String(w.data?.item_status || w.status || 'ready').toLowerCase();
         const prio = String(w.data?.priority || '').toUpperCase();
@@ -394,6 +530,10 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     if (section === 'sprints') {
       return [...sprints]
         .filter((sp) => {
+          if (effectiveWorkspaceSlug) {
+            const spWs = String(sp.data?.workspace_slug || '').trim().toLowerCase();
+            if (spWs && spWs !== effectiveWorkspaceSlug) return false;
+          }
           const st = String(sp.data?.sprint_status || sp.status || 'active').toLowerCase();
           if (filter === 'active') return st === 'active';
           if (filter === 'upcoming') return st === 'upcoming' || st === 'planned';
@@ -413,7 +553,37 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       if (filter === 'active') return st !== 'completed' && st !== 'done';
       return true;
     });
-  }, [section, filter, workItems, sprints, combinedEpicsAndMilestones, effectiveWorkspaceSlug, originFilter, appFilter, wsFilter]);
+  }, [section, filter, activeStatusFilter, epicScopedItems, federationFilteredWorkItems, sprints, combinedEpicsAndMilestones, effectiveWorkspaceSlug]);
+
+  const openSprint = useMemo(() => {
+    if (section !== 'sprints') return null;
+    if (openSprintId) {
+      const match = visibleRows.find((s) => s.id === openSprintId);
+      if (match) return match;
+    }
+    if (filter === 'active') {
+      return visibleRows[0] || null;
+    }
+    return null;
+  }, [section, filter, openSprintId, visibleRows]);
+
+  const openSprintItemCount = useMemo(() => {
+    if (!openSprint) return 0;
+    const slug = String(openSprint.slug || '').toLowerCase();
+    const name = String(openSprint.name || '').toLowerCase();
+    return workItems.filter((w) => {
+      const ws = String(w.data?.sprint_slug || w.data?.sprint_name || '').toLowerCase();
+      return ws && (ws === slug || ws === name);
+    }).length;
+  }, [openSprint, workItems]);
+
+  const handleCloseSprintBoard = useCallback(() => {
+    if (filter === 'active' && /\/active\/?$/i.test(String(pathname || ''))) {
+      navigate(String(pathname).replace(/\/active\/?$/i, ''));
+      return;
+    }
+    setOpenSprintId(null);
+  }, [filter, pathname, navigate]);
 
   useEffect(() => {
     if (visibleRows.length === 0) {
@@ -485,6 +655,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
             end_date: sprintForm.end_date || null,
             cadence: String(sprintForm.cadence || '').trim() || '2-week Wed–Tue',
             goal: String(sprintForm.goal || '').trim() || null,
+            ...(effectiveWorkspaceSlug ? { workspace_slug: effectiveWorkspaceSlug } : {}),
           },
         });
       } else {
@@ -513,6 +684,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
         return;
       }
       await loadAll();
+      notifyBacklogEpicsUpdated();
       if (res.item?.id) setSelectedId(res.item.id);
       setShowCreateForm(false);
       const syncMsg =
@@ -571,6 +743,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
         return;
       }
       await loadAll();
+      notifyBacklogEpicsUpdated();
       setSavedBanner(
         res.sdpSync?.status === 'synced'
           ? 'Updated & synced to SDP'
@@ -614,6 +787,17 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
               <h1 className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                 Backlog · {sectionMeta.label}
               </h1>
+              {section === 'items' && selectedEpicSlug && selectedEpicSlug !== 'all' && (
+                <span
+                  className="px-2 py-0.5 rounded-full text-xs font-medium truncate max-w-[260px]"
+                  style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                  title={selectedEpicSlug === 'unassigned' ? 'Unassigned' : (epicNameBySlug.get(selectedEpicSlug) || selectedEpicSlug)}
+                >
+                  {selectedEpicSlug === 'unassigned'
+                    ? 'Unassigned'
+                    : (epicNameBySlug.get(selectedEpicSlug) || selectedEpicSlug)}
+                </span>
+              )}
               {savedBanner && (
                 <span
                   className="px-1.5 py-0.5 rounded text-xs font-mono"
@@ -629,11 +813,49 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
           </div>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {section === 'items' && (
+            <div
+              className="px-2.5 py-0.5 rounded-full border inline-flex items-center gap-1.5 text-xs font-medium"
+              style={{
+                background: STATUS_META[activeStatusFilter].bg,
+                borderColor: STATUS_META[activeStatusFilter].border,
+                color: STATUS_META[activeStatusFilter].color,
+              }}
+            >
+              <span
+                className="w-1.5 h-1.5 rounded-full shrink-0"
+                style={{ background: STATUS_META[activeStatusFilter].dot }}
+              />
+              <select
+                aria-label="Filter by status"
+                value={activeStatusFilter}
+                onChange={(e) => handleStatusFilterChange(e.target.value)}
+                className="bg-transparent border-0 outline-none text-xs font-medium cursor-pointer pr-1"
+                style={{ color: 'inherit' }}
+              >
+                <option value="all" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
+                  Status: All ({statusCounts.all})
+                </option>
+                <option value="ready" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
+                  Status: Ready ({statusCounts.ready})
+                </option>
+                <option value="in_progress" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
+                  Status: In Progress ({statusCounts.in_progress})
+                </option>
+                <option value="blocked" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
+                  Status: Blocked ({statusCounts.blocked})
+                </option>
+                <option value="done" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
+                  Status: Done ({statusCounts.done})
+                </option>
+              </select>
+            </div>
+          )}
           <span
             className="px-2 py-0.5 rounded text-xs font-mono"
             style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
           >
-            {visibleRows.length.toLocaleString()} items
+            {openSprint ? `${openSprintItemCount.toLocaleString()} cards` : `${visibleRows.length.toLocaleString()} items`}
           </span>
           <button
             type="button"
@@ -894,9 +1116,9 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                   style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                 >
                   <option value="">None</option>
-                  {combinedEpicsAndMilestones.map((em) => (
+                  {epicCatalog.catalog.map((em) => (
                     <option key={em.id} value={em.slug}>
-                      {em.name}
+                      {em.name || em.slug}
                     </option>
                   ))}
                 </select>
@@ -1160,7 +1382,9 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
         <SprintKanbanBoard
           sprint={openSprint}
           workItems={workItems}
-          onBack={() => setOpenSprintId(null)}
+          availableSprints={filter === 'active' ? visibleRows : []}
+          onSelectSprint={(id) => setOpenSprintId(id)}
+          onBack={handleCloseSprintBoard}
           onMoveItem={handleKanbanMoveItem}
           onCreateItem={handleKanbanCreateItem}
         />
@@ -1279,12 +1503,36 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                           {rd.story_points} pts
                         </span>
                       )}
-                      <span
-                        className="px-1.5 py-0.5 rounded font-mono"
-                        style={{ background: 'var(--bg-secondary)', color: 'var(--text-muted)' }}
-                      >
-                        {statusText}
-                      </span>
+                      {(() => {
+                        if (isTaskRow) {
+                          const normSt = normalizeWorkItemStatus(statusText);
+                          const stMeta = STATUS_META[normSt] || STATUS_META.ready;
+                          return (
+                            <span
+                              className="px-2 py-0.5 rounded-full border inline-flex items-center gap-1 text-[11px] font-medium"
+                              style={{
+                                background: stMeta.bg,
+                                borderColor: stMeta.border,
+                                color: stMeta.color,
+                              }}
+                            >
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ background: stMeta.dot }}
+                              />
+                              <span>{stMeta.label}</span>
+                            </span>
+                          );
+                        }
+                        return (
+                          <span
+                            className="px-1.5 py-0.5 rounded font-mono"
+                            style={{ background: 'var(--bg-secondary)', color: 'var(--text-muted)' }}
+                          >
+                            {statusText}
+                          </span>
+                        );
+                      })()}
                     </div>
                   </button>
                 );
@@ -1366,7 +1614,15 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                   <div>
                     <DetailRow label="Type" value={selectedRow.data?.item_type} />
                     <DetailRow label="Sprint" value={selectedRow.data?.sprint_slug || 'Backlog'} />
-                    <DetailRow label="Epic / Milestone" value={selectedRow.data?.epic_slug} />
+                    <DetailRow
+                      label="Epic / Milestone"
+                      value={
+                        selectedRow.data?.epic_slug
+                          ? epicNameBySlug.get(String(selectedRow.data.epic_slug).toLowerCase()) ||
+                            selectedRow.data.epic_slug
+                          : null
+                      }
+                    />
                     <DetailRow label="Story Points" value={selectedRow.data?.story_points} />
                     <DetailRow label="Assignee" value={selectedRow.data?.assignee} />
                     <DetailRow label="Description" value={selectedRow.data?.description} />

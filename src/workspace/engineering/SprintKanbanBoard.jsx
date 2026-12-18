@@ -81,6 +81,8 @@ function normalizeStatus(raw) {
 export default function SprintKanbanBoard({
   sprint,
   workItems = [],
+  availableSprints = [],
+  onSelectSprint,
   onBack,
   onMoveItem,
   onCreateItem,
@@ -99,7 +101,7 @@ export default function SprintKanbanBoard({
     const slug = String(sprint?.slug || '').toLowerCase();
     const name = String(sprint?.name || '').toLowerCase();
     return workItems.filter((w) => {
-      const ws = String(w.data?.sprint_slug || '').toLowerCase();
+      const ws = String(w.data?.sprint_slug || w.data?.sprint_name || '').toLowerCase();
       return ws && (ws === slug || ws === name);
     });
   }, [workItems, sprint?.slug, sprint?.name]);
@@ -167,9 +169,25 @@ export default function SprintKanbanBoard({
           </button>
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                {sprint.name || sprint.slug}
-              </h2>
+              {availableSprints.length > 1 ? (
+                <select
+                  aria-label="Active sprint"
+                  value={sprint.id}
+                  onChange={(e) => onSelectSprint?.(e.target.value)}
+                  className="h-7 px-2 rounded border text-xs font-semibold"
+                  style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                >
+                  {availableSprints.map((sp) => (
+                    <option key={sp.id} value={sp.id}>
+                      {sp.name || sp.slug}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <h2 className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                  {sprint.name || sprint.slug}
+                </h2>
+              )}
               {sd.milestone && (
                 <span
                   className="px-1.5 py-0.5 rounded font-mono text-xs font-semibold"
