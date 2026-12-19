@@ -1,10 +1,14 @@
 // Server-side /api/ai/chat endpoint for CloudBaud (Netlify Functions v2 + Vite dev middleware).
-// Powers the Lovable-style Synolic Screen Copilot via `runScreenCopilotLoop` (synolic.core/ai):
-// Qwen calls live tools (`list_screens`, `get_screen`, `update_screen`, `update_nav_item`,
-// `update_list_columns`, `update_theme_config`, `update_bot_name`) against CloudBaud Spoke
-// `saas.entities` with append-only `saas.events` audit trails and live UI refresh.
+// Supports:
+//   - Fast Google Gemini Flash inference (`GEMINI_API_KEY`) for workspace & SC Advisor chat
+//   - Seattle Colleges Continuing Education Advisor mode (`sc-cont-education` / `sc-bootcamp`)
+//     grounded on live Spoke `saas.entities` data (BYOC tracks, C6951, ETPL/WIOA, IT/FERPA)
+//   - Admin-gated Synolic Screen Copilot via `runScreenCopilotLoop` (synolic.core/ai) when
+//     Gemini is not configured and caller holds an admin role.
 //
-// Policies: settings.ai_studio_from_synolic_core, ai.screen_copilot_tools, ui.screens_are_data,
+// Policies: settings.ai_studio_from_synolic_core, ai.screen_copilot_tools,
+// ai.advisor_knowledge_base_rag, ai.knowledge_audience_partitioning,
+// ai.gemini_model_resilience_and_fallback, ui.screens_are_data,
 // only_four_primitives, canonical_plural_primitives, db.no_public_schema,
 // security.api_routes_hub_auth_required, break_glass_boundary.
 
@@ -16,13 +20,30 @@ import {
   detectUserCountryFromHeaders,
   mergeAiSettingsConfig,
   resolveCapabilityRuntime,
-  resolveDefaultBotName,
   resolveEffectiveBotName,
   runScreenCopilotLoop,
 } from 'synolic.core/ai';
+import {
+  ADVISOR_DOC_ENTITY_TYPE,
+  ADVISOR_QA_ENTITY_TYPE,
+  resolveAllowedAudiences,
+  retrieveAdvisorKnowledge,
+} from './_advisorKnowledge.js';
 
 const APP_SLUG = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
 const APP_DOMAIN = String(process.env.APP_DOMAIN || process.env.VITE_APP_DOMAIN || 'cloudbaud.com').trim().toLowerCase();
+const ADMIN_ROLES = new Set(['app_admin', 'sys_admin', 'admin', 'owner', 'super_admin']);
+const SC_ADVISOR_WORKSPACES = new Set(['sc-cont-education', 'sc-bootcamp']);
+
+const SC_ADVISOR_WELCOME =
+  "Hi! I'm Advisor, your Seattle Colleges Continuing Education AI assistant. I'm grounded in the 4 BYOC boot camp tracks, seattle-technical.com courses & labs, and official seattlecolleges.edu / ce.seattlecentral.edu resources. Ask me about programs, tuition, WIOA/ETPL funding, registration, Contract C6951, or IT/FERPA architecture.";
+
+const SC_ADVISOR_QUICK_PROMPTS = [
+  'Compare the 4 BYOC boot camp tracks',
+  'How do WIOA, Worker Retraining & CE registration work?',
+  'What does seattle-technical.com offer for DP-700 & BYOC labs?',
+  'How does the student AI advisor protect FERPA data?',
+];
 
 function getHeader(headers, name) {
   if (!headers) return '';
@@ -60,7 +81,7 @@ function spokeHeaders(spokeKey, extra = {}) {
   };
 }
 
-async function verifyHubCaller(headers, cfg) {
+async function verifyHubCaller(headers, cfg, appSlug = APP_SLUG) {
   const auth = getHeader(headers, 'authorization');
   const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
   if (!token) {
@@ -70,9 +91,22 @@ async function verifyHubCaller(headers, cfg) {
     return { ok: false, status: 503, error: 'Hub auth is not configured on this server.' };
   }
 
-  const userRes = await fetch(`${cfg.hubUrl}/auth/v1/user`, {
-    headers: { apikey: cfg.hubKey, Authorization: `Bearer ${token}` },
-  });
+  const [userRes, rpcRes] = await Promise.all([
+    fetch(`${cfg.hubUrl}/auth/v1/user`, {
+      headers: { apikey: cfg.hubKey, Authorization: `Bearer ${token}` },
+    }),
+    fetch(`${cfg.hubUrl}/rest/v1/rpc/current_roles`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.hubKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Profile': 'udm',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_app_slug: appSlug }),
+    }).catch(() => null),
+  ]);
+
   if (!userRes.ok) {
     return { ok: false, status: 401, error: `Invalid or expired Hub session (HTTP ${userRes.status}).` };
   }
@@ -81,7 +115,29 @@ async function verifyHubCaller(headers, cfg) {
   if (!email) {
     return { ok: false, status: 401, error: 'Hub session user has no email.' };
   }
-  return { ok: true, email, userId: user.id || null };
+
+  let roles = [];
+  if (rpcRes && rpcRes.ok) {
+    try {
+      const parsed = await rpcRes.json();
+      if (Array.isArray(parsed)) {
+        roles = parsed.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean);
+      }
+    } catch {
+      // Fallback below if RPC returned non-JSON
+    }
+  }
+
+  if (roles.length === 0) {
+    if (email === `admin@${APP_DOMAIN}` || (appSlug === 'cloudbaud' && email === 'jish.nath@cloudbaud.com')) {
+      roles = ['app_admin'];
+    } else if (email === 'admin@synolic.tech') {
+      roles = ['sys_admin'];
+    }
+  }
+
+  const isAdmin = roles.some((r) => ADMIN_ROLES.has(r));
+  return { ok: true, email, userId: user.id || null, roles, isAdmin };
 }
 
 async function loadAppAiConfig(cfg, appSlug, botGeoOpts = {}) {
@@ -103,6 +159,383 @@ async function loadAppAiConfig(cfg, appSlug, botGeoOpts = {}) {
   }
 }
 
+async function isWorkspaceMember(cfg, appSlug, caller, wsSlug) {
+  if (!cfg.spokeUrl || !cfg.spokeKey || !wsSlug || (!caller?.email && !caller?.userId)) return false;
+  try {
+    const [acctRes, wsRes] = await Promise.all([
+      fetch(`${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.account&is_active=eq.true&select=id,data`, {
+        headers: spokeHeaders(cfg.spokeKey),
+      }),
+      fetch(`${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&select=id&limit=1`, {
+        headers: spokeHeaders(cfg.spokeKey),
+      }),
+    ]);
+    if (!acctRes.ok || !wsRes.ok) return false;
+    const accts = (await acctRes.json()) || [];
+    const acct = accts.find(
+      (a) =>
+        String(a?.data?.email || '').trim().toLowerCase() === caller.email ||
+        (caller.userId && String(a?.data?.user_id || '') === String(caller.userId))
+    );
+    const ws = ((await wsRes.json()) || [])[0] || null;
+    if (!acct?.id || !ws?.id) return false;
+    const relRes = await fetch(
+      `${cfg.spokeUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(appSlug)}&from_entity_id=eq.${encodeURIComponent(acct.id)}&to_entity_id=eq.${encodeURIComponent(ws.id)}&relationship_type=eq.member_of&is_active=eq.true&select=id&limit=1`,
+      { headers: spokeHeaders(cfg.spokeKey) }
+    );
+    if (!relRes.ok) return false;
+    const rels = (await relRes.json()) || [];
+    return Array.isArray(rels) && rels.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function loadWorkspaceMeta(cfg, appSlug, workspaceSlug) {
+  if (!workspaceSlug || !cfg.spokeUrl || !cfg.spokeKey) return null;
+  try {
+    const url = `${cfg.spokeUrl}/rest/v1/entities?select=id,slug,name,status,data&app_slug=eq.${encodeURIComponent(
+      appSlug
+    )}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(workspaceSlug)}&is_active=eq.true&limit=1`;
+    const res = await fetch(url, { headers: spokeHeaders(cfg.spokeKey), cache: 'no-store' });
+    if (!res.ok) return null;
+    const rows = await res.json();
+    const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+    if (!row) return null;
+    const rawBot = String(row?.data?.bot_name || '').trim();
+    const normalizedBot = rawBot.toLowerCase() === 'advirsor' ? 'Advisor' : rawBot;
+    return {
+      slug: row.slug,
+      name: String(row?.data?.name || row.name || workspaceSlug).trim(),
+      botName: normalizedBot,
+      data: row.data || {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isScRelatedRow(row) {
+  const ws = String(row?.data?.workspace_slug || row?.data?.workspace || '').trim().toLowerCase();
+  if (SC_ADVISOR_WORKSPACES.has(ws)) return true;
+  const slug = String(row?.slug || '').toLowerCase();
+  return /seattle|c6951|sc-|etpl-|track-/.test(slug);
+}
+
+function formatMoney(val) {
+  if (typeof val !== 'number' || Number.isNaN(val)) return '';
+  return `$${val.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
+}
+
+export async function loadAdvisorKnowledgeBase(cfg, appSlug = APP_SLUG) {
+  if (!cfg?.spokeUrl || !cfg?.spokeKey) {
+    return { qaRows: [], docRows: [], stats: { qaCount: 0, docCount: 0, domains: [] } };
+  }
+  try {
+    const types = [ADVISOR_QA_ENTITY_TYPE, ADVISOR_DOC_ENTITY_TYPE].join(',');
+    const url = `${cfg.spokeUrl}/rest/v1/entities?select=entity_type,slug,name,status,data&app_slug=eq.${encodeURIComponent(
+      appSlug
+    )}&is_active=eq.true&entity_type=in.(${types})&limit=300`;
+    const res = await fetch(url, { headers: spokeHeaders(cfg.spokeKey), cache: 'no-store' });
+    if (!res.ok) {
+      return { qaRows: [], docRows: [], stats: { qaCount: 0, docCount: 0, domains: [] } };
+    }
+    const rows = await res.json();
+    if (!Array.isArray(rows)) {
+      return { qaRows: [], docRows: [], stats: { qaCount: 0, docCount: 0, domains: [] } };
+    }
+    const qaRows = rows.filter((r) => r.entity_type === ADVISOR_QA_ENTITY_TYPE);
+    const docRows = rows.filter((r) => r.entity_type === ADVISOR_DOC_ENTITY_TYPE);
+    const domainSet = new Set();
+    for (const r of rows) {
+      const dom = String(r?.data?.source_domain || '').trim();
+      if (dom) domainSet.add(dom);
+    }
+    return {
+      qaRows,
+      docRows,
+      stats: {
+        qaCount: qaRows.length,
+        docCount: docRows.length,
+        domains: Array.from(domainSet).sort(),
+      },
+    };
+  } catch {
+    return { qaRows: [], docRows: [], stats: { qaCount: 0, docCount: 0, domains: [] } };
+  }
+}
+
+export async function loadScAdvisorContext(cfg, appSlug = APP_SLUG, { allowedAudiences } = {}) {
+  if (!cfg?.spokeUrl || !cfg?.spokeKey) return '';
+  const audiences =
+    allowedAudiences instanceof Set
+      ? allowedAudiences
+      : new Set(['public_student', 'staff_leadership', 'internal_c6951']);
+  const allowInternal = audiences.has('internal_c6951');
+  const allowStaff = audiences.has('staff_leadership');
+
+  const types = [
+    'bootcamp_track',
+    ...(allowStaff ? ['c6951_compliance_item', 'c6951_logistics_item', 'work_item', 'workspace_document'] : []),
+    ...(allowInternal ? ['partnership', 'contract', 'billing_schedule', 'c6951_milestone', 'weekly_status_report'] : []),
+  ].join(',');
+
+  try {
+    const url = `${cfg.spokeUrl}/rest/v1/entities?select=entity_type,slug,name,status,data&app_slug=eq.${encodeURIComponent(
+      appSlug
+    )}&is_active=eq.true&entity_type=in.(${types})&limit=120`;
+    const res = await fetch(url, { headers: spokeHeaders(cfg.spokeKey), cache: 'no-store' });
+    if (!res.ok) return '';
+    const allRows = await res.json();
+    if (!Array.isArray(allRows)) return '';
+    const rows = allRows.filter(isScRelatedRow);
+
+    const byType = (type) => rows.filter((r) => r.entity_type === type);
+    const sections = [];
+
+    // 1. Partnership, Contract C6951 & Billing Schedules (internal_c6951 only)
+    if (allowInternal) {
+      const overviewLines = [];
+      for (const r of byType('partnership')) {
+        const d = r.data || {};
+        overviewLines.push(
+          `- **Partnership:** ${r.name} | Program: ${d.program_name || ''} | Platform: ${d.platform_domain || 'seattle-technical.com'} | Target Launch: ${d.target_launch_month || '2027-04'} | Completion Deadline: ${d.completion_deadline || '2027-06-30'} | Sprint Cadence: ${d.sprint_cadence || '2-week sprints'}`
+        );
+      }
+      for (const r of byType('contract')) {
+        const d = r.data || {};
+        overviewLines.push(
+          `- **Contract ${d.contract_number || ''} (${r.status}):** Purchaser: ${d.purchaser || 'Seattle Colleges'} | Contractor: ${d.contractor || 'CloudBaud, LLC'} | Total NTE: ${formatMoney(d.total_nte_usd) || '$158,230'} (Dev Fee NTE: ${formatMoney(d.development_fee_nte_usd) || '$78,230'}, Tuition Revenue Share NTE: ${formatMoney(d.revenue_share_nte_usd) || '$80,000'} at ${d.revenue_share_contractor_pct || 80}%/${d.revenue_share_purchaser_pct || 20}%) | Payment Terms: ${d.payment_terms || ''} | Compliance: ${d.student_data_compliance || 'FERPA; student data owned by Seattle Colleges'}`
+        );
+      }
+      for (const r of byType('billing_schedule')) {
+        const d = r.data || {};
+        overviewLines.push(
+          `- **Billing (${r.name}, ${r.status}):** Cap ${formatMoney(d.total_cap_usd) || ''} | Window: ${d.window || ''} | Trigger: ${d.billing_trigger || ''}`
+        );
+      }
+      if (overviewLines.length > 0) {
+        sections.push(`## 1. Partnership & Contract C6951\n${overviewLines.join('\n')}`);
+      }
+    }
+
+    // 2. Phase 1 BYOC Boot Camp Tracks (public_student)
+    const tracks = byType('bootcamp_track').sort(
+      (a, b) => Number(a.data?.order ?? 99) - Number(b.data?.order ?? 99)
+    );
+    if (tracks.length > 0) {
+      const trackLines = tracks.map((r) => {
+        const d = r.data || {};
+        const modules = Array.isArray(d.modules) ? d.modules.join('; ') : '';
+        return [
+          `### ${d.name || r.name} (${r.slug})`,
+          `- Provider: ${d.provider || 'Seattle Central College, Provider of Record'}`,
+          `- CIP / SOC / Occupation: CIP ${d.cip || '—'} (${d.cip_label || ''}) · SOC ${d.soc || '—'} · ${d.occupation || ''}`,
+          `- Tuition & All-In Cost: Tuition ${formatMoney(d.tuition) || '—'} | All-In ${formatMoney(d.total_all_in) || '—'} | Duration: ${d.duration || '24 weeks / 480 hrs'}`,
+          `- Schedule & Format: ${d.schedule || ''} | Dates: ${d.cohort_dates || `${d.cohort_start_date || ''} – ${d.cohort_end_date || ''}`} | Format: ${d.classroom_format || ''}`,
+          `- Credentials: Microsoft ${d.microsoft_credential || '—'} (voucher ${formatMoney(d.microsoft_voucher_cost) || '—'}) | CompTIA ${d.comptia_credential || '—'} (voucher ${formatMoney(d.comptia_voucher_cost) || '—'})`,
+          d.prerequisites ? `- Prerequisites: ${d.prerequisites}` : '',
+          modules ? `- Modules: ${modules}` : '',
+          d.career_bridge_description ? `- Overview: ${d.career_bridge_description}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n');
+      });
+      sections.push(`## 2. Phase 1 BYOC Boot Camp Tracks\n${trackLines.join('\n\n')}`);
+    }
+
+    // 3. Program Logistics & ETPL Checklist (staff_leadership)
+    if (allowStaff) {
+      const logistics = byType('c6951_logistics_item');
+      if (logistics.length > 0) {
+        const logLines = logistics.map((r) => {
+          const d = r.data || {};
+          return `- [${d.status || r.status}] (${d.category || 'Logistics'}) ${d.title || r.name}${d.schedule_or_location ? ` — ${d.schedule_or_location}` : ''}`;
+        });
+        sections.push(`## 3. Program Logistics\n${logLines.join('\n')}`);
+      }
+
+      const compliance = byType('c6951_compliance_item');
+      if (compliance.length > 0) {
+        const compLines = compliance.map((r) => {
+          const d = r.data || {};
+          return `- [${d.status || r.status}] ${d.title || r.name}${d.due_date ? ` (Due: ${d.due_date})` : ''}`;
+        });
+        sections.push(`## 4. ETPL / WIOA Compliance Checklist\n${compLines.join('\n')}`);
+      }
+    }
+
+    // 5. Milestones, Weekly Status & IT Alignment Docs
+    const mAndDocs = [];
+    if (allowInternal) {
+      const milestones = byType('c6951_milestone').sort(
+        (a, b) => Number(a.data?.order ?? 99) - Number(b.data?.order ?? 99)
+      );
+      for (const r of milestones) {
+        const d = r.data || {};
+        mAndDocs.push(
+          `- **${d.code || r.slug} (${d.status || r.status}):** ${d.title || r.name} | Installment ${d.installment_number || ''}: ${formatMoney(d.installment_amount)}`
+        );
+      }
+      for (const r of byType('weekly_status_report')) {
+        const d = r.data || {};
+        mAndDocs.push(
+          `- **Weekly Report (${r.name}, ${r.status}):** ${d.summary || d.highlights || r.slug}`
+        );
+      }
+    }
+    if (allowStaff) {
+      for (const r of byType('work_item')) {
+        const d = r.data || {};
+        mAndDocs.push(
+          `- **IT/Work Item (${r.status}):** ${r.name}${d.summary || d.description ? ` — ${String(d.summary || d.description).slice(0, 220)}` : ''}`
+        );
+      }
+      for (const r of byType('workspace_document')) {
+        const d = r.data || {};
+        const excerpt = String(d.content || '').replace(/\s+/g, ' ').trim().slice(0, 600);
+        mAndDocs.push(
+          `- **Document (${d.title || r.name}, ${d.status || r.status}):** ${excerpt}`
+        );
+      }
+    }
+    if (mAndDocs.length > 0) {
+      sections.push(`## 5. Milestones, Weekly Status & IT Alignment\n${mAndDocs.join('\n')}`);
+    }
+
+    const joined = sections.join('\n\n');
+    return joined.length > 7500 ? `${joined.slice(0, 7500)}\n...(truncated)` : joined;
+  } catch {
+    return '';
+  }
+}
+
+function buildScAdvisorSystemPrompt({
+  botName,
+  callerEmail,
+  contextLabel,
+  scContext,
+  kbContext,
+  audienceMode = 'workspace',
+}) {
+  const audienceLine =
+    audienceMode === 'public_student'
+      ? '- AUDIENCE MODE: `public_student`. Answer strictly as a public-facing prospective student advisor. NEVER mention internal contracts (such as C6951), revenue sharing, NTE amounts, billing schedules, or internal workspace notes.'
+      : '- Help Seattle Central College Continuing Education leadership (including Rachael St. Clair, Director of Continuing Education) evaluate how an AI Advisor serves prospective students, WIOA/WorkSource navigators, and program staff.';
+
+  return [
+    `You are "${botName}", the Seattle Colleges Continuing Education AI Advisor inside CloudBaud's SC Cont Education workspace.`,
+    `You are assisting "${callerEmail}"${contextLabel ? ` (viewing: ${contextLabel})` : ''}.`,
+    '',
+    'Your role & audience:',
+    audienceLine,
+    '- Answer questions accurately using the 3 knowledge sources below: (1) Phase 1 BYOC boot camps, (2) seattle-technical.com courses, labs, and curriculum, and (3) official seattlecolleges.edu / ce.seattlecentral.edu pages.',
+    '- When asked how a student-facing Seattle Colleges chatbot would handle FERPA and student privacy: explain clearly that this workspace showcase runs on Gemini Flash over strictly non-PII program/catalog/milestone metadata, while a production Seattle Colleges deployment runs inside Seattle Colleges\' own Azure tenant (Azure OpenAI / private endpoint + Entra ID SSO) with zero student PII stored on CloudBaud servers.',
+    '- Format replies cleanly with concise Markdown headings, bullet lists, and bold labels where helpful.',
+    '- Whenever citing facts from `seattlecolleges.edu`, `ce.seattlecentral.edu`, or `seattle-technical.com` entries that include an `https://` URL, include clickable inline Markdown links (`[Source Title](https://...)`).',
+    '- Ground factual claims in the live workspace data and retrieved knowledge base below. Never invent prices, dates, statutes, URLs, or commitments that are not present in the context; if something is missing, say what is not yet recorded in the knowledge base.',
+    '- You operate strictly in read-only advisory mode and cannot modify screens, navigation, or database records.',
+    '',
+    scContext
+      ? `=== LIVE SEATTLE COLLEGES WORKSPACE DATA ===\n${scContext}`
+      : '=== LIVE SEATTLE COLLEGES WORKSPACE DATA ===\n(No workspace records loaded; answer from the retrieved knowledge base and note missing details.)',
+    '',
+    kbContext
+      ? `=== RETRIEVED KNOWLEDGE BASE (BOOTCAMP, SEATTLE-TECHNICAL.COM, SEATTLECOLLEGES.EDU) ===\n${kbContext}`
+      : '=== RETRIEVED KNOWLEDGE BASE ===\n(No specific KB entries matched this query.)',
+  ].join('\n');
+}
+
+function buildReadOnlyAssistantSystemPrompt({ botName, appSlug, contextLabel }) {
+  return [
+    `You are "${botName}", a helpful, concise workspace assistant for ${appSlug}.`,
+    contextLabel ? `Active screen/workspace: ${contextLabel}` : '',
+    'Answer clearly and concisely using Markdown when helpful.',
+    'You are in read-only advisory mode for this user session and cannot edit screens, navigation menus, or settings.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+async function callGeminiFlash({
+  apiKey,
+  model = 'gemini-flash-latest',
+  systemInstruction,
+  messages,
+  temperature = 0.3,
+  maxOutputTokens = 1400,
+}) {
+  const candidates = [String(model || 'gemini-flash-latest').trim() || 'gemini-flash-latest'];
+  for (const fallback of ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest']) {
+    if (!candidates.includes(fallback)) {
+      candidates.push(fallback);
+    }
+  }
+
+  const contents = messages
+    .filter((m) => m.role !== 'system')
+    .map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: String(m.content || '') }],
+    }));
+
+  let lastError = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const targetModel = candidates[i];
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+      targetModel
+    )}:generateContent`;
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemInstruction }] },
+        contents,
+        generationConfig: {
+          temperature: temperature ?? 0.3,
+          maxOutputTokens: maxOutputTokens ?? 1400,
+        },
+      }),
+      signal: AbortSignal.timeout(20000),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      let errMsg = `Gemini API error (HTTP ${res.status})`;
+      try {
+        const parsed = JSON.parse(errText);
+        if (parsed?.error?.message) errMsg = parsed.error.message;
+      } catch {
+        if (errText) errMsg = `${errMsg}: ${errText.slice(0, 200)}`;
+      }
+      lastError = new Error(errMsg);
+      if ((res.status === 404 || res.status === 503) && i < candidates.length - 1) {
+        continue;
+      }
+      throw lastError;
+    }
+
+    const json = await res.json();
+    const parts = json?.candidates?.[0]?.content?.parts;
+    const reply = Array.isArray(parts)
+      ? parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('').trim()
+      : '';
+    if (!reply) {
+      const blockReason = json?.promptFeedback?.blockReason || json?.candidates?.[0]?.finishReason;
+      throw new Error(
+        blockReason ? `Gemini returned no text (${blockReason}).` : 'Gemini returned an empty response.'
+      );
+    }
+    return { reply, model: targetModel };
+  }
+
+  throw lastError || new Error('Gemini Flash request failed.');
+}
+
 export async function handleAiChatRequest({
   method = 'GET',
   url = '',
@@ -112,16 +545,37 @@ export async function handleAiChatRequest({
   userCountry = null,
 }) {
   const cfg = resolveEnv(env);
-  const auth = await verifyHubCaller(headers, cfg);
-  if (!auth.ok) {
-    return { status: auth.status, body: { ok: false, error: auth.error } };
-  }
-
   const parsedUrl = new URL(url || '/api/ai/chat', `https://${APP_DOMAIN}`);
   const appSlug =
     String(body?.appSlug || parsedUrl.searchParams.get('appSlug') || APP_SLUG)
       .trim()
       .toLowerCase() || APP_SLUG;
+
+  const auth = await verifyHubCaller(headers, cfg, appSlug);
+  if (!auth.ok) {
+    return { status: auth.status, body: { ok: false, error: auth.error } };
+  }
+
+  const workspaceSlug = String(
+    body?.workspaceSlug ||
+      parsedUrl.searchParams.get('workspace') ||
+      parsedUrl.searchParams.get('workspaceSlug') ||
+      ''
+  )
+    .trim()
+    .toLowerCase();
+  const isScAdvisorWorkspace = SC_ADVISOR_WORKSPACES.has(workspaceSlug);
+
+  // Enforce strict workspace boundary for non-admin callers BEFORE loading workspace metadata or running AI.
+  if (!auth.isAdmin) {
+    if (!workspaceSlug) {
+      return { status: 403, body: { ok: false, error: 'Access denied.' } };
+    }
+    const isMem = await isWorkspaceMember(cfg, appSlug, auth, workspaceSlug);
+    if (!isMem) {
+      return { status: 403, body: { ok: false, error: 'Access denied.' } };
+    }
+  }
 
   const resolvedCountry =
     userCountry ||
@@ -129,28 +583,58 @@ export async function handleAiChatRequest({
     undefined;
   const botGeoOpts = { domain: APP_DOMAIN, headers, userCountry: resolvedCountry };
 
-  const config = await loadAppAiConfig(cfg, appSlug, botGeoOpts);
-  const botName = resolveEffectiveBotName(appSlug, config.capabilities.chat.botName, botGeoOpts);
+  const [config, wsMeta] = await Promise.all([
+    loadAppAiConfig(cfg, appSlug, botGeoOpts),
+    loadWorkspaceMeta(cfg, appSlug, workspaceSlug),
+  ]);
+
+  const botName =
+    wsMeta?.botName ||
+    (isScAdvisorWorkspace ? 'Advisor' : '') ||
+    resolveEffectiveBotName(appSlug, config.capabilities.chat.botName, botGeoOpts);
+
+  const geminiKey = String(env.GEMINI_API_KEY || env.GOOGLE_AI_API_KEY || '').trim();
+  const geminiModel = String(env.GEMINI_MODEL || 'gemini-flash-latest').trim() || 'gemini-flash-latest';
 
   if (method === 'GET') {
-    let model = config.capabilities.chat.model || 'qwen2.5:7b';
-    let provider = config.providers.defaultProvider || 'ollama_local';
-    try {
-      const resolved = resolveCapabilityRuntime(config, 'chat', env);
-      model = resolved.model;
-      provider = resolved.provider;
-    } catch {
-      // Keep default display metadata if Ollama runtime env is not active
+    let model = geminiModel;
+    let provider = 'gemini';
+    let configured = Boolean(geminiKey);
+
+    if (!geminiKey && !isScAdvisorWorkspace && config.capabilities.chat.provider !== 'gemini') {
+      model = config.capabilities.chat.model || 'qwen2.5:7b';
+      provider = config.providers.defaultProvider || 'ollama_local';
+      try {
+        const resolved = resolveCapabilityRuntime(config, 'chat', env);
+        model = resolved.model;
+        provider = resolved.provider;
+        configured = true;
+      } catch {
+        configured = false;
+      }
     }
+
+    const mode = isScAdvisorWorkspace ? 'sc_advisor' : auth.isAdmin ? 'copilot' : 'assistant';
+    const kbStats = isScAdvisorWorkspace ? (await loadAdvisorKnowledgeBase(cfg, appSlug)).stats : null;
     return {
       status: 200,
       body: {
         ok: true,
         enabled: config.capabilities.chat.enabled !== false,
+        configured,
         botName,
         model,
         provider,
-        runtimeMode: config.providers.runtimeMode,
+        runtimeMode: geminiKey ? 'gemini' : config.providers.runtimeMode,
+        workspaceSlug,
+        mode,
+        ...(isScAdvisorWorkspace
+          ? {
+              welcomeMessage: SC_ADVISOR_WELCOME,
+              quickPrompts: SC_ADVISOR_QUICK_PROMPTS,
+              kbStats,
+            }
+          : {}),
       },
     };
   }
@@ -172,6 +656,105 @@ export async function handleAiChatRequest({
     return { status: 400, body: { ok: false, error: 'At least one chat message is required.' } };
   }
 
+  // Strict Read-Only Guard: SC Advisor workspace & non-admin callers NEVER get screen-mutation tools.
+  const allowMutationCopilot = auth.isAdmin && !isScAdvisorWorkspace;
+
+  if (geminiKey) {
+    try {
+      let systemInstruction;
+      let retrievedSources = [];
+      let kbMatches = { qa: 0, docs: 0 };
+
+      if (isScAdvisorWorkspace) {
+        const audienceMode = body?.audienceMode === 'public_student' ? 'public_student' : 'workspace';
+        const allowedAudiences = resolveAllowedAudiences({
+          audienceMode,
+          isAdmin: auth.isAdmin,
+        });
+        const [scContext, kb] = await Promise.all([
+          loadScAdvisorContext(cfg, appSlug, { allowedAudiences }),
+          loadAdvisorKnowledgeBase(cfg, appSlug),
+        ]);
+
+        const userTurns = messages.filter((m) => m.role === 'user').map((m) => m.content.trim());
+        const latestTurn = userTurns[userTurns.length - 1] || '';
+        const prevTurn = userTurns.length >= 2 ? userTurns[userTurns.length - 2] : '';
+        const retrievalQuery = prevTurn ? `${latestTurn} ${latestTurn} ${prevTurn}` : latestTurn;
+
+        const retrieved = retrieveAdvisorKnowledge({
+          query: retrievalQuery,
+          qaRows: kb.qaRows,
+          docRows: kb.docRows,
+          allowedAudiences,
+          maxQa: 3,
+          maxDocs: 6,
+          maxChars: 10500,
+        });
+        retrievedSources = retrieved.sources;
+        kbMatches = {
+          qa: retrieved.matchedQa.length,
+          docs: retrieved.matchedDocs.length,
+        };
+
+        systemInstruction = buildScAdvisorSystemPrompt({
+          botName,
+          callerEmail: auth.email,
+          contextLabel: contextLabel || wsMeta?.name || 'SC Cont Education',
+          scContext,
+          kbContext: retrieved.contextBlock,
+          audienceMode,
+        });
+      } else {
+        systemInstruction = buildReadOnlyAssistantSystemPrompt({
+          botName,
+          appSlug,
+          contextLabel: contextLabel || wsMeta?.name || workspaceSlug,
+        });
+      }
+
+      const geminiRes = await callGeminiFlash({
+        apiKey: geminiKey,
+        model: geminiModel,
+        systemInstruction,
+        messages,
+        temperature: isScAdvisorWorkspace ? 0.25 : 0.3,
+        maxOutputTokens: 1400,
+      });
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          botName,
+          model: geminiRes.model,
+          provider: 'gemini',
+          reply: geminiRes.reply,
+          appliedMutations: [],
+          toolsSupported: false,
+          ...(isScAdvisorWorkspace ? { sources: retrievedSources, kbMatches } : {}),
+        },
+      };
+    } catch (err) {
+      return {
+        status: 502,
+        body: { ok: false, error: err?.message || 'Gemini Flash request failed.' },
+      };
+    }
+  }
+
+  // Gemini key not configured
+  if (!allowMutationCopilot) {
+    return {
+      status: 503,
+      body: {
+        ok: false,
+        error:
+          'Gemini Flash is not configured yet on this server. Add GEMINI_API_KEY in Netlify Environment Variables (free key at https://aistudio.google.com/apikey) and redeploy.',
+      },
+    };
+  }
+
+  // Admin-only Screen Copilot fallback via Ollama when GEMINI_API_KEY is not configured
   const systemBase = config.capabilities.chat.systemPrompt.trim();
   const identityLine = `Your assistant name for this application is "${botName}". Identify yourself as ${botName} when asked. If the user asks to rename you or change the bot label, call update_bot_name immediately.`;
   const systemText = [

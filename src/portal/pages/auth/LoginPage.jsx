@@ -3,6 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import { LoginScreen, LOGIN_SCREEN_HUB_POLICY_TYPE } from 'synolic.core/auth';
 import { AutoFitSection } from 'synolic.core/blueprints';
 import { supabaseHub } from '@/shared/lib/supabase';
+import {
+  buildAuthConfirmRedirectUrl,
+  consumePostLoginNext,
+  peekPostLoginNext,
+  savePostLoginNext,
+} from '@/shared/lib/postLoginRedirect';
 
 const CLOUDBAUD_LOGIN_SPEC = {
   layout: 'centered-card',
@@ -27,52 +33,14 @@ const CLOUDBAUD_LOGIN_SPEC = {
   },
 };
 
-const POST_LOGIN_NEXT_KEY = 'synolic_post_login_next';
-
-function isSafeRelativeNext(raw) {
-  return (
-    typeof raw === 'string' &&
-    raw.startsWith('/') &&
-    !raw.startsWith('//') &&
-    !raw.toLowerCase().startsWith('/login')
-  );
-}
-
-function resolvePostLoginPath() {
-  if (typeof window === 'undefined') return '/collaboration';
-  const rawNext = new URLSearchParams(window.location.search).get('next') || '';
-  if (isSafeRelativeNext(rawNext)) {
-    try {
-      sessionStorage.removeItem(POST_LOGIN_NEXT_KEY);
-    } catch {
-      // Ignore storage access errors
-    }
-    return rawNext;
-  }
-  try {
-    const stored = sessionStorage.getItem(POST_LOGIN_NEXT_KEY) || '';
-    if (isSafeRelativeNext(stored)) {
-      sessionStorage.removeItem(POST_LOGIN_NEXT_KEY);
-      return stored;
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-  return '/collaboration';
-}
-
 export default function LoginPage() {
   const navigate = useNavigate();
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const rawNext = new URLSearchParams(window.location.search).get('next') || '';
-    if (isSafeRelativeNext(rawNext)) {
-      try {
-        sessionStorage.setItem(POST_LOGIN_NEXT_KEY, rawNext);
-      } catch {
-        // Ignore storage access errors
-      }
+    if (rawNext) {
+      savePostLoginNext(rawNext);
     }
   }, []);
 
@@ -89,7 +57,14 @@ export default function LoginPage() {
   }, []);
 
   const finishRedirect = useCallback(() => {
-    const nextPath = resolvePostLoginPath();
+    const nextPath =
+      typeof window !== 'undefined'
+        ? consumePostLoginNext({
+            search: window.location.search,
+            pathname: window.location.pathname,
+            fallback: '/collaboration',
+          })
+        : '/collaboration';
     if (typeof window !== 'undefined') {
       window.location.href = nextPath;
     } else {
@@ -98,10 +73,13 @@ export default function LoginPage() {
   }, [navigate]);
 
   const handleSendMagicLink = useCallback(async (email) => {
+    const nextPath = peekPostLoginNext({ search: window.location.search });
+    if (nextPath) savePostLoginNext(nextPath);
+    const emailRedirectTo = buildAuthConfirmRedirectUrl(window.location.origin, nextPath);
     const { error } = await supabaseHub.auth.signInWithOtp({
       email,
       options: {
-        emailRedirectTo: `${window.location.origin}/auth/confirm`,
+        emailRedirectTo,
       },
     });
     return { error: error || null };
@@ -138,10 +116,13 @@ export default function LoginPage() {
     if (provider !== 'google') {
       return { error: new Error(`OAuth provider "${provider}" is not configured.`) };
     }
+    const nextPath = peekPostLoginNext({ search: window.location.search });
+    if (nextPath) savePostLoginNext(nextPath);
+    const redirectTo = buildAuthConfirmRedirectUrl(window.location.origin, nextPath);
     const { error } = await supabaseHub.auth.signInWithOAuth({
       provider: 'google',
       options: {
-        redirectTo: `${window.location.origin}/auth/confirm`,
+        redirectTo,
         queryParams: {
           access_type: 'offline',
           prompt: 'consent',

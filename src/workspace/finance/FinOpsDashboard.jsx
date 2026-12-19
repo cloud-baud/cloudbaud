@@ -298,7 +298,7 @@ const FinOpsDashboard = () => {
                                         </CardContent>
                                     </Card>
                                 ))}
-                                <Button className="w-full bg-brand-blue hover:bg-brand-blue/90 text-black">
+                                <Button className="w-full bg-brand-blue hover:bg-brand-blue/90 text-white">
                                     Auto-Apply High Impact Fixes
                                 </Button>
                             </div>

@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Cpu, Home, Layers, LayoutDashboard, LogIn } from 'lucide-react';
+import { Building2, Home, Layers, LayoutDashboard, LogIn } from 'lucide-react';
 import { MobileBottomActionBar } from 'synolic.core/blueprints';
 import Header from '@/components/layout/Header';
 import Footer from '@/components/layout/Footer';
@@ -14,15 +14,15 @@ const DefaultLayout = () => {
   const mobileBottomItems = useMemo(
     () => [
       { id: 'home', label: 'Home', href: '/', icon: Home },
-      { id: 'ai', label: 'AI Eng', href: '/ai-engineering', icon: Cpu },
+      { id: 'capabilities', label: 'Capabilities', href: '/capabilities', icon: Layers },
       {
         id: 'primary-portal-cta',
-        label: user ? 'Workspace' : 'Sign In',
+        label: user ? 'Workspace' : 'Sign in',
         href: user ? '/collaboration' : '/login',
         icon: user ? LayoutDashboard : LogIn,
         isPrimary: true,
       },
-      { id: 'platforms', label: 'Platforms', href: '/capabilities/devops-infrastructure', icon: Layers },
+      { id: 'industries', label: 'Industries', href: '/industries', icon: Building2 },
       { id: 'more', label: 'More', isMore: true },
     ],
     [user]

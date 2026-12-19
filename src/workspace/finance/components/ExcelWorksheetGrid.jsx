@@ -1256,8 +1256,8 @@ export default function ExcelWorksheetGrid({
                   </span>
                 )}
                 {activeNode && (
-                  <div className="flex items-center gap-1.5 bg-cyan-950/90 border border-cyan-400/60 rounded px-2 py-0.5 text-[10px] text-cyan-200 font-mono shadow-sm shrink-0">
-                    <Link2 className="size-3 text-cyan-300 animate-pulse" />
+                  <div className="flex items-center gap-1.5 bg-purple-950/90 border border-violet-400/60 rounded px-2 py-0.5 text-[10px] text-violet-200 font-mono shadow-sm shrink-0">
+                    <Link2 className="size-3 text-violet-300 animate-pulse" />
                     <span>Connected: [{activeNode.yearCoords[selectedCell?.colKey || year] || activeNode.cellCoord2022}] ↔ Checklist {activeNode.checklistNum} ↔ 1040 {activeNode.form1040LineLabel}</span>
                   </div>
                 )}
@@ -1272,7 +1272,7 @@ export default function ExcelWorksheetGrid({
                       <option value="wip" className="bg-slate-900 text-amber-300">Work in Progress</option>
                       <option value="ready_cpa" className="bg-slate-900 text-amber-400 font-bold">Ready for CPA Review</option>
                       <option value="cpa_question" className="bg-slate-900 text-purple-300">Question for CPA</option>
-                      <option value="filed_cpa" className="bg-slate-900 text-cyan-300">Filed with CPA</option>
+                      <option value="filed_cpa" className="bg-slate-900 text-violet-300">Filed with CPA</option>
                       <option value="filed_irs" className="bg-slate-900 text-emerald-300">Filed with IRS</option>
                     </select>
                   </div>
@@ -1298,10 +1298,10 @@ export default function ExcelWorksheetGrid({
                         if (matched && setActiveConnectedNode) setActiveConnectedNode(activeConnectedNode === matched.id ? null : matched.id);
                       }}
                     >
-                      <span className={isRowConnected ? 'text-cyan-200 font-bold' : 'font-medium'}>{acc.name}</span>
+                      <span className={isRowConnected ? 'text-violet-200 font-bold' : 'font-medium'}>{acc.name}</span>
                       {isRowConnected && activeNode && (
-                        <span className="text-[10px] text-cyan-300 font-mono bg-cyan-500/15 border border-cyan-400/30 px-1 rounded flex items-center gap-1 shrink-0">
-                          <Link2 className="size-2 text-cyan-400" />
+                        <span className="text-[10px] text-violet-300 font-mono bg-violet-500/15 border border-violet-400/30 px-1 rounded flex items-center gap-1 shrink-0">
+                          <Link2 className="size-2 text-violet-400" />
                           <span>{activeNode.form1040LineLabel}</span>
                         </span>
                       )}
@@ -1359,7 +1359,7 @@ export default function ExcelWorksheetGrid({
                 }}
                 getRowProps={(acc) => {
                   const isRowConnected = (activeNode && activeNode.accountName === acc.name) || (hoveredNode && hoveredNode.accountName === acc.name);
-                  return { className: isRowConnected ? 'bg-cyan-950/25' : selectedCat?.id === acc.id ? 'bg-blue-950/20' : '' };
+                  return { className: isRowConnected ? 'bg-purple-950/25' : selectedCat?.id === acc.id ? 'bg-blue-950/20' : '' };
                 }}
                 getCellProps={(acc, col) => {
                   if (!String(col.key).startsWith('y_')) return undefined;
@@ -1375,12 +1375,12 @@ export default function ExcelWorksheetGrid({
                   const node = activeNode || hoveredNode;
                   if (connected) {
                     return {
-                      className: 'text-cyan-100',
-                      style: { background: 'rgba(6,182,212,0.25)', boxShadow: 'inset 0 0 0 2px #22d3ee, 0 0 20px rgba(6,182,212,0.6)' },
+                      className: 'text-violet-100',
+                      style: { background: 'rgba(91,33,182,0.28)', boxShadow: 'inset 0 0 0 2px #6d28d9, 0 0 20px rgba(91,33,182,0.6)' },
                       title: `[${cellCoord}] Connected across 3 Panels: Worksheet ${cellCoord} ↔ Checklist ${node?.checklistNum || '2.1'} W-2 ↔ Form 1040 ${node?.form1040LineLabel || 'Line 1a'}`,
                       badge: (
-                        <span className="flex items-center gap-1 bg-cyan-950 border border-cyan-400 text-cyan-200 px-1 rounded text-[10px] font-mono">
-                          <Link2 className="size-2 text-cyan-300 animate-pulse" />
+                        <span className="flex items-center gap-1 bg-purple-950 border border-violet-400 text-violet-200 px-1 rounded text-[10px] font-mono">
+                          <Link2 className="size-2 text-violet-300 animate-pulse" />
                           <span className="font-bold">{node?.yearCoords?.[colYear] || node?.cellCoord2022 || cellCoord}</span>
                         </span>
                       ),

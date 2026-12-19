@@ -38,8 +38,26 @@ function buildEntityQueryParams(entityType, { slug, id, limit, ownerId, parentId
   return params;
 }
 
-function buildEntityCacheKey(url, { publicRead, tokenFp, viewAsHeaders }) {
-  return `${url}|${publicRead ? 'pub' : `auth:${tokenFp}`}|${serializeHeadersKey(viewAsHeaders)}`;
+const RESERVED_COLLAB_SEGMENTS = new Set([
+  'app', 'home', 'engineering', 'curriculum', 'finance', 'sales-marketing', 'operations',
+  'settings', 'inbox', 'calendar', 'directory', 'people', 'teams', 'consulting', 'sites',
+]);
+
+function resolveWorkspaceHeader(explicitWs = null) {
+  const cleanExplicit = String(explicitWs || '').trim().toLowerCase();
+  if (cleanExplicit) return cleanExplicit;
+  if (typeof window === 'undefined') return '';
+  const p = String(window.location?.pathname || '');
+  const applyMatch = p.match(/^\/apply\/([a-z0-9][a-z0-9_-]{1,63})(?:\/|$)/i);
+  if (applyMatch) return applyMatch[1].toLowerCase();
+  const collabMatch = p.match(/^\/collaboration\/([a-z0-9][a-z0-9_-]{1,63})(?:\/|$)/i);
+  if (!collabMatch) return '';
+  const seg = collabMatch[1].toLowerCase();
+  return RESERVED_COLLAB_SEGMENTS.has(seg) ? '' : seg;
+}
+
+function buildEntityCacheKey(url, { publicRead, tokenFp, viewAsHeaders, workspaceSlug = '' }) {
+  return `${url}|ws:${workspaceSlug || ''}|${publicRead ? 'pub' : `auth:${tokenFp}`}|${serializeHeadersKey(viewAsHeaders)}`;
 }
 
 export function invalidateSpokeEntitiesCache(entityType = null) {
@@ -63,8 +81,9 @@ export function peekSpokeEntitiesCache(
   const params = buildEntityQueryParams(entityType, { slug, id, limit, ownerId, parentId, filters });
   const url = `/api/entities?${params.toString()}`;
   const viewAsHeaders = publicRead ? {} : getViewAsHeaders();
+  const workspaceSlug = publicRead ? '' : resolveWorkspaceHeader(filters?.workspace_slug);
   const tokenFp = publicRead ? 'public' : lastTokenFingerprint || 'anon';
-  const cacheKey = buildEntityCacheKey(url, { publicRead, tokenFp, viewAsHeaders });
+  const cacheKey = buildEntityCacheKey(url, { publicRead, tokenFp, viewAsHeaders, workspaceSlug });
   const cached = entityListCache.get(cacheKey);
   if (!cached) return null;
   if (Date.now() >= cached.expiresAt) {
@@ -133,8 +152,9 @@ export async function listSpokeEntities(
   const params = buildEntityQueryParams(entityType, { slug, id, limit, ownerId, parentId, filters });
   const url = `/api/entities?${params.toString()}`;
   const viewAsHeaders = publicRead ? {} : getViewAsHeaders();
+  const workspaceSlug = publicRead ? '' : resolveWorkspaceHeader(filters?.workspace_slug);
   const tokenFp = publicRead ? 'public' : getTokenFingerprint(token);
-  const cacheKey = buildEntityCacheKey(url, { publicRead, tokenFp, viewAsHeaders });
+  const cacheKey = buildEntityCacheKey(url, { publicRead, tokenFp, viewAsHeaders, workspaceSlug });
 
   if (!forceRefresh) {
     const cached = entityListCache.get(cacheKey);
@@ -153,7 +173,14 @@ export async function listSpokeEntities(
   const startGeneration = entityCacheGeneration;
   const reqPromise = (async () => {
     const res = await fetch(url, {
-      headers: !publicRead && token ? { Authorization: `Bearer ${token}`, ...viewAsHeaders } : {},
+      headers:
+        !publicRead && token
+          ? {
+              Authorization: `Bearer ${token}`,
+              ...viewAsHeaders,
+              ...(workspaceSlug ? { 'X-Synolic-Workspace': workspaceSlug } : {}),
+            }
+          : {},
       credentials: 'omit',
       cache: 'no-store',
     });
@@ -199,12 +226,14 @@ export async function saveSpokeEntity(entityType, record, { slug, name, parent_i
     throw new Error('Authentication required to save entity.');
   }
 
+  const workspaceSlug = resolveWorkspaceHeader(record?.workspace_slug);
   const res = await fetch('/api/entities', {
     method: 'POST',
     credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(workspaceSlug ? { 'X-Synolic-Workspace': workspaceSlug } : {}),
     },
     body: JSON.stringify({
       entity_type: entityType,
@@ -227,12 +256,14 @@ export async function updateSpokeEntity(id, entityType, updates) {
   const token = await getBearerToken();
   if (!token) throw new Error('Authentication required to update entity.');
 
+  const workspaceSlug = resolveWorkspaceHeader(updates?.workspace_slug);
   const res = await fetch('/api/entities', {
     method: 'PATCH',
     credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
+      ...(workspaceSlug ? { 'X-Synolic-Workspace': workspaceSlug } : {}),
     },
     body: JSON.stringify({
       id,
@@ -253,12 +284,14 @@ export async function archiveSpokeEntity(id, entityType) {
   const token = await getBearerToken();
   if (!token) throw new Error('Authentication required to archive entity.');
 
+  const workspaceSlug = resolveWorkspaceHeader();
   const res = await fetch('/api/entities', {
     method: 'PATCH',
     credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
+      ...(workspaceSlug ? { 'X-Synolic-Workspace': workspaceSlug } : {}),
     },
     body: JSON.stringify({
       id,
@@ -299,12 +332,14 @@ export async function appendSpokeEvent({ event_type, entity_type = 'event', enti
     throw new Error('Authentication required to append event.');
   }
 
+  const workspaceSlug = resolveWorkspaceHeader(payload?.workspace_slug);
   const res = await fetch('/api/entities', {
     method: 'POST',
     credentials: 'omit',
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(workspaceSlug ? { 'X-Synolic-Workspace': workspaceSlug } : {}),
     },
     body: JSON.stringify({
       kind: 'event',

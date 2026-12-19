@@ -28,11 +28,14 @@ import {
     Grid,
     Search,
     Plus,
-    Mail
+    Mail,
+    ListChecks
 } from 'lucide-react';
+import { MobileKpiRing, MobileSnapCarousel, MobileVisualTile } from 'synolic.core/blueprints';
 import { Badge } from '@/shared/ui/badge';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
+import { readAggregatedBacklog } from '@/shared/lib/synolicPrimitives';
 import ScEducationHub from '@/workspace/education/ScEducationHub';
 
 
@@ -94,13 +97,14 @@ const StatCard = ({ label, value, trend, icon }) => {
 
 const PortalDashboard = () => {
     const navigate = useNavigate();
-    const { user } = useAuth();
+    const { user, viewAs } = useAuth();
     const [greeting, setGreeting] = useState('');
     const [loadingData, setLoadingData] = useState(true);
     const [events, setEvents] = useState([]);
     const [deals, setDeals] = useState([]);
     const [communications, setCommunications] = useState([]);
     const [workspaces, setWorkspaces] = useState([]);
+    const [myTasksSummary, setMyTasksSummary] = useState({ total: 0, open: 0 });
 
     useEffect(() => {
         const hour = new Date().getHours();
@@ -115,6 +119,7 @@ const PortalDashboard = () => {
             setDeals([]);
             setCommunications([]);
             setWorkspaces([]);
+            setMyTasksSummary({ total: 0, open: 0 });
             setLoadingData(false);
             return;
         }
@@ -125,13 +130,23 @@ const PortalDashboard = () => {
             listSpokeEntities('deal', { limit: 50 }),
             listSpokeEntities('communication', { limit: 20 }),
             listSpokeEntities('workspace', { limit: 20 }),
+            readAggregatedBacklog({ assignee: 'me', limit: 200 }),
         ])
-            .then(([evRes, dealRes, commRes, wsRes]) => {
+            .then(([evRes, dealRes, commRes, wsRes, taskRes]) => {
                 if (!active) return;
                 setEvents(evRes.status === 'fulfilled' && Array.isArray(evRes.value) ? evRes.value : []);
                 setDeals(dealRes.status === 'fulfilled' && Array.isArray(dealRes.value) ? dealRes.value : []);
                 setCommunications(commRes.status === 'fulfilled' && Array.isArray(commRes.value) ? commRes.value : []);
                 setWorkspaces(wsRes.status === 'fulfilled' && Array.isArray(wsRes.value) ? wsRes.value : []);
+                if (taskRes.status === 'fulfilled' && taskRes.value?.ok) {
+                    const sum = taskRes.value.summary || {};
+                    const bySt = sum.byStatus || {};
+                    const total = typeof sum.total === 'number' ? sum.total : (taskRes.value.items || []).length;
+                    const done = typeof bySt.done === 'number' ? bySt.done : 0;
+                    setMyTasksSummary({ total, open: Math.max(0, total - done) });
+                } else {
+                    setMyTasksSummary({ total: 0, open: 0 });
+                }
             })
             .finally(() => {
                 if (active) setLoadingData(false);
@@ -139,7 +154,7 @@ const PortalDashboard = () => {
         return () => {
             active = false;
         };
-    }, [user]);
+    }, [user, viewAs?.role, viewAs?.workspace, viewAs?.personEmail, viewAs?.personName]);
 
     const pipelineTotal = deals.reduce((sum, d) => sum + Number(d.value || 0), 0);
     const formattedPipeline = pipelineTotal > 0 ? `$${pipelineTotal.toLocaleString()}` : '$0';
@@ -170,8 +185,165 @@ const PortalDashboard = () => {
         })),
     ].slice(0, 4);
 
+    const firstName =
+        (viewAs?.personName ? String(viewAs.personName).trim().split(/\s+/)[0] : '') ||
+        user?.user_metadata?.full_name?.split(' ')[0] ||
+        user?.email?.split('@')[0] ||
+        'User';
+    const mobileLauncherTiles = [
+        { id: 'tasks', label: 'My Tasks', icon: ListChecks, href: '/collaboration/home/tasks?assignee=me', badge: myTasksSummary.open || null },
+        { id: 'inbox', label: 'Inbox', icon: Mail, href: '/collaboration/inbox', badge: communications.length || null },
+        { id: 'finance', label: 'Finance', icon: Activity, href: '/collaboration/finance' },
+        { id: 'calendar', label: 'Calendar', icon: Clock, href: '/collaboration/consulting', badge: upcomingEvents.length || null },
+        { id: 'directory', label: 'Directory', icon: Users, href: '/collaboration/directory' },
+        { id: 'settings', label: 'Settings', icon: Settings, href: '/settings' },
+        ...workspaces
+            .filter((w) => w.workspace_kind === 'job_application')
+            .map((app) => ({
+                id: `app-${app.id || app.slug}`,
+                label: app.company || app.name || app.slug,
+                icon: Share2,
+                href: app.route || `/apply/${app.slug}`,
+            })),
+    ];
+
+    const upNextCards = [
+        ...upcomingEvents.slice(0, 3).map((ev) => {
+            const dt = new Date(ev.start_time || ev.date);
+            const dateBadge = Number.isNaN(dt.getTime())
+                ? 'TBD'
+                : `${dt.toLocaleString('en-US', { month: 'short' })} ${dt.getDate()}`;
+            return {
+                id: `ev-${ev.id}`,
+                title: ev.title || ev.name || 'Event',
+                badge: dateBadge,
+                icon: Clock,
+                href: '/collaboration/consulting',
+            };
+        }),
+        ...recentItems.slice(0, 3).map((item) => ({
+            id: item.id,
+            title: item.title,
+            badge: item.status,
+            icon: item.icon || FileText,
+            href: item.href,
+        })),
+    ];
+
     return (
-        <div className="flex flex-col gap-4 sm:gap-5 p-3 sm:p-4 md:p-6 max-w-7xl mx-auto w-full animate-in fade-in duration-500">
+        <>
+        {/* Visual-First Mobile Workspace Dashboard (< 768px) */}
+        <div className="md:hidden flex flex-col gap-4 px-3.5 pt-3 pb-6 w-full animate-in fade-in duration-300">
+            {/* Greeting Row */}
+            <div className="flex items-center justify-between gap-2">
+                <h1 className="text-lg font-bold tracking-tight truncate" style={{ color: 'var(--text-primary)' }}>
+                    {greeting}, <span style={{ color: 'var(--accent)' }}>{firstName}</span>
+                </h1>
+                <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                        type="button"
+                        onClick={() => navigate('/collaboration/inbox')}
+                        aria-label="Inbox"
+                        className="w-9 h-9 rounded-full border flex items-center justify-center cursor-pointer"
+                        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    >
+                        <Bell className="w-4 h-4" />
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => navigate('/collaboration/consulting')}
+                        aria-label="New event"
+                        className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer"
+                        style={{ background: 'var(--accent)', color: 'var(--accent-fg, #ffffff)' }}
+                    >
+                        <Plus className="w-4 h-4" />
+                    </button>
+                </div>
+            </div>
+
+            {/* 3-Column Visual KPI Rings */}
+            <div className="grid grid-cols-3 gap-2.5">
+                <MobileKpiRing
+                    value={upcomingEvents.length}
+                    max={Math.max(5, upcomingEvents.length)}
+                    centerText={upcomingEvents.length.toLocaleString()}
+                    label="Events"
+                    tone="accent"
+                    size={54}
+                />
+                <MobileKpiRing
+                    value={deals.length}
+                    max={Math.max(5, deals.length)}
+                    centerText={pipelineTotal > 0 ? formattedPipeline : deals.length.toLocaleString()}
+                    label="Deals"
+                    tone="ok"
+                    size={54}
+                />
+                <MobileKpiRing
+                    value={communications.length}
+                    max={Math.max(10, communications.length)}
+                    centerText={communications.length.toLocaleString()}
+                    label="Inbox"
+                    tone="warn"
+                    size={54}
+                />
+            </div>
+
+            {/* 2×3 Visual App Launcher Grid */}
+            <section className="space-y-2" aria-label="Workspace launcher">
+                <h2 className="text-xs font-bold px-0.5" style={{ color: 'var(--text-primary)' }}>
+                    Quick Launch
+                </h2>
+                <div className="grid grid-cols-2 gap-2.5">
+                    {mobileLauncherTiles.map((tile) => (
+                        <MobileVisualTile
+                            key={tile.id}
+                            title={tile.label}
+                            icon={tile.icon}
+                            badge={tile.badge ? String(tile.badge) : undefined}
+                            onClick={() => navigate(tile.href)}
+                        >
+                            <ArrowRight className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+                        </MobileVisualTile>
+                    ))}
+                </div>
+            </section>
+
+            {/* Up Next Carousel */}
+            {upNextCards.length > 0 && (
+                <MobileSnapCarousel
+                    title="Up Next"
+                    ariaLabel="Upcoming events and recent activity"
+                    action={
+                        <button
+                            type="button"
+                            onClick={() => navigate('/collaboration/inbox')}
+                            className="text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                            style={{ color: 'var(--accent)' }}
+                        >
+                            <span>Inbox</span>
+                            <ArrowRight className="w-3 h-3" />
+                        </button>
+                    }
+                >
+                    {upNextCards.map((card) => (
+                        <div key={card.id} className="w-[74%] shrink-0 snap-center">
+                            <MobileVisualTile
+                                title={card.title}
+                                icon={card.icon}
+                                badge={card.badge}
+                                onClick={() => navigate(card.href)}
+                            >
+                                <ArrowRight className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                            </MobileVisualTile>
+                        </div>
+                    ))}
+                </MobileSnapCarousel>
+            )}
+        </div>
+
+        {/* Desktop Workspace Dashboard (>= 768px — untouched) */}
+        <div className="hidden md:flex flex-col gap-4 sm:gap-5 p-3 sm:p-4 md:p-6 max-w-7xl mx-auto w-full animate-in fade-in duration-500">
             {/* Header Section */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -198,7 +370,19 @@ const PortalDashboard = () => {
             </div>
 
             {/* Stats Overview */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+            <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3">
+                <button
+                    type="button"
+                    onClick={() => navigate('/collaboration/home/tasks?assignee=me')}
+                    className="text-left cursor-pointer rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/40"
+                >
+                    <StatCard
+                        label="My Open Tasks"
+                        value={myTasksSummary.open.toLocaleString()}
+                        trend={`${myTasksSummary.total.toLocaleString()} assigned`}
+                        icon={ListChecks}
+                    />
+                </button>
                 <StatCard label="Upcoming Events" value={upcomingEvents.length.toLocaleString()} trend="Calendar" icon={Clock} />
                 <StatCard label="Open Pipeline" value={formattedPipeline} trend={`${deals.length.toLocaleString()} deals`} icon={Grid} />
                 <StatCard label="Workspaces" value={workspaces.length.toLocaleString()} trend="Active" icon={Users} />
@@ -245,6 +429,12 @@ const PortalDashboard = () => {
                             <h2 className="text-sm font-semibold text-brand-text">Quick Launch</h2>
                         </div>
                         <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5">
+                            <QuickAction 
+                                icon={ListChecks} 
+                                label="My Tasks" 
+                                sublabel="All workspaces & products" 
+                                onClick={() => navigate('/collaboration/home/tasks?assignee=me')}
+                            />
                             <QuickAction 
                                 icon={Activity} 
                                 label="Finance & Tax" 
@@ -357,6 +547,71 @@ const PortalDashboard = () => {
                 </div>
             </div>
         </div>
+        </>
+    );
+};
+
+const APP_ADMIN_ROLE_SET = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+
+const NonAdminWorkspaceRedirect = () => {
+    const { signOut } = useAuth();
+    const [loading, setLoading] = useState(true);
+    const [targetSlug, setTargetSlug] = useState(null);
+
+    useEffect(() => {
+        let alive = true;
+        listSpokeEntities('workspace', { limit: 20 })
+            .then((rows) => {
+                if (!alive) return;
+                const first = Array.isArray(rows) && rows.length > 0 ? String(rows[0]?.slug || '').trim().toLowerCase() : '';
+                setTargetSlug(first || null);
+            })
+            .catch(() => {
+                if (alive) setTargetSlug(null);
+            })
+            .finally(() => {
+                if (alive) setLoading(false);
+            });
+        return () => {
+            alive = false;
+        };
+    }, []);
+
+    if (loading) {
+        return (
+            <div className="flex items-center justify-center min-h-[60vh]">
+                <Loader2 className="w-5 h-5 animate-spin" style={{ color: 'var(--text-muted)' }} />
+            </div>
+        );
+    }
+    if (targetSlug) {
+        return <Navigate to={`/collaboration/${targetSlug}`} replace />;
+    }
+    return (
+        <div className="flex items-center justify-center min-h-[60vh] p-6">
+            <div
+                className="w-full max-w-sm rounded-xl border p-6 text-center space-y-3"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+            >
+                <Lock className="w-6 h-6 mx-auto" style={{ color: 'var(--text-muted)' }} />
+                <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    No workspace assigned to your account
+                </h2>
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    Contact your workspace administrator if you believe this is an error.
+                </p>
+                {typeof signOut === 'function' && (
+                    <button
+                        type="button"
+                        onClick={() => void signOut()}
+                        className="mt-2 px-4 py-1.5 rounded-lg border text-xs font-medium cursor-pointer"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                    >
+                        Sign out
+                    </button>
+                )}
+            </div>
+        </div>
     );
 };
 
@@ -364,11 +619,16 @@ const WorkspaceDashboardEntry = () => {
     const { user, viewAs } = useAuth();
     const effectiveRole = String(viewAs?.role || '').toLowerCase();
     const userRoles = Array.isArray(user?.roles) ? user.roles.map((r) => String(r || '').toLowerCase()) : [];
-    const isAdminReal = userRoles.some((r) => ['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin'].includes(r));
+    const isAdminReal = userRoles.some((r) => APP_ADMIN_ROLE_SET.has(r));
+    const isEffectiveAdmin = effectiveRole ? APP_ADMIN_ROLE_SET.has(effectiveRole) : isAdminReal;
 
     if (effectiveRole === 'recruiter' || (!effectiveRole && userRoles.includes('recruiter') && !isAdminReal)) {
         const targetSlug = viewAs?.workspace || 'wtw-ai-architect';
         return <Navigate to={`/apply/${targetSlug}`} replace />;
+    }
+
+    if (!isEffectiveAdmin) {
+        return <NonAdminWorkspaceRedirect />;
     }
 
     const activeWs = String(viewAs?.workspace || '').toLowerCase();

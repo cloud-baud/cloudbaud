@@ -1,4 +1,4 @@
-import { Cpu, Cloud, Code } from 'lucide-react';
+import { Cpu, Cloud, Code, Shield } from 'lucide-react';
 
 function cap({ slug, title, description, stack, features, stages, snippetTitle, snippet, outcomes, caseStudy, image = '/infographic-database.png' }) {
   return {
@@ -976,7 +976,7 @@ export const FULL_STACK_SUBCAPS = [
       ['Live Theme Audit', 'Verify computed styles across light/dark themes and multiple routes via Playwright.'],
     ],
     snippetTitle: 'theme_tokens.css',
-    snippet: `:root {\n  --bg-primary: #0b1120; --bg-surface: #111827;\n  --accent: #06b6d4; --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);\n}`,
+    snippet: `:root {\n  --bg-primary: #0d0817; --bg-surface: #160d29;\n  --accent: #7c3aed; --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);\n}`,
     outcomes: [
       ['100%', 'Instant dynamic repaint across every screen when switching themes'],
       ['0', 'Hardcoded palette or contrast violations in CI enforcer audits'],
@@ -1137,10 +1137,10 @@ export const FULL_STACK_SUBCAPS = [
   cap({
     slug: 'rbac-sso-auth',
     title: 'RBAC, SSO & Branded Magic Link Auth',
-    description: 'Frictionless enterprise authentication combining data-driven Login screens, Outlook-proof OTP/Magic Link emails, and audited role management.',
+    description: 'Frictionless enterprise authentication combining data-driven sign-in screens, Outlook-proof OTP/Magic Link emails, and audited role management.',
     stack: ['Supabase Auth / GoTrue', 'Entra ID SSO', 'OTP / Magic Link', 'Resend SMTP', 'Playwright Auth E2E'],
     features: [
-      ['Data-Driven Login Blueprint', 'Canonical LoginScreen hydrates copy, auth methods, and branding from Hub policies with inline 6-digit OTP.'],
+      ['Data-Driven Sign-in Blueprint', 'Canonical LoginScreen hydrates copy, auth methods, and branding from Hub policies with inline 6-digit OTP.'],
       ['Outlook-Proof Branded Emails', 'Table-based MSO-safe HTML templates with explicit logo dimensions and {{ .Token }} OTP codes.'],
       ['Automated Magic-Link Testing', 'End-to-end verification tests DNS, SMTP, redirect URLs, and link minting without exposing secrets.'],
     ],
@@ -1153,7 +1153,7 @@ export const FULL_STACK_SUBCAPS = [
     snippet: `// Hydrate PKCE / OTP tokens before route guards redirect to /portal\nawait hydrateAuthCallback(window.location);\nnavigate('/collaboration', { replace: true });`,
     outcomes: [
       ['100%', 'Outlook/Gmail rendering fidelity across all 5 auth email templates'],
-      ['0', 'Login redirect loops on Magic Link / PKCE callbacks'],
+      ['0', 'Sign-in redirect loops on Magic Link / PKCE callbacks'],
       ['Automated', '1-click Magic Link diagnostic test verifying DNS, SMTP, and templates'],
     ],
     caseStudy: [
@@ -1426,6 +1426,189 @@ export const FULL_STACK_SUBCAPS = [
   }),
 ];
 
+export const CYBERSECURITY_SUBCAPS = [
+  cap({
+    slug: 'zero-trust-iam',
+    title: 'Zero Trust Architecture & Identity Security',
+    description: 'Identity-first Zero Trust foundations built on Microsoft Entra ID OIDC/PKCE, phishing-resistant MFA/Passkeys, Conditional Access, PIM, and PostgreSQL RBAC/RLS.',
+    image: '/infographic-cybersecurity.svg',
+    stack: ['Microsoft Entra ID', 'OIDC / OAuth2 PKCE', 'Conditional Access', 'Entra PIM', 'PostgreSQL RLS'],
+    features: [
+      ['Phishing-Resistant Authentication', 'Enforce FIDO2 passkeys, Conditional Access device compliance, and zero static password sprawl across apps.'],
+      ['Just-in-Time Privileged Access', 'Eliminate standing Global Admin/Owner roles via Entra Privileged Identity Management (PIM) approvals.'],
+      ['Database-Enforced Least Privilege', 'Pair Hub JWT claims with PostgreSQL Row-Level Security so unauthorized tenant reads fail at the DB boundary.'],
+    ],
+    stages: [
+      ['Identity Federation', 'Connect workforce and external identities through Entra ID OIDC/PKCE with zero local password storage.'],
+      ['Policy Evaluation', 'Evaluate user risk, MFA posture, and device compliance before minting short-lived tokens.'],
+      ['Fine-Grained Enforcement', 'Enforce relationship-based RBAC in API handlers and RLS policies across every data tier.'],
+    ],
+    snippetTitle: 'zero_trust_policy.ts',
+    snippet: `const caller = await verifyHubCaller(req.headers, hubConfig);\nif (!caller.ok || !caller.mfaVerified) return json(401, { error: 'MFA required' });\nassertLeastPrivilege(caller.roles, requiredScope);`,
+    outcomes: [
+      ['0', 'Standing privileged admin accounts in production subscriptions'],
+      ['100%', 'API & database access governed by verified short-lived tokens'],
+      ['99.9%', 'Reduction in credential-stuffing and phishing takeover risk'],
+    ],
+    caseStudy: [
+      'Zero-Custody Identity Federation for Multi-Organization Bootcamps',
+      'Shared learning portals historically duplicated student credentials outside institutional security boundaries.',
+      'Implemented OAuth 2.0/PKCE Entra ID federation with least-privilege Graph scopes and zero external password storage.',
+      'Delivered seamless single sign-on while keeping 100% of identity governance inside the institutional tenant.',
+    ],
+  }),
+  cap({
+    slug: 'cloud-security-posture',
+    title: 'Cloud Security Posture Management (CSPM) & Hardening',
+    description: 'Continuous cloud security posture monitoring, CIS benchmark enforcement, and automated drift remediation across Azure, AWS, and multi-cloud estates.',
+    image: '/infographic-cybersecurity.svg',
+    stack: ['Microsoft Defender for Cloud', 'AWS Security Hub', 'Wiz', 'Azure Policy', 'CIS Benchmarks'],
+    features: [
+      ['Continuous Posture Scoring', 'Track real-time CIS, NIST, and cloud security benchmark scores across subscriptions and Kubernetes clusters.'],
+      ['Preventive Policy-as-Code', 'Block unencrypted storage, public SQL endpoints, and overly permissive IAM roles before deployment.'],
+      ['Key Vault & Secret Hygiene', 'Centralize encryption keys, TLS certs, and service credentials in Key Vault / KMS with expiry alerts.'],
+    ],
+    stages: [
+      ['Baseline Assessment', 'Scan cloud accounts against CIS & Cloud Security Benchmark controls to surface critical attack paths.'],
+      ['Preventive Guardrails', 'Deploy Azure Policy, AWS SCPs, and IaC Checkov gates to prevent misconfigurations at PR time.'],
+      ['Automated Remediation', 'Trigger auto-remediation workflows and Defender alerts on any out-of-band posture drift.'],
+    ],
+    snippetTitle: 'deny_public_storage.bicep',
+    snippet: `resource storagePolicy 'Microsoft.Authorization/policyAssignments@2022-06-01' = {\n  name: 'enforce-private-storage-tls12'\n  properties: { enforcementMode: 'Default', parameters: { minimumTlsVersion: { value: 'TLS1_2' } } }\n}`,
+    outcomes: [
+      ['95%', 'Drop in critical cloud misconfigurations within 30 days'],
+      ['0', 'Publicly exposed production databases or unencrypted object buckets'],
+      ['100%', 'Automated CIS / Defender posture coverage across cloud accounts'],
+    ],
+    caseStudy: [
+      'Multi-Cloud CSPM Hardening for Regulated SaaS Workloads',
+      'Rapid cloud adoption left inconsistent firewall rules and public PaaS endpoints across dev and prod subscriptions.',
+      'Enabled Defender for Cloud, enforced Private Link policies, and shifted Checkov scans into CI/CD.',
+      'Eliminated high-severity exposure paths and achieved continuous CIS benchmark compliance.',
+    ],
+  }),
+  cap({
+    slug: 'siem-soc-operations',
+    title: 'SIEM, Threat Detection & SOC Operations',
+    description: 'Centralized security telemetry, KQL threat hunting, automated SOAR containment playbooks, and incident response workflows powered by Microsoft Sentinel.',
+    image: '/infographic-cybersecurity.svg',
+    stack: ['Microsoft Sentinel', 'Log Analytics', 'KQL Threat Hunting', 'SOAR Playbooks', 'MITRE ATT&CK'],
+    features: [
+      ['Unified Security Data Lake', 'Correlate Entra ID sign-ins, firewall flows, Kubernetes audit logs, and SaaS events in one SIEM.'],
+      ['MITRE ATT&CK Analytics Rules', 'Detect impossible travel, privilege escalation, token replay, and anomalous data exfiltration in real time.'],
+      ['Automated SOAR Containment', 'Isolate compromised sessions, revoke refresh tokens, and page on-call analysts within seconds.'],
+    ],
+    stages: [
+      ['Telemetry Ingestion', 'Stream identity, cloud control-plane, endpoint, and application audit logs into Log Analytics.'],
+      ['Detection Engineering', 'Author tuned KQL analytics rules mapped to MITRE ATT&CK tactics to minimize false positives.'],
+      ['Automated Response', 'Execute Logic Apps / SOAR playbooks for rapid containment and post-incident forensics.'],
+    ],
+    snippetTitle: 'sentinel_anomalous_signin.kql',
+    snippet: `SigninLogs\n| where TimeGenerated > ago(1h) and ResultType == 0\n| summarize Locations = dcount(Location), IPs = make_set(IPAddress) by UserPrincipalName\n| where Locations >= 2`,
+    outcomes: [
+      ['< 5 min', 'Mean time to detect (MTTD) anomalous identity or cloud control-plane activity'],
+      ['75%', 'Reduction in SOC analyst alert fatigue via tuned KQL correlation rules'],
+      ['Automated', '1-click session revocation and ticket creation on high-severity alerts'],
+    ],
+    caseStudy: [
+      '24/7 Cloud SIEM Modernization with Microsoft Sentinel',
+      'Disparate log consoles prevented security teams from correlating suspicious logins with cloud API spikes.',
+      'Centralized Entra ID, Azure Activity, and app audit streams into Sentinel with automated SOAR containment.',
+      'Cut threat investigation time from hours to minutes with full forensic timelines.',
+    ],
+  }),
+  cap({
+    slug: 'devsecops-appsec',
+    title: 'DevSecOps, Application Security & Supply Chain',
+    description: 'Shift-left AppSec embedding SAST, DAST, container scanning (Trivy), SBOM generation, and secret-leak prevention directly into GitHub Actions and Azure DevOps.',
+    image: '/infographic-cybersecurity.svg',
+    stack: ['GitHub Advanced Security', 'Trivy', 'Checkov', 'OWASP Top 10', 'SBOM / SLSA'],
+    features: [
+      ['Pre-Merge SAST & Secret Scanning', 'Catch SQLi, XSS, SSRF, and accidental token commits directly inside pull requests before merge.'],
+      ['Container & Dependency Hygiene', 'Scan Docker images, npm/pip lockfiles, and generate signed SBOMs for every release artifact.'],
+      ['Signed OIDC Build Provenance', 'Eliminate long-lived CI deploy secrets with short-lived OIDC tokens and protected release environments.'],
+    ],
+    stages: [
+      ['Code & Secret Gate', 'Run CodeQL/SAST, secret regex/entropy scans, and OWASP dependency checks on every commit.'],
+      ['Artifact & IaC Scan', 'Scan container layers with Trivy and Terraform/Bicep plans with Checkov prior to registry push.'],
+      ['Runtime Verification', 'Verify zero exposed server secrets in client bundles and enforce strict CSP/HSTS headers.'],
+    ],
+    snippetTitle: 'devsecops_gate.yml',
+    snippet: `- name: Scan container & dependencies\n  uses: aquasecurity/trivy-action@master\n  with: { image-ref: '\${{ env.IMAGE_TAG }}', severity: 'CRITICAL,HIGH', exit-code: '1' }`,
+    outcomes: [
+      ['0', 'Critical or High unpatched CVEs reaching production deployments'],
+      ['100%', 'Pull requests checked for leaked secrets, SAST flaws, and IaC risks'],
+      ['4x', 'Faster vulnerability remediation with developer-friendly PR annotations'],
+    ],
+    caseStudy: [
+      'Shift-Left DevSecOps Pipeline Across 40+ Web & API Repositories',
+      'Manual quarterly security scans discovered dependency and IaC issues weeks after release.',
+      'Embedded automated Trivy, secret scanning, and static security enforcers into every PR pipeline.',
+      'Eliminated late-cycle security rework and prevented secret leaks before merge.',
+    ],
+  }),
+  cap({
+    slug: 'network-endpoint-security',
+    title: 'Network Defense, WAF & Endpoint Protection',
+    description: 'Defense-in-depth perimeter and east-west controls combining Hub-Spoke Azure Firewalls, Private Link, Cloudflare/App Gateway WAF, and endpoint EDR.',
+    image: '/infographic-cybersecurity.svg',
+    stack: ['Azure Firewall', 'Private Link', 'Cloudflare / App Gateway WAF', 'Microsoft Defender for Endpoint', 'TLS 1.3'],
+    features: [
+      ['Private-Only Data Plane', 'Route SQL, Storage, Key Vault, and AI endpoints exclusively over Private Endpoints with zero internet exposure.'],
+      ['Edge WAF & Bot Mitigation', 'Stop OWASP Layer-7 attacks, credential stuffing, and DDoS floods at the global edge before origin compute.'],
+      ['Micro-Segmented Workloads', 'Enforce NSGs and Kubernetes NetworkPolicies restricting pod-to-pod and spoke-to-spoke blast radius.'],
+    ],
+    stages: [
+      ['Edge Perimeter', 'Terminate TLS 1.3 at WAF with strict rate limiting, geo/bot rules, and HSTS headers.'],
+      ['Hub-Spoke Inspection', 'Inspect north-south and east-west traffic centrally through Azure Firewall & Private DNS.'],
+      ['Endpoint & Workload EDR', 'Monitor hosts and containers with Defender EDR behavioral protection and automated isolation.'],
+    ],
+    snippetTitle: 'private_endpoint.bicep',
+    snippet: `resource kvPrivateEndpoint 'Microsoft.Network/privateEndpoints@2023-09-01' = {\n  name: 'pe-keyvault-prod'\n  properties: { subnet: { id: privateSubnetId }, privateLinkServiceConnections: [...] }\n}`,
+    outcomes: [
+      ['100%', 'Data-tier PaaS services isolated behind Private Endpoints'],
+      ['99.9%', 'Automated Layer-7 bot & exploit traffic blocked at edge WAF'],
+      ['Zero', 'Lateral movement paths across air-gapped lab and production VNets'],
+    ],
+    caseStudy: [
+      'Air-Gapped Network Segmentation for Cloud Engineering Labs',
+      'Shared training and sandbox environments needed internet access for package installs without risking campus production networks.',
+      'Architected an air-gapped Management Group with zero VNet peering, strict NSGs, and SKU/egress policies.',
+      'Passed institutional IT security review with complete blast-radius isolation.',
+    ],
+  }),
+  cap({
+    slug: 'grc-compliance-audit',
+    title: 'Governance, Risk & Compliance (GRC) Automation',
+    description: 'Audit-ready compliance engineering automating continuous evidence collection and technical controls for SOC 2 Type II, HIPAA, PCI-DSS, NIST CSF, and StateRAMP.',
+    image: '/infographic-cybersecurity.svg',
+    stack: ['SOC 2 Type II', 'HIPAA / HITECH', 'PCI-DSS', 'NIST CSF 2.0', 'FedRAMP / StateRAMP'],
+    features: [
+      ['Control-to-Code Mapping', 'Map regulatory controls directly to automated Terraform policies, RLS rules, and CI/CD gates.'],
+      ['Tamper-Evident Audit Trails', 'Capture every access grant, config change, and deployment in immutable append-only event ledgers.'],
+      ['Continuous Audit Readiness', 'Replace frantic annual screenshot hunts with live compliance posture scorecards and evidence exports.'],
+    ],
+    stages: [
+      ['Framework Crosswalk', 'Map business scope to SOC 2, HIPAA, PCI-DSS, or NIST CSF control objectives.'],
+      ['Technical Control Rollout', 'Implement encryption, MFA, backup PITR, logging, and least-privilege access in code.'],
+      ['Evidence Automation', 'Stream continuous control verification results and immutable event logs for auditors.'],
+    ],
+    snippetTitle: 'compliance_control_check.sql',
+    snippet: `SELECT event_type, actor, created_at, payload->>'operation_key' AS op_key\nFROM saas.events\nWHERE event_type LIKE 'security.%' OR event_type LIKE 'policy.%'\nORDER BY created_at DESC LIMIT 100;`,
+    outcomes: [
+      ['75%', 'Reduction in engineering hours spent preparing for annual security audits'],
+      ['100%', 'Immutable audit trail across policy, RBAC, and deployment events'],
+      ['Multi-Framework', 'Single control baseline satisfying SOC 2, HIPAA, and NIST CSF'],
+    ],
+    caseStudy: [
+      'Continuous Audit Readiness Across Healthcare & Finance Workspaces',
+      'Enterprise buyers required proof of encryption, RBAC isolation, and change control before signing contracts.',
+      'Wired automated policy/RLS checks and immutable event logging into the core platform governance layer.',
+      'Accelerated enterprise security questionnaires from 6 weeks to 48 hours.',
+    ],
+  }),
+];
+
 export const ENGINEERING_PILLAR_ENTRIES = [
   {
     id: 'platforms-engineering',
@@ -1433,8 +1616,27 @@ export const ENGINEERING_PILLAR_ENTRIES = [
     icon: Cloud,
     title: 'Platforms Engineering',
     description: 'Azure & AWS Landing Zones, Kubernetes (AKS/EKS), Terraform/Bicep IaC, Zero Trust Security, Observability, and Cloud FinOps',
-    infographic: '/infographic-database.png',
+    infographic: '/infographic-devops.png',
+    bootcampTrack: {
+      name: 'Platforms Engineering',
+      credentials: 'Microsoft AZ-104 + CompTIA Network+',
+      url: 'https://seattle-technical.com',
+    },
     capabilities: PLATFORMS_ENGINEERING_SUBCAPS,
+  },
+  {
+    id: 'cybersecurity',
+    slug: 'cybersecurity',
+    icon: Shield,
+    title: 'Cybersecurity',
+    description: 'Zero Trust Identity (Entra ID), Cloud Security Posture (CSPM), Microsoft Sentinel SIEM/SOC, DevSecOps, and SOC 2 / HIPAA / PCI Compliance',
+    infographic: '/infographic-cybersecurity.svg',
+    bootcampTrack: {
+      name: 'Cybersecurity',
+      credentials: 'Microsoft SC-500 + CompTIA Security+',
+      url: 'https://seattle-technical.com',
+    },
+    capabilities: CYBERSECURITY_SUBCAPS,
   },
   {
     id: 'full-stack',

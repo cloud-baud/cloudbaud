@@ -265,7 +265,7 @@ function computeSlotsByLocalDate(availability, busySlots, durationMinutes) {
 export default function RecruiterWorkspacePage() {
   const { roleSlug } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { user, viewAs } = useAuth();
+  const { user, loading: authLoading, viewAs } = useAuth();
   const [role, setRole] = useState(null);
   const [candidateProfile, setCandidateProfile] = useState(null);
   const [loadingRole, setLoadingRole] = useState(true);
@@ -789,6 +789,7 @@ export default function RecruiterWorkspacePage() {
 
   // Load role configuration and candidate_profile strictly from CBDC Spoke Supabase (zero hardcoding)
   useEffect(() => {
+    if (authLoading) return undefined;
     let active = true;
     const rawSlug = String(roleSlug || '').trim();
     const normalizedSlug = rawSlug.toLowerCase();
@@ -805,8 +806,13 @@ export default function RecruiterWorkspacePage() {
       );
     };
 
+    const usePublicJobRead = !user;
     const cachedRoleRows = normalizedSlug
-      ? peekSpokeEntitiesCache('job_application', { slug: normalizedSlug, publicRead: true, limit: 1 })
+      ? peekSpokeEntitiesCache('job_application', {
+          slug: normalizedSlug,
+          publicRead: usePublicJobRead,
+          limit: 1,
+        })
       : null;
     const cachedProfiles = peekSpokeEntitiesCache('candidate_profile', { publicRead: true, limit: 10 });
     const cachedMatch = cachedRoleRows?.[0] || null;
@@ -824,12 +830,16 @@ export default function RecruiterWorkspacePage() {
       if (!normalizedSlug) return [];
       const rows = await listSpokeEntities('job_application', {
         slug: normalizedSlug,
-        publicRead: true,
+        publicRead: usePublicJobRead,
         limit: 1,
       });
       if (Array.isArray(rows) && rows.length > 0) return rows;
       if (rawSlug && rawSlug !== normalizedSlug) {
-        return listSpokeEntities('job_application', { slug: rawSlug, publicRead: true, limit: 1 });
+        return listSpokeEntities('job_application', {
+          slug: rawSlug,
+          publicRead: usePublicJobRead,
+          limit: 1,
+        });
       }
       return [];
     };
@@ -864,7 +874,7 @@ export default function RecruiterWorkspacePage() {
     return () => {
       active = false;
     };
-  }, [roleSlug]);
+  }, [roleSlug, user?.id, authLoading]);
 
   useEffect(() => {
     setJdDraft(String(role?.jobDescription || ''));
@@ -1133,16 +1143,19 @@ export default function RecruiterWorkspacePage() {
   if (loadingRole) {
     return (
       <div className="w-full py-24 flex flex-col items-center justify-center gap-3 text-slate-300">
-        <Loader2 className="w-6 h-6 animate-spin text-cyan-400" />
+        <Loader2 className="w-6 h-6 animate-spin text-violet-400" />
         <p className="text-sm">Loading candidate workspace from Supabase...</p>
       </div>
     );
   }
 
   if (!role) {
+    const isRestricted = /access denied|restricted|403/i.test(loadError);
     return (
       <div className="max-w-xl mx-auto px-6 py-20 text-center space-y-3 text-slate-200">
-        <h1 className="text-xl font-bold text-white">Candidate Workspace Not Found</h1>
+        <h1 className="text-xl font-bold text-white">
+          {isRestricted ? 'Access Restricted' : 'Candidate Workspace Not Found'}
+        </h1>
         <p className="text-sm text-slate-400">{loadError || 'This workspace link is invalid or archived.'}</p>
       </div>
     );
@@ -1906,7 +1919,7 @@ export default function RecruiterWorkspacePage() {
   };
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col w-full text-slate-100 selection:bg-cyan-500/30">
+    <div className="flex-1 min-h-0 flex flex-col w-full text-slate-100 selection:bg-violet-500/30">
       {/* Single Compact Document Header Bar (L3 navigation stays strictly in the Left Rail) */}
       <div
         className="min-h-9 py-1 sm:py-0 sm:h-10 px-3 border-b flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 sm:gap-3 shrink-0"
@@ -1917,12 +1930,12 @@ export default function RecruiterWorkspacePage() {
             <Sparkles className="w-3.5 h-3.5 text-violet-300 shrink-0" />
             <strong className="text-white shrink-0">Jishnu Nath</strong>
             <span className="text-slate-500 shrink-0">&bull;</span>
-            <strong className="text-cyan-300 shrink-0">{role.company}</strong>
+            <strong className="text-violet-300 shrink-0">{role.company}</strong>
             <span className="text-slate-400 truncate">({role.roleTitle})</span>
           </span>
           <span className="h-4 w-px bg-white/10 hidden lg:inline-block shrink-0" />
           <div className="hidden lg:flex items-center gap-1.5 text-xs text-slate-300 min-w-0">
-            <FileText className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <FileText className="w-3.5 h-3.5 text-violet-400 shrink-0" />
             <span className="truncate max-w-56 font-medium">{role.resumeFilename}</span>
             <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/25 text-[10px] font-medium text-emerald-300 shrink-0">
               <FileCheck2 className="w-3 h-3" />
@@ -1968,7 +1981,7 @@ export default function RecruiterWorkspacePage() {
             href={role.resumeUrl}
             download={role.resumeFilename}
             onClick={() => void recordWorkspaceActivity('resume.downloaded', { detail: role.resumeFilename })}
-            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-md bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-semibold text-xs transition whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1 rounded-md bg-[#5b21b6] hover:bg-[#4c1d95] text-white font-semibold text-xs transition whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Download PDF</span>
@@ -2945,7 +2958,7 @@ export default function RecruiterWorkspacePage() {
                         onClick={() => setCoverLetterSection(s.id)}
                         className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
                           coverLetterSection === s.id
-                            ? 'bg-cyan-400/20 text-cyan-200'
+                            ? 'bg-violet-400/20 text-violet-200'
                             : 'text-slate-400 hover:text-white'
                         }`}
                       >
@@ -2998,7 +3011,7 @@ export default function RecruiterWorkspacePage() {
                               type="text"
                               value={effectiveProfile?.full_name || ''}
                               onChange={(e) => setProfileDraft((p) => ({ ...p, full_name: e.target.value }))}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                             />
                           </div>
                           <div>
@@ -3007,7 +3020,7 @@ export default function RecruiterWorkspacePage() {
                               type="text"
                               value={effectiveProfile?.headline_title || ''}
                               onChange={(e) => setProfileDraft((p) => ({ ...p, headline_title: e.target.value }))}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                             />
                           </div>
                         </div>
@@ -3019,7 +3032,7 @@ export default function RecruiterWorkspacePage() {
                             value={effectiveProfile?.avatar_url || ''}
                             onChange={(e) => setProfileDraft((p) => ({ ...p, avatar_url: e.target.value }))}
                             placeholder="/jishnu-nath-headshot.jpg or https://..."
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-400"
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-violet-400"
                           />
                         </div>
 
@@ -3030,7 +3043,7 @@ export default function RecruiterWorkspacePage() {
                             value={effectiveProfile?.qr_code_url || ''}
                             onChange={(e) => setProfileDraft((p) => ({ ...p, qr_code_url: e.target.value }))}
                             placeholder="/jishnu-nath-qr.png or https://..."
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-400"
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-violet-400"
                           />
                         </div>
 
@@ -3048,7 +3061,7 @@ export default function RecruiterWorkspacePage() {
                                 type="text"
                                 value={effectiveProfile?.sidebar_color || '#381850'}
                                 onChange={(e) => setProfileDraft((p) => ({ ...p, sidebar_color: e.target.value }))}
-                                className="flex-1 rounded-lg bg-slate-900/90 border border-white/15 px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-cyan-400"
+                                className="flex-1 rounded-lg bg-slate-900/90 border border-white/15 px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
                               />
                             </div>
                           </div>
@@ -3069,7 +3082,7 @@ export default function RecruiterWorkspacePage() {
                                 onChange={(e) =>
                                   setProfileDraft((p) => ({ ...p, sidebar_accent_color: e.target.value }))
                                 }
-                                className="flex-1 rounded-lg bg-slate-900/90 border border-white/15 px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-cyan-400"
+                                className="flex-1 rounded-lg bg-slate-900/90 border border-white/15 px-2.5 py-1.5 text-xs font-mono text-white focus:outline-none focus:border-violet-400"
                               />
                             </div>
                           </div>
@@ -3092,7 +3105,7 @@ export default function RecruiterWorkspacePage() {
                             type="button"
                             onClick={handleSaveProfileToSupabase}
                             disabled={savingProfile || !hasProfileDraft}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 text-slate-950 font-bold text-xs transition cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#5b21b6] hover:bg-[#4c1d95] disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer"
                           >
                             {savingProfile ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
                             {savingProfile ? 'Saving...' : 'Save to Supabase'}
@@ -3114,7 +3127,7 @@ export default function RecruiterWorkspacePage() {
                         <button
                           type="button"
                           onClick={handlePrintCoverLetterDoc}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-xs transition cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#5b21b6] hover:bg-[#4c1d95] text-white font-bold text-xs transition cursor-pointer"
                         >
                           <Printer className="w-3.5 h-3.5" />
                           Print / Save 1-Page PDF
@@ -3136,7 +3149,7 @@ export default function RecruiterWorkspacePage() {
                               type="text"
                               value={effectiveProfile?.address_line1 || ''}
                               onChange={(e) => setProfileDraft((p) => ({ ...p, address_line1: e.target.value }))}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                             />
                           </div>
                           <div>
@@ -3145,7 +3158,7 @@ export default function RecruiterWorkspacePage() {
                               type="text"
                               value={effectiveProfile?.address_line2 || ''}
                               onChange={(e) => setProfileDraft((p) => ({ ...p, address_line2: e.target.value }))}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                             />
                           </div>
                         </div>
@@ -3157,7 +3170,7 @@ export default function RecruiterWorkspacePage() {
                               type="text"
                               value={effectiveProfile?.phone_label || ''}
                               onChange={(e) => setProfileDraft((p) => ({ ...p, phone_label: e.target.value }))}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                             />
                           </div>
                           <div>
@@ -3174,7 +3187,7 @@ export default function RecruiterWorkspacePage() {
                                   phone_href: digits ? `tel:${digits}` : '',
                                 }));
                               }}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                             />
                           </div>
                         </div>
@@ -3186,7 +3199,7 @@ export default function RecruiterWorkspacePage() {
                               type="email"
                               value={effectiveProfile?.email || ''}
                               onChange={(e) => setProfileDraft((p) => ({ ...p, email: e.target.value }))}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                             />
                           </div>
                           <div>
@@ -3195,7 +3208,7 @@ export default function RecruiterWorkspacePage() {
                               type="text"
                               value={effectiveProfile?.citizenship || ''}
                               onChange={(e) => setProfileDraft((p) => ({ ...p, citizenship: e.target.value }))}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                             />
                           </div>
                         </div>
@@ -3207,7 +3220,7 @@ export default function RecruiterWorkspacePage() {
                               type="text"
                               value={effectiveProfile?.linkedin_handle || ''}
                               onChange={(e) => setProfileDraft((p) => ({ ...p, linkedin_handle: e.target.value }))}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                             />
                           </div>
                           <div>
@@ -3216,7 +3229,7 @@ export default function RecruiterWorkspacePage() {
                               type="url"
                               value={effectiveProfile?.linkedin_url || ''}
                               onChange={(e) => setProfileDraft((p) => ({ ...p, linkedin_url: e.target.value }))}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-violet-400"
                             />
                           </div>
                         </div>
@@ -3228,7 +3241,7 @@ export default function RecruiterWorkspacePage() {
                               type="text"
                               value={effectiveProfile?.website_label || ''}
                               onChange={(e) => setProfileDraft((p) => ({ ...p, website_label: e.target.value }))}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                             />
                           </div>
                           <div>
@@ -3237,7 +3250,7 @@ export default function RecruiterWorkspacePage() {
                               type="url"
                               value={effectiveProfile?.website_url || ''}
                               onChange={(e) => setProfileDraft((p) => ({ ...p, website_url: e.target.value }))}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-violet-400"
                             />
                           </div>
                         </div>
@@ -3249,7 +3262,7 @@ export default function RecruiterWorkspacePage() {
                               type="text"
                               value={effectiveProfile?.github_handle || ''}
                               onChange={(e) => setProfileDraft((p) => ({ ...p, github_handle: e.target.value }))}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                             />
                           </div>
                           <div>
@@ -3258,7 +3271,7 @@ export default function RecruiterWorkspacePage() {
                               type="url"
                               value={effectiveProfile?.github_url || ''}
                               onChange={(e) => setProfileDraft((p) => ({ ...p, github_url: e.target.value }))}
-                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-cyan-400"
+                              className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white font-mono focus:outline-none focus:border-violet-400"
                             />
                           </div>
                         </div>
@@ -3280,7 +3293,7 @@ export default function RecruiterWorkspacePage() {
                             type="button"
                             onClick={handleSaveProfileToSupabase}
                             disabled={savingProfile || !hasProfileDraft}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 text-slate-950 font-bold text-xs transition cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#5b21b6] hover:bg-[#4c1d95] disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer"
                           >
                             {savingProfile ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
                             {savingProfile ? 'Saving...' : 'Save to Supabase'}
@@ -3301,7 +3314,7 @@ export default function RecruiterWorkspacePage() {
                         {effectiveProfile?.email && (
                           <div className="flex justify-between gap-2 pb-2 border-b border-white/10">
                             <span className="text-slate-400">Email</span>
-                            <a href={`mailto:${effectiveProfile.email}`} className="text-cyan-300 underline">
+                            <a href={`mailto:${effectiveProfile.email}`} className="text-violet-300 underline">
                               {effectiveProfile.email}
                             </a>
                           </div>
@@ -3409,7 +3422,7 @@ export default function RecruiterWorkspacePage() {
                               setCoverLetterOverrides((prev) => ({ ...prev, roleTitle: e.target.value }))
                             }
                             placeholder="Target Role Title"
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                           />
                         </div>
                         <div>
@@ -3423,7 +3436,7 @@ export default function RecruiterWorkspacePage() {
                               setCoverLetterOverrides((prev) => ({ ...prev, company: e.target.value }))
                             }
                             placeholder="Leave blank if unknown / confidential"
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                           />
                         </div>
                       </div>
@@ -3437,7 +3450,7 @@ export default function RecruiterWorkspacePage() {
                             onChange={(e) =>
                               setCoverLetterOverrides((prev) => ({ ...prev, date: e.target.value }))
                             }
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                           />
                         </div>
                         <div>
@@ -3446,7 +3459,7 @@ export default function RecruiterWorkspacePage() {
                             type="text"
                             value={clEffectiveSubject}
                             onChange={(e) => setCoverLetterSubject(e.target.value)}
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                           />
                         </div>
                       </div>
@@ -3459,7 +3472,7 @@ export default function RecruiterWorkspacePage() {
                               <button
                                 type="button"
                                 onClick={() => setCoverLetterBody(null)}
-                                className="text-[11px] text-cyan-300 hover:underline cursor-pointer"
+                                className="text-[11px] text-violet-300 hover:underline cursor-pointer"
                               >
                                 Re-sync with parameters
                               </button>
@@ -3485,7 +3498,7 @@ export default function RecruiterWorkspacePage() {
                           rows={9}
                           value={clEffectiveBody}
                           onChange={(e) => setCoverLetterBody(e.target.value)}
-                          className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2.5 text-xs text-white leading-relaxed focus:outline-none focus:border-cyan-400 resize-y"
+                          className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2.5 text-xs text-white leading-relaxed focus:outline-none focus:border-violet-400 resize-y"
                         />
                       </div>
 
@@ -3508,7 +3521,7 @@ export default function RecruiterWorkspacePage() {
                         <button
                           type="submit"
                           disabled={coverLetterSending}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-60 text-slate-950 font-bold text-xs transition cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#5b21b6] hover:bg-[#4c1d95] disabled:opacity-60 text-white font-bold text-xs transition cursor-pointer"
                         >
                           {coverLetterSending ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -3521,7 +3534,7 @@ export default function RecruiterWorkspacePage() {
                         <button
                           type="button"
                           onClick={handleCopyPersonalizedCoverLink}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-cyan-400/35 bg-cyan-400/10 hover:bg-cyan-400/20 text-xs font-semibold text-cyan-200 transition cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-violet-400/35 bg-violet-400/10 hover:bg-violet-400/20 text-xs font-semibold text-violet-200 transition cursor-pointer"
                         >
                           {copiedCoverLink ? (
                             <Check className="w-3.5 h-3.5 text-emerald-400" />
@@ -3563,7 +3576,7 @@ export default function RecruiterWorkspacePage() {
                         </div>
                         <div className="flex justify-between gap-2 pb-2 border-b border-white/10">
                           <span className="text-slate-400">Role</span>
-                          <span className="font-semibold text-cyan-300 text-right">{cl.roleTitle}</span>
+                          <span className="font-semibold text-violet-300 text-right">{cl.roleTitle}</span>
                         </div>
                         {cl.company && (
                           <div className="flex justify-between gap-2 pb-2 border-b border-white/10">
@@ -3581,7 +3594,7 @@ export default function RecruiterWorkspacePage() {
                         <button
                           type="button"
                           onClick={handlePrintCoverLetterDoc}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-slate-950 font-bold text-xs transition cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#5b21b6] hover:bg-[#4c1d95] text-white font-bold text-xs transition cursor-pointer"
                         >
                           <Printer className="w-3.5 h-3.5" />
                           Print / Save 1-Page PDF
@@ -3589,7 +3602,7 @@ export default function RecruiterWorkspacePage() {
                         <button
                           type="button"
                           onClick={() => setActiveTab('schedule')}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-cyan-400/40 bg-cyan-400/10 hover:bg-cyan-400/20 text-cyan-200 font-semibold text-xs transition cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-violet-400/40 bg-violet-400/10 hover:bg-violet-400/20 text-violet-200 font-semibold text-xs transition cursor-pointer"
                         >
                           <Calendar className="w-3.5 h-3.5" />
                           Schedule Interview
@@ -3758,7 +3771,7 @@ export default function RecruiterWorkspacePage() {
               <div className="rounded-xl border border-white/10 bg-[#0b1120] p-5">
                 <h2 className="text-base font-bold text-white mb-1">Send a Note or Question</h2>
                 <p className="text-xs text-slate-400 mb-5">
-                  Delivered straight to <span className="text-cyan-300">jish.nath@cloudbaud.com</span> — typically respond within a few hours.
+                  Delivered straight to <span className="text-violet-300">jish.nath@cloudbaud.com</span> — typically respond within a few hours.
                 </p>
 
                 {noteStatus === 'sent' ? (
@@ -3887,27 +3900,27 @@ export default function RecruiterWorkspacePage() {
                         value={noteForm.message}
                         onChange={(e) => setNoteForm({ ...noteForm, message: e.target.value })}
                         placeholder="Ask about Azure AI Foundry / Copilot Studio / M365 experience, share interview logistics, or leave hiring manager questions..."
-                        className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                        className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                       />
                     </div>
 
                     {noteStatus === 'error' && (
                       <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-300">
                         {noteError}{' '}
-                        <a href={mailtoFallback} className="underline text-cyan-300 ml-1">
+                        <a href={mailtoFallback} className="underline text-violet-300 ml-1">
                           Email Jishnu directly instead
                         </a>
                       </div>
                     )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <a href={mailtoFallback} className="text-xs text-slate-400 hover:text-cyan-300 transition">
+                      <a href={mailtoFallback} className="text-xs text-slate-400 hover:text-violet-300 transition">
                         Or open in email client &rarr;
                       </a>
                       <button
                         type="submit"
                         disabled={noteStatus === 'submitting'}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-60 text-slate-950 font-bold text-xs transition cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#5b21b6] hover:bg-[#4c1d95] disabled:opacity-60 text-white font-bold text-xs transition cursor-pointer"
                       >
                         <Send className="w-3.5 h-3.5" />
                         {noteStatus === 'submitting' ? 'Sending...' : 'Send Note'}
@@ -3954,7 +3967,7 @@ export default function RecruiterWorkspacePage() {
                         </p>
                       </div>
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/4 border border-white/10 text-[11px] text-slate-300">
-                        <Globe className="w-3 h-3 text-cyan-400" />
+                        <Globe className="w-3 h-3 text-violet-400" />
                         {localTzShort}
                       </span>
                     </div>
@@ -4019,7 +4032,7 @@ export default function RecruiterWorkspacePage() {
                                 }}
                                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition cursor-pointer ${
                                   schedDuration === d.minutes
-                                    ? 'bg-cyan-400/20 border-cyan-400 text-cyan-200'
+                                    ? 'bg-violet-400/20 border-violet-400 text-violet-200'
                                     : 'bg-white/3 border-white/10 text-slate-400 hover:text-white hover:border-white/20'
                                 }`}
                               >
@@ -4033,7 +4046,7 @@ export default function RecruiterWorkspacePage() {
                         {/* Calendly-style Date Picker + Time Slot Grid */}
                         {loadingAvailability ? (
                           <div className="py-10 flex items-center justify-center gap-2 text-xs text-slate-400">
-                            <Loader2 className="w-4 h-4 animate-spin text-cyan-400" />
+                            <Loader2 className="w-4 h-4 animate-spin text-violet-400" />
                             Loading {availabilityOwner.name}&apos;s availability...
                           </div>
                         ) : (
@@ -4098,15 +4111,15 @@ export default function RecruiterWorkspacePage() {
                                       }
                                       className={`relative h-8 rounded-md text-xs font-medium transition flex flex-col items-center justify-center ${
                                         isSelected
-                                          ? 'bg-cyan-400 text-slate-950 font-bold shadow-sm'
+                                          ? 'bg-[#5b21b6] text-white font-bold shadow-sm'
                                           : isAvailable
-                                            ? 'bg-cyan-400/10 text-cyan-200 border border-cyan-400/30 hover:bg-cyan-400/20 cursor-pointer'
+                                            ? 'bg-violet-400/10 text-violet-200 border border-violet-400/30 hover:bg-violet-400/20 cursor-pointer'
                                             : 'text-slate-600 cursor-not-allowed'
                                       }`}
                                     >
                                       <span>{cellDate.getDate()}</span>
                                       {isAvailable && !isSelected && (
-                                        <span className="w-1 h-1 rounded-full bg-cyan-400 absolute bottom-0.5" />
+                                        <span className="w-1 h-1 rounded-full bg-violet-400 absolute bottom-0.5" />
                                       )}
                                     </button>
                                   );
@@ -4142,8 +4155,8 @@ export default function RecruiterWorkspacePage() {
                                         }}
                                         className={`px-2 py-2 rounded-md text-xs font-medium border text-center transition cursor-pointer ${
                                           isChosen
-                                            ? 'bg-cyan-400 border-cyan-300 text-slate-950 font-bold'
-                                            : 'bg-white/3 border-white/15 text-slate-200 hover:border-cyan-400/60 hover:bg-cyan-400/10'
+                                            ? 'bg-[#5b21b6] border-[#6d28d9] text-white font-bold'
+                                            : 'bg-white/3 border-white/15 text-slate-200 hover:border-violet-400/60 hover:bg-violet-400/10'
                                         }`}
                                       >
                                         {formatSlotTime(slot.start)}
@@ -4167,7 +4180,7 @@ export default function RecruiterWorkspacePage() {
                                 value={schedForm.name}
                                 onChange={(e) => setSchedForm({ ...schedForm, name: e.target.value })}
                                 placeholder="Jane Doe"
-                                className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                                className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                               />
                             </div>
                             <div>
@@ -4178,7 +4191,7 @@ export default function RecruiterWorkspacePage() {
                                 value={schedForm.email}
                                 onChange={(e) => setSchedForm({ ...schedForm, email: e.target.value })}
                                 placeholder="recruiter@wtwco.com"
-                                className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                                className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                               />
                             </div>
                           </div>
@@ -4186,12 +4199,12 @@ export default function RecruiterWorkspacePage() {
 
                         {/* Selected slot confirmation bar + optional notes */}
                         {selectedSlot && (
-                          <div className="rounded-lg border border-cyan-400/35 bg-cyan-400/10 px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                            <span className="inline-flex items-center gap-1.5 text-cyan-100 font-medium">
-                              <Calendar className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                          <div className="rounded-lg border border-violet-400/35 bg-violet-400/10 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                            <span className="inline-flex items-center gap-1.5 text-violet-100 font-medium">
+                              <Calendar className="w-3.5 h-3.5 text-violet-300 shrink-0" />
                               {formatSlotWithZone(selectedSlot.start, selectedSlot.end)}
                             </span>
-                            <span className="text-[11px] text-cyan-200/80 shrink-0">{schedDuration} min</span>
+                            <span className="text-[11px] text-violet-200/80 shrink-0">{schedDuration} min</span>
                           </div>
                         )}
 
@@ -4204,14 +4217,14 @@ export default function RecruiterWorkspacePage() {
                             value={schedForm.notes}
                             onChange={(e) => setSchedForm({ ...schedForm, notes: e.target.value })}
                             placeholder="Optional agenda, Teams/Zoom link, or additional attendees..."
-                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                            className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                           />
                         </div>
 
                         {schedStatus === 'error' && (
                           <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-300">
                             {schedError}{' '}
-                            <a href={mailtoFallback} className="underline text-cyan-300 ml-1">
+                            <a href={mailtoFallback} className="underline text-violet-300 ml-1">
                               Email {availabilityOwner.name} directly instead
                             </a>
                           </div>
@@ -4221,7 +4234,7 @@ export default function RecruiterWorkspacePage() {
                           <button
                             type="submit"
                             disabled={schedStatus === 'submitting' || !selectedSlot}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-50 text-slate-950 font-bold text-xs transition cursor-pointer"
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#5b21b6] hover:bg-[#4c1d95] disabled:opacity-50 text-white font-bold text-xs transition cursor-pointer"
                           >
                             <Calendar className="w-3.5 h-3.5" />
                             {schedStatus === 'submitting' ? 'Confirming...' : 'Confirm Booking'}
@@ -4236,37 +4249,37 @@ export default function RecruiterWorkspacePage() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                       <a
                         href={`mailto:${availabilityOwner.email}`}
-                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/3 border border-white/10 hover:border-cyan-400/40 transition"
+                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/3 border border-white/10 hover:border-violet-400/40 transition"
                       >
-                        <Mail className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <Mail className="w-3.5 h-3.5 text-violet-400 shrink-0" />
                         <span className="truncate">{availabilityOwner.email}</span>
                       </a>
                       <a
                         href="tel:+14257492101"
-                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/3 border border-white/10 hover:border-cyan-400/40 transition"
+                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/3 border border-white/10 hover:border-violet-400/40 transition"
                       >
-                        <Phone className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <Phone className="w-3.5 h-3.5 text-violet-400 shrink-0" />
                         <span className="truncate">+1 (425) 749-2101</span>
                       </a>
                       <button
                         type="button"
                         onClick={() => setActiveTab('linkedin')}
-                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/3 border border-white/10 hover:border-cyan-400/40 transition cursor-pointer text-left"
+                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/3 border border-white/10 hover:border-violet-400/40 transition cursor-pointer text-left"
                       >
-                        <Linkedin className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <Linkedin className="w-3.5 h-3.5 text-violet-400 shrink-0" />
                         <span className="truncate">linkedin.com/in/jishnunath</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => setActiveTab('github')}
-                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/3 border border-white/10 hover:border-cyan-400/40 transition cursor-pointer text-left"
+                        className="flex items-center gap-2 p-2.5 rounded-lg bg-white/3 border border-white/10 hover:border-violet-400/40 transition cursor-pointer text-left"
                       >
-                        <Github className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <Github className="w-3.5 h-3.5 text-violet-400 shrink-0" />
                         <span className="truncate">github.com/jishnunath</span>
                       </button>
                     </div>
                     <div className="flex items-center gap-1.5 text-[11px] text-slate-400 pt-1">
-                      <MapPin className="w-3.5 h-3.5 text-cyan-400" />
+                      <MapPin className="w-3.5 h-3.5 text-violet-400" />
                       Bellevue, WA 98007 &bull; US Citizen
                     </div>
                   </div>
@@ -4675,7 +4688,7 @@ export default function RecruiterWorkspacePage() {
 
                 {/* LinkedIn-style Profile Card */}
                 <div className="rounded-xl border border-white/10 bg-[#0b1120] overflow-hidden">
-                  <div className="relative h-28 bg-linear-to-r from-[#0a66c2]/40 via-steel-dark to-cyan-500/20 overflow-hidden">
+                  <div className="relative h-28 bg-linear-to-r from-[#0a66c2]/40 via-steel-dark to-violet-500/20 overflow-hidden">
                     <img
                       src="/linkedin-banner.png"
                       alt="Jishnu Nath LinkedIn Banner"
@@ -4694,7 +4707,7 @@ export default function RecruiterWorkspacePage() {
                           className="w-16 h-16 rounded-full border-4 border-[#0b1120] object-cover object-top shadow-lg bg-slate-900"
                         />
                       ) : (
-                        <div className="w-16 h-16 rounded-full border-4 border-[#0b1120] bg-linear-to-br from-[#0a66c2] to-cyan-400 flex items-center justify-center text-white font-extrabold text-lg shadow-lg">
+                        <div className="w-16 h-16 rounded-full border-4 border-[#0b1120] bg-linear-to-br from-[#0a66c2] to-violet-400 flex items-center justify-center text-white font-extrabold text-lg shadow-lg">
                           {(candidateProfile?.full_name || 'C').slice(0, 2).toUpperCase()}
                         </div>
                       )}
@@ -4705,7 +4718,7 @@ export default function RecruiterWorkspacePage() {
                     </div>
 
                     <h2 className="text-lg font-extrabold text-white">Jishnu Nath</h2>
-                    <p className="text-xs sm:text-sm font-medium text-cyan-300 mt-0.5">
+                    <p className="text-xs sm:text-sm font-medium text-violet-300 mt-0.5">
                       AI &amp; Enterprise Cloud Solutions Architect &bull; CloudBaud LLC
                     </p>
                     <p className="text-xs text-slate-400 mt-1 flex items-center gap-1.5">
@@ -4731,7 +4744,7 @@ export default function RecruiterWorkspacePage() {
                       <button
                         type="button"
                         onClick={() => setActiveTab('schedule')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/40 bg-cyan-400/10 hover:bg-cyan-400/20 text-cyan-200 font-semibold text-xs transition cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-violet-400/40 bg-violet-400/10 hover:bg-violet-400/20 text-violet-200 font-semibold text-xs transition cursor-pointer"
                       >
                         <Calendar className="w-3.5 h-3.5" />
                         Schedule Interview
@@ -4800,7 +4813,7 @@ export default function RecruiterWorkspacePage() {
                 {/* Embedded Public LinkedIn Posts (if configured on the role entity) */}
                 {Array.isArray(role.linkedinPosts) && role.linkedinPosts.length > 0 && (
                   <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 space-y-3">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-violet-300">
                       Featured LinkedIn Posts
                     </h3>
                     <div className="space-y-3">
@@ -4847,7 +4860,7 @@ export default function RecruiterWorkspacePage() {
 
                 {/* GitHub Profile Card (live from api.github.com with graceful fallback) */}
                 <div className="rounded-xl border border-white/10 bg-[#0b1120] overflow-hidden">
-                  <div className="h-20 bg-linear-to-r from-slate-900 via-[#161b22] to-cyan-950/60 border-b border-white/5" />
+                  <div className="h-20 bg-linear-to-r from-slate-900 via-[#161b22] to-purple-950/60 border-b border-white/5" />
                   <div className="px-4 sm:px-5 pb-5">
                     <div className="flex items-end justify-between gap-3 -mt-8 mb-3 relative z-10">
                       {ghProfile?.avatar_url ? (
@@ -4857,7 +4870,7 @@ export default function RecruiterWorkspacePage() {
                           className="w-16 h-16 rounded-full border-4 border-[#0b1120] object-cover shadow-lg bg-slate-900"
                         />
                       ) : (
-                        <div className="w-16 h-16 rounded-full border-4 border-[#0b1120] bg-linear-to-br from-slate-700 to-cyan-500 flex items-center justify-center text-white font-extrabold text-lg shadow-lg">
+                        <div className="w-16 h-16 rounded-full border-4 border-[#0b1120] bg-linear-to-br from-slate-700 to-violet-500 flex items-center justify-center text-white font-extrabold text-lg shadow-lg">
                           JN
                         </div>
                       )}
@@ -4908,7 +4921,7 @@ export default function RecruiterWorkspacePage() {
                       <button
                         type="button"
                         onClick={() => setActiveTab('schedule')}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-400/40 bg-cyan-400/10 hover:bg-cyan-400/20 text-cyan-200 font-semibold text-xs transition cursor-pointer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-violet-400/40 bg-violet-400/10 hover:bg-violet-400/20 text-violet-200 font-semibold text-xs transition cursor-pointer"
                       >
                         <Calendar className="w-3.5 h-3.5" />
                         Schedule Interview
@@ -4928,7 +4941,7 @@ export default function RecruiterWorkspacePage() {
                 {/* Contribution Activity Chart */}
                 <div className="rounded-xl border border-white/10 bg-[#0b1120] p-4 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-violet-300">
                       Contribution Activity
                     </h3>
                     <span className="text-[10px] text-slate-500">
@@ -4937,7 +4950,7 @@ export default function RecruiterWorkspacePage() {
                   </div>
                   <div className="rounded-lg bg-slate-950/70 border border-white/5 p-3 overflow-x-auto">
                     <img
-                      src={`https://ghchart.rshah.org/22d3ee/${GITHUB_USERNAME}`}
+                      src={`https://ghchart.rshah.org/5b21b6/${GITHUB_USERNAME}`}
                       alt={`${GITHUB_USERNAME} GitHub Contribution Graph`}
                       className="w-full h-auto opacity-90"
                       style={{ minWidth: '460px' }}
@@ -4955,7 +4968,7 @@ export default function RecruiterWorkspacePage() {
                       <BookOpen className="w-3.5 h-3.5" />
                       Public Repositories
                     </h3>
-                    {ghLoading && <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-400" />}
+                    {ghLoading && <Loader2 className="w-3.5 h-3.5 animate-spin text-violet-400" />}
                   </div>
 
                   {ghError && (
@@ -4965,7 +4978,7 @@ export default function RecruiterWorkspacePage() {
                         href={`https://github.com/${GITHUB_USERNAME}?tab=repositories`}
                         target="_blank"
                         rel="noreferrer"
-                        className="underline text-cyan-300 ml-1"
+                        className="underline text-violet-300 ml-1"
                       >
                         Browse repositories on GitHub
                       </a>
@@ -4979,7 +4992,7 @@ export default function RecruiterWorkspacePage() {
                         href={`https://github.com/${GITHUB_USERNAME}`}
                         target="_blank"
                         rel="noreferrer"
-                        className="text-cyan-300 hover:underline"
+                        className="text-violet-300 hover:underline"
                       >
                         View profile on GitHub
                       </a>
@@ -4993,14 +5006,14 @@ export default function RecruiterWorkspacePage() {
                         return (
                           <div
                             key={repo.id}
-                            className="rounded-lg border border-white/10 bg-white/2 p-3 space-y-2 hover:border-cyan-400/30 transition"
+                            className="rounded-lg border border-white/10 bg-white/2 p-3 space-y-2 hover:border-violet-400/30 transition"
                           >
                             <div className="flex items-start justify-between gap-2">
                               <a
                                 href={repo.html_url}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="text-sm font-semibold text-cyan-300 hover:underline flex items-center gap-1.5 min-w-0"
+                                className="text-sm font-semibold text-violet-300 hover:underline flex items-center gap-1.5 min-w-0"
                               >
                                 <span className="truncate">{repo.name}</span>
                                 <ExternalLink className="w-3 h-3 shrink-0 opacity-70" />
@@ -5011,7 +5024,7 @@ export default function RecruiterWorkspacePage() {
                                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-white/10 bg-white/5 hover:bg-white/10 text-[11px] text-slate-300 transition cursor-pointer shrink-0"
                                 title="Open interactive code preview via StackBlitz iframe"
                               >
-                                <Code2 className="w-3 h-3 text-cyan-400" />
+                                <Code2 className="w-3 h-3 text-violet-400" />
                                 {isPreviewOpen ? 'Hide Code' : 'Browse Code'}
                               </button>
                             </div>
@@ -5021,7 +5034,7 @@ export default function RecruiterWorkspacePage() {
                             <div className="flex items-center flex-wrap gap-3 text-[11px] text-slate-400">
                               {repo.language && (
                                 <span className="inline-flex items-center gap-1">
-                                  <span className="w-2 h-2 rounded-full bg-cyan-400" />
+                                  <span className="w-2 h-2 rounded-full bg-violet-400" />
                                   {repo.language}
                                 </span>
                               )}
@@ -5071,12 +5084,12 @@ export default function RecruiterWorkspacePage() {
           onMouseDown={() => setDragging(true)}
           onDoubleClick={() => setLeftPct(45)}
           title="Drag to resize panels (double-click to reset)"
-          className="hidden lg:flex w-1.5 shrink-0 items-center justify-center cursor-col-resize group transition-colors hover:bg-cyan-400/30"
+          className="hidden lg:flex w-1.5 shrink-0 items-center justify-center cursor-col-resize group transition-colors hover:bg-violet-400/30"
           style={{
             background: dragging ? 'var(--accent)' : 'var(--border)',
           }}
         >
-          <GripVertical className="w-3 h-3 text-slate-400 group-hover:text-cyan-300 pointer-events-none" />
+          <GripVertical className="w-3 h-3 text-slate-400 group-hover:text-violet-300 pointer-events-none" />
         </div>
 
         {/* RIGHT EDITOR PANEL: Cover Letter Doc Preview (when activeTab === 'cover-letter') OR Resume PDF Viewer */}
@@ -5142,7 +5155,7 @@ export default function RecruiterWorkspacePage() {
                       }}
                       className={`px-2 py-1 rounded-md border transition cursor-pointer ${
                         coverLetterAutoFit
-                          ? 'border-cyan-400/40 bg-cyan-400/15 text-cyan-200'
+                          ? 'border-violet-400/40 bg-violet-400/15 text-violet-200'
                           : 'border-white/10 bg-white/3 text-slate-300 hover:text-white'
                       }`}
                     >
@@ -5215,7 +5228,7 @@ export default function RecruiterWorkspacePage() {
                     <div className="rounded-lg border border-white/10 bg-slate-900/80 px-4 py-2 text-[11px] text-slate-300 flex flex-wrap items-center justify-between gap-2">
                       <span className="truncate">
                         <strong className="text-slate-400">To:</strong>{' '}
-                        <span className="font-mono text-cyan-300">
+                        <span className="font-mono text-violet-300">
                           {coverLetterEmail.trim() || 'recruiter@company.com'}
                         </span>
                       </span>

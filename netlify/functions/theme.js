@@ -4,6 +4,11 @@
 
 import crypto from 'crypto';
 import { sanitizeThemeConfig } from '../../src/shared/lib/sanitizeMenuTypography.js';
+import {
+  invalidateEmailThemeCache,
+  resolveEmailTheme,
+  syncSupabaseAuthEmailTemplates,
+} from './_emailTheme.js';
 
 const APP_SLUG = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
 const APP_DOMAIN = String(process.env.APP_DOMAIN || process.env.VITE_APP_DOMAIN || 'cloudbaud.com').trim().toLowerCase();
@@ -31,6 +36,7 @@ function resolveEnv(env = process.env) {
       .trim()
       .replace(/\/$/, ''),
     spokeKey: String(env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY || '').trim(),
+    hubPat: String(env.CLOUDBAUD_SUPABASE_PAT || env.SUPABASE_ACCESS_TOKEN || '').trim(),
   };
 }
 
@@ -169,7 +175,11 @@ export async function handleThemeRequest({ method, headers, body, env = process.
     };
   }
 
-  // POST: Upsert theme_config in saas.entities, settings.theme.all_roles in saas.policies, and log in saas.events
+  // POST: app_admin / app_owner only — non-admins may never mutate global branding.
+  const roleSet = new Set((Array.isArray(caller.roles) ? caller.roles : []).map((r) => String(r || '').toLowerCase()));
+  if (!roleSet.has('app_admin') && !roleSet.has('app_owner')) {
+    return { status: 403, body: { ok: false, error: 'Access denied.' } };
+  }
   const rawConfig = body?.config && typeof body.config === 'object' ? body.config : null;
   if (!rawConfig) {
     return { status: 400, body: { ok: false, error: 'Request body must contain a config object.' } };
@@ -283,6 +293,14 @@ export async function handleThemeRequest({ method, headers, body, env = process.
     return { status: policyRes.status, body: { ok: false, error: txt || 'Failed saving saas.policies' } };
   }
 
+  invalidateEmailThemeCache(APP_SLUG);
+  const emailTheme = resolveEmailTheme(config, { appDomain: APP_DOMAIN, appSlug: APP_SLUG });
+  const authEmailTemplatesSync = await syncSupabaseAuthEmailTemplates({
+    hubUrl: cfg.hubUrl,
+    pat: cfg.hubPat,
+    emailTheme,
+  });
+
   await fetch(`${cfg.spokeUrl}/rest/v1/events`, {
     method: 'POST',
     headers: spokeHeaders(cfg.spokeKey, true),
@@ -300,6 +318,7 @@ export async function handleThemeRequest({ method, headers, body, env = process.
         preset: config.preset,
         mode: config.mode,
         accent: config.accent,
+        auth_email_templates_sync: authEmailTemplatesSync,
         timestamp: nowIso,
       },
     }),
@@ -314,6 +333,7 @@ export async function handleThemeRequest({ method, headers, body, env = process.
         entityId: savedEntity?.id || existingId,
         updatedAt: savedEntity?.updated_at || nowIso,
         source: 'supabase',
+        authEmailTemplatesSync,
       },
     },
   };

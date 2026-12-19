@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { supabaseHub } from '@/shared/lib/supabase';
+import { getViewAsHeaders } from '@/shared/lib/viewAs';
 
 const CARD = { background: 'var(--bg-surface)', borderColor: 'var(--border)' };
 const INPUT = { background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' };
@@ -69,7 +70,7 @@ export default function DomainEmailAccountsPanel({ session }) {
       const token = await getToken(session);
       if (!token) throw new Error('Hub session required.');
       const res = await fetch('/api/email-accounts?include_dns=1', {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, ...getViewAsHeaders() },
         cache: 'no-store',
       });
       const json = await res.json().catch(() => ({}));
@@ -111,7 +112,7 @@ export default function DomainEmailAccountsPanel({ session }) {
       const token = await getToken(session);
       const res = await fetch('/api/email-accounts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...getViewAsHeaders() },
         body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));
@@ -198,7 +199,8 @@ export default function DomainEmailAccountsPanel({ session }) {
     }
   };
 
-  const dnsHasIssue = Boolean(dnsHealth?.hostingerIntercepting || dnsHealth?.duplicateSpf || !dnsHealth?.hasResendMx);
+  const hostingerPrimary = Boolean(dnsHealth?.hasHostingerMx && !dnsHealth?.hasResendMx);
+  const dnsHasIssue = Boolean(dnsHealth?.duplicateSpf || (!dnsHealth?.hasHostingerMx && !dnsHealth?.hasResendMx));
 
   return (
     <div className="border rounded overflow-hidden" style={CARD}>
@@ -211,14 +213,16 @@ export default function DomainEmailAccountsPanel({ session }) {
           <div className="flex flex-wrap items-center gap-2">
             <AtSign className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
             <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-              Domain Email Accounts ({domain} · Resend)
+              Domain Email Accounts ({domain} · {hostingerPrimary ? 'Hostinger Business Email' : 'Resend'})
             </span>
             <span className="px-1.5 py-0.5 rounded border font-mono" style={pillStyle('accent')}>
-              NO HOSTINGER REQUIRED · $0/MAILBOX
+              {hostingerPrimary ? 'HOSTINGER PRIMARY MX' : 'NO HOSTINGER REQUIRED · $0/MAILBOX'}
             </span>
           </div>
           <div style={{ color: 'var(--text-muted)' }}>
-            Create and route unlimited @{domain} addresses inside CBDC (`saas.entities`) using Resend for send &amp; inbound delivery.
+            {hostingerPrimary
+              ? `Mail for @${domain} is routed through Hostinger Business Email (IMAP/SMTP).`
+              : `Create and route unlimited @${domain} addresses inside CBDC (\`saas.entities\`) using Resend for send & inbound delivery.`}
           </div>
         </div>
 
@@ -300,11 +304,13 @@ export default function DomainEmailAccountsPanel({ session }) {
                 className="px-1.5 py-0.5 rounded border font-mono"
                 style={pillStyle(dnsHasIssue ? 'warn' : 'ok')}
               >
-                {dnsHealth.hostingerIntercepting
-                  ? 'HOSTINGER MX INTERCEPTING'
+                {hostingerPrimary
+                  ? 'HOSTINGER MX ACTIVE'
+                  : dnsHealth.hostingerIntercepting && dnsHealth.hasResendMx
+                  ? 'MX CONFLICT'
                   : dnsHealth.hasResendMx
                   ? 'RESEND MX READY'
-                  : 'RESEND MX MISSING'}
+                  : 'MX MISSING'}
               </span>
               {dnsHealth.duplicateSpf && (
                 <span className="px-1.5 py-0.5 rounded border font-mono" style={pillStyle('warn')}>
@@ -336,7 +342,7 @@ export default function DomainEmailAccountsPanel({ session }) {
 
           {dnsExpanded && (
             <div className="px-3 pb-3 pt-1 space-y-2 border-t" style={{ borderColor: 'var(--border)' }}>
-              {dnsHealth.hostingerIntercepting && (
+              {dnsHealth.hostingerIntercepting && dnsHealth.hasResendMx && (
                 <div className="p-2 rounded border space-y-1" style={{ ...CARD, ...pillStyle('warn') }}>
                   <div className="font-medium">
                     Action required at your DNS registrar to stop using Hostinger for @{domain}

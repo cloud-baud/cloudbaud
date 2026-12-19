@@ -76,7 +76,9 @@ function spokeHeaders(spokeKey, extra = {}) {
   };
 }
 
-async function verifyHubCaller(headers, cfg) {
+const RECRUITER_ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+
+async function verifyHubCaller(headers, cfg, appSlug = APP_SLUG) {
   const auth = getHeader(headers, 'authorization');
   const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
   if (!token) {
@@ -86,9 +88,21 @@ async function verifyHubCaller(headers, cfg) {
     return { ok: false, status: 503, error: 'Hub auth is not configured on this server.' };
   }
 
-  const userRes = await fetch(`${cfg.hubUrl}/auth/v1/user`, {
-    headers: { apikey: cfg.hubKey, Authorization: `Bearer ${token}` },
-  });
+  const [userRes, rpcRes] = await Promise.all([
+    fetch(`${cfg.hubUrl}/auth/v1/user`, {
+      headers: { apikey: cfg.hubKey, Authorization: `Bearer ${token}` },
+    }),
+    fetch(`${cfg.hubUrl}/rest/v1/rpc/current_roles`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.hubKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Profile': 'udm',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_app_slug: appSlug }),
+    }).catch(() => null),
+  ]);
   if (!userRes.ok) {
     return { ok: false, status: 401, error: `Invalid or expired Hub session (HTTP ${userRes.status}).` };
   }
@@ -97,7 +111,56 @@ async function verifyHubCaller(headers, cfg) {
   if (!email) {
     return { ok: false, status: 401, error: 'Hub session user has no email.' };
   }
-  return { ok: true, email, userId: user.id || null };
+  let roles = [];
+  if (rpcRes && rpcRes.ok) {
+    try {
+      const parsed = await rpcRes.json();
+      if (Array.isArray(parsed)) {
+        roles = parsed.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean);
+      }
+    } catch {}
+  }
+  if (roles.length === 0) {
+    if (email === `admin@${APP_DOMAIN}` || (appSlug === 'cloudbaud' && email === 'jish.nath@cloudbaud.com')) {
+      roles = ['app_admin'];
+    } else if (email === 'admin@synolic.tech') {
+      roles = ['sys_admin'];
+    }
+  }
+  const isAdmin = roles.some((r) => RECRUITER_ADMIN_ROLES.has(r));
+  return { ok: true, email, userId: user.id || null, roles, isAdmin };
+}
+
+async function isMemberOfWorkspace(cfg, appSlug, caller, wsSlug) {
+  if (!cfg.spokeUrl || !cfg.spokeKey || !wsSlug || (!caller?.email && !caller?.userId)) return false;
+  try {
+    const [acctRes, wsRes] = await Promise.all([
+      fetch(`${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.account&is_active=eq.true&select=id,data`, {
+        headers: spokeHeaders(cfg.spokeKey),
+      }),
+      fetch(`${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&select=id&limit=1`, {
+        headers: spokeHeaders(cfg.spokeKey),
+      }),
+    ]);
+    if (!acctRes.ok || !wsRes.ok) return false;
+    const accts = (await acctRes.json()) || [];
+    const acct = accts.find(
+      (a) =>
+        String(a?.data?.email || '').trim().toLowerCase() === caller.email ||
+        (caller.userId && String(a?.data?.user_id || '') === String(caller.userId))
+    );
+    const ws = ((await wsRes.json()) || [])[0] || null;
+    if (!acct?.id || !ws?.id) return false;
+    const relRes = await fetch(
+      `${cfg.spokeUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(appSlug)}&from_entity_id=eq.${encodeURIComponent(acct.id)}&to_entity_id=eq.${encodeURIComponent(ws.id)}&relationship_type=eq.member_of&is_active=eq.true&select=id&limit=1`,
+      { headers: spokeHeaders(cfg.spokeKey) }
+    );
+    if (!relRes.ok) return false;
+    const rels = (await relRes.json()) || [];
+    return Array.isArray(rels) && rels.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 async function loadAppAiConfig(cfg, appSlug, botGeoOpts = { domain: APP_DOMAIN }) {
@@ -329,6 +392,18 @@ export async function handleRecruiterChatRequest({
 
   // ── MODE 1: Public unlisted recruiter room (/apply/:roleSlug) ──
   if (roleSlug) {
+    // Enforce 042_cbdc_strict_entity_and_job_workspace_isolation_policy:
+    // Authenticated callers who are neither admins, recruiters, nor members of this job workspace get 403.
+    const authHeader = getHeader(headers, 'authorization');
+    if (authHeader && authHeader.toLowerCase().startsWith('bearer ')) {
+      const caller = await verifyHubCaller(headers, cfg, appSlug);
+      if (caller.ok && !caller.isAdmin && !caller.roles.includes('recruiter')) {
+        const isMem = await isMemberOfWorkspace(cfg, appSlug, caller, roleSlug);
+        if (!isMem) {
+          return { status: 403, body: { ok: false, error: 'Access denied.' } };
+        }
+      }
+    }
     const [roleRow, knowledge] = await Promise.all([
       fetchPublicJobApplication(cfg, appSlug, roleSlug),
       fetchPublicRecruiterKnowledge(cfg, appSlug, roleSlug),
@@ -551,9 +626,12 @@ export async function handleRecruiterChatRequest({
       body: { ok: false, error: 'Recruiter assistant is strictly scoped to a single role workspace (roleSlug required).' },
     };
   }
-  const auth = await verifyHubCaller(headers, cfg);
+  const auth = await verifyHubCaller(headers, cfg, appSlug);
   if (!auth.ok) {
     return { status: auth.status, body: { ok: false, error: auth.error } };
+  }
+  if (!auth.isAdmin) {
+    return { status: 403, body: { ok: false, error: 'Access denied.' } };
   }
 
   try {

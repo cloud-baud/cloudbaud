@@ -1,12 +1,11 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { BrandLogo } from 'synolic.core/blueprints';
 import { AlertCircle, ArrowRight, CheckCircle2, Clock, Loader2, LogOut, Shield, Users } from 'lucide-react';
 import { toast } from 'sonner';
-import { useAuth } from '@/shared/contexts/AuthContext';
+import { clearCachedProfileStorage, useAuth } from '@/shared/contexts/AuthContext';
 import { supabaseHub } from '@/shared/lib/supabase';
-
-const POST_LOGIN_NEXT_KEY = 'synolic_post_login_next';
+import { savePostLoginNext } from '@/shared/lib/postLoginRedirect';
 
 function formatDate(iso) {
   if (!iso) return '';
@@ -19,15 +18,31 @@ function formatDate(iso) {
   }
 }
 
+function formatRoleLabel(role) {
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'spouse_cofiler') return 'Spouse / Co-Filer';
+  if (r === 'cpa_external') return 'External CPA';
+  if (r === 'finance_admin') return 'Finance Admin';
+  if (r === 'accountant') return 'Accountant';
+  if (r === 'cfo') return 'CFO';
+  if (!r) return 'Member';
+  return r
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+    .join(' ');
+}
+
 export default function WorkspaceInviteAcceptPage() {
   const { token } = useParams();
   const navigate = useNavigate();
-  const { user, session, loading: authLoading } = useAuth();
+  const { user, session, loading: authLoading, refreshRoles } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [invite, setInvite] = useState(null);
   const [errorMessage, setErrorMessage] = useState('');
   const [accepting, setAccepting] = useState(false);
+  const autoAcceptAttemptedRef = useRef('');
 
   const loadInvite = useCallback(async () => {
     if (!token) {
@@ -68,18 +83,15 @@ export default function WorkspaceInviteAcceptPage() {
 
   const handleGoToSignIn = () => {
     const returnPath = `/workspace-invite/${token}`;
-    try {
-      sessionStorage.setItem(POST_LOGIN_NEXT_KEY, returnPath);
-    } catch {
-      // Ignore storage access errors
-    }
+    savePostLoginNext(returnPath);
     navigate(`/login?next=${encodeURIComponent(returnPath)}`);
   };
 
   const handleSwitchAccount = async () => {
     const returnPath = `/workspace-invite/${token}`;
+    savePostLoginNext(returnPath);
     try {
-      sessionStorage.setItem(POST_LOGIN_NEXT_KEY, returnPath);
+      clearCachedProfileStorage();
       await supabaseHub.auth.signOut();
     } catch {
       // Ignore storage or sign-out errors
@@ -87,7 +99,7 @@ export default function WorkspaceInviteAcceptPage() {
     navigate(`/login?next=${encodeURIComponent(returnPath)}`);
   };
 
-  const handleAccept = async () => {
+  const handleAccept = useCallback(async () => {
     if (!token || !session?.access_token) {
       handleGoToSignIn();
       return;
@@ -119,6 +131,10 @@ export default function WorkspaceInviteAcceptPage() {
         );
       }
 
+      if (typeof refreshRoles === 'function') {
+        await refreshRoles();
+      }
+
       toast.success(`Joined ${json.workspace_name || invite?.workspace_name || 'workspace'}!`);
       navigate(json.workspace_route || invite?.workspace_route || '/collaboration', { replace: true });
     } catch (err) {
@@ -127,7 +143,35 @@ export default function WorkspaceInviteAcceptPage() {
     } finally {
       setAccepting(false);
     }
-  };
+  }, [token, session?.access_token, invite?.workspace_slug, invite?.workspace_name, invite?.workspace_route, navigate, loadInvite, refreshRoles]);
+
+  useEffect(() => {
+    if (
+      loading ||
+      authLoading ||
+      accepting ||
+      !user?.id ||
+      !session?.access_token ||
+      invite?.invite_status !== 'pending' ||
+      invite?.email_matches !== true
+    ) {
+      return;
+    }
+    const key = `${token}:${user.id}`;
+    if (autoAcceptAttemptedRef.current === key) return;
+    autoAcceptAttemptedRef.current = key;
+    void handleAccept();
+  }, [
+    loading,
+    authLoading,
+    accepting,
+    user?.id,
+    session?.access_token,
+    invite?.invite_status,
+    invite?.email_matches,
+    token,
+    handleAccept,
+  ]);
 
   return (
     <div
@@ -183,7 +227,7 @@ export default function WorkspaceInviteAcceptPage() {
                 className="inline-flex items-center justify-center gap-1.5 w-full h-10 rounded-lg text-xs font-semibold"
                 style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg, #09111e)' }}
               >
-                {user ? 'Go to Workspaces' : 'Go to Sign In'}
+                {user ? 'Go to My Workspace' : 'Go to Sign In'}
               </Link>
             </div>
           </div>
@@ -222,7 +266,7 @@ export default function WorkspaceInviteAcceptPage() {
                 className="inline-flex items-center justify-center gap-2 w-full h-10 rounded-lg text-xs font-semibold cursor-pointer hover:opacity-90"
                 style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg, #09111e)' }}
               >
-                <span>Sign In to Open Workspace</span>
+                <span>Sign in to Open Workspace</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
             )}
@@ -239,9 +283,15 @@ export default function WorkspaceInviteAcceptPage() {
                 }}
               >
                 <Users className="w-3.5 h-3.5" />
-                Workspace Invitation
+                {invite.workspace_slug === 'finance' || invite.invite_scope === 'finance_l1'
+                  ? 'Finance Access Invitation'
+                  : 'Workspace Invitation'}
               </div>
-              <h1 className="text-xl font-bold pt-1">Join {invite.workspace_name}</h1>
+              <h1 className="text-xl font-bold pt-1">
+                {invite.workspace_slug === 'finance' || invite.invite_scope === 'finance_l1'
+                  ? 'Access CloudBaud Finance'
+                  : `Join ${invite.workspace_name}`}
+              </h1>
               <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                 {invite.invited_by
                   ? `${invite.invited_by} invited you to collaborate in this workspace.`
@@ -259,9 +309,9 @@ export default function WorkspaceInviteAcceptPage() {
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span style={{ color: 'var(--text-muted)' }}>Role</span>
-                <span className="inline-flex items-center gap-1 font-semibold capitalize">
+                <span className="inline-flex items-center gap-1 font-semibold">
                   <Shield className="w-3 h-3" style={{ color: 'var(--accent)' }} />
-                  {invite.role}
+                  {formatRoleLabel(invite.role)}
                 </span>
               </div>
               <div className="flex items-center justify-between gap-2">

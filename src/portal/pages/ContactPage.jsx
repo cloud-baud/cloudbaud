@@ -48,11 +48,11 @@ const ContactPage = () => {
   };
 
   const projectTypes = [
-    'Architecture',
-    'AI Solutions',
-    'Data & Platforms Engineering',
-    'Full Stack Development',
-    'Mobile Development',
+    'Platforms Engineering',
+    'Data Engineering',
+    'App Development (Web & Mobile)',
+    'Cybersecurity',
+    'Corporate Trainings',
     'Other'
   ];
 
@@ -101,7 +101,7 @@ const ContactPage = () => {
               <div className="space-y-6 mb-12">
                 <div className="flex items-center space-x-4">
                   <div className="w-12 h-12 bg-gradient-to-r from-brand-blue to-brand-aqua rounded-lg flex items-center justify-center">
-                    <Mail className="h-6 w-6 text-black" />
+                    <Mail className="h-6 w-6 text-white" />
                   </div>
                   <div>
                     <h3 className="font-semibold text-gray-900 dark:text-white">Email</h3>
@@ -111,7 +111,7 @@ const ContactPage = () => {
 
                 <div className="flex items-center space-x-4">
                   <div className="w-12 h-12 bg-gradient-to-r from-brand-blue to-brand-magenta rounded-lg flex items-center justify-center">
-                    <Phone className="h-6 w-6 text-black" />
+                    <Phone className="h-6 w-6 text-white" />
                   </div>
                   <div>
                     <h3 className="font-semibold text-gray-900 dark:text-white">Phone</h3>
@@ -121,7 +121,7 @@ const ContactPage = () => {
 
                 <div className="flex items-center space-x-4">
                   <div className="w-12 h-12 bg-gradient-to-r from-brand-blue to-brand-magenta rounded-lg flex items-center justify-center">
-                    <MapPin className="h-6 w-6 text-black" />
+                    <MapPin className="h-6 w-6 text-white" />
                   </div>
                   <div>
                     <h3 className="font-semibold text-gray-900 dark:text-white">Location</h3>
@@ -299,7 +299,7 @@ const ContactPage = () => {
                     <Button
                       type="submit"
                       size="lg"
-                      className="w-full bg-brand-blue hover:bg-brand-blue/80 text-black font-semibold py-3 shadow-lg"
+                      className="w-full bg-brand-blue hover:bg-brand-blue/80 text-white font-semibold py-3 shadow-lg"
                     >
                       Send Message
                       <Send className="ml-2 h-4 w-4" />

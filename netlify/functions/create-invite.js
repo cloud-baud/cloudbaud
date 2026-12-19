@@ -3,7 +3,8 @@ import crypto from "crypto"
 
 export default async (req) => {
   if (req.method !== "POST") return new Response("POST only", { status: 405 })
-  if (req.headers.get("x-admin-secret") !== process.env.ADMIN_SECRET) {
+  const adminSecret = String(process.env.ADMIN_SECRET || '').trim();
+  if (!adminSecret || req.headers.get("x-admin-secret") !== adminSecret) {
     return new Response("Unauthorized", { status: 401 })
   }
   const { email, isTest } = await req.json()

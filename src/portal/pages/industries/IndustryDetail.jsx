@@ -12,6 +12,11 @@ import {
     Check,
     AlertCircle,
     Landmark,
+    Megaphone,
+    Server,
+    Shield,
+    Building2,
+    Monitor,
     HelpCircle
 } from 'lucide-react';
 import { Button } from '@/shared/ui/button';
@@ -24,7 +29,12 @@ const iconMap = {
     Factory,
     GraduationCap,
     Cpu,
-    Landmark
+    Landmark,
+    Megaphone,
+    Server,
+    Shield,
+    Building2,
+    Monitor
 };
 
 const IndustryDetail = () => {
@@ -127,7 +137,7 @@ const IndustryDetail = () => {
                                 <Button
                                     asChild
                                     size="lg"
-                                    className="bg-brand-blue hover:bg-brand-blue/90 text-black font-semibold px-8 py-3 rounded-full shadow-lg shadow-brand-blue/20"
+                                    className="bg-brand-blue hover:bg-brand-blue/90 text-white font-semibold px-8 py-3 rounded-full shadow-lg shadow-brand-blue/25"
                                 >
                                     <Link to="/contact">
                                         Discuss Your Project
@@ -309,7 +319,7 @@ const IndustryDetail = () => {
                     <Button
                         asChild
                         size="lg"
-                        className="bg-brand-blue hover:bg-brand-blue/90 text-black font-semibold px-8 py-3 rounded-full shadow-lg shadow-brand-blue/20"
+                        className="bg-brand-blue hover:bg-brand-blue/90 text-white font-semibold px-8 py-3 rounded-full shadow-lg shadow-brand-blue/25"
                     >
                         <Link to="/contact">
                             Schedule Consultation

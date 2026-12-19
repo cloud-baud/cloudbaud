@@ -126,7 +126,7 @@ export default function CollabHeader({ onCreateWorkspace }) {
           <Button
             onClick={onCreateWorkspace || (() => navigate('/collaboration/new'))}
             size="sm"
-            className="h-8 rounded-full bg-brand-blue hover:bg-brand-blue/90 text-black font-semibold text-[12px] px-3.5 hidden sm:flex"
+            className="h-8 rounded-full bg-brand-blue hover:bg-brand-blue/90 text-white font-semibold text-[12px] px-3.5 hidden sm:flex"
           >
             <Plus className="size-4 mr-1" /> New Workspace
           </Button>
@@ -158,7 +158,7 @@ export default function CollabHeader({ onCreateWorkspace }) {
                 <User className="mr-2 size-4" /> Profile
               </DropdownMenuItem>
               <DropdownMenuItem onClick={handleLogout} className="text-red-500 focus:text-red-500">
-                <LogOut className="mr-2 size-4" /> Logout
+                <LogOut className="mr-2 size-4" /> Sign out
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

@@ -396,7 +396,7 @@ export default function TaxChecklist({
                             {activeYear}
                         </span>
                         {saving && (
-                            <span className="text-[10px] text-cyan-300 flex items-center gap-1">
+                            <span className="text-[10px] text-violet-300 flex items-center gap-1">
                                 <Loader2 className="size-2.5 animate-spin" />
                                 <span>Syncing</span>
                             </span>
@@ -588,7 +588,7 @@ export default function TaxChecklist({
                                             }}
                                             className={`flex items-start gap-2.5 p-2 rounded cursor-pointer transition ${
                                                 isFocused
-                                                    ? 'bg-cyan-950/40 ring-1 ring-cyan-400'
+                                                    ? 'bg-purple-950/40 ring-1 ring-violet-400'
                                                     : isChecked
                                                     ? 'bg-emerald-950/15 text-white'
                                                     : 'hover:bg-white/5 text-white'
@@ -835,9 +835,9 @@ export default function TaxChecklist({
                                                 }}
                                                 className={`flex items-start gap-2.5 p-2 rounded cursor-pointer transition relative ${
                                                     isNodeHighlighted
-                                                        ? 'bg-cyan-950/40 ring-2 ring-cyan-400 border-2 border-cyan-400 text-white shadow-[0_0_20px_rgba(6,182,212,0.4)] z-10'
+                                                        ? 'bg-purple-950/40 ring-2 ring-violet-400 border-2 border-violet-400 text-white shadow-[0_0_20px_rgba(124,58,237,0.4)] z-10'
                                                         : isFocused
-                                                        ? 'bg-cyan-950/40 ring-1 ring-cyan-400'
+                                                        ? 'bg-purple-950/40 ring-1 ring-violet-400'
                                                         : isChecked
                                                         ? 'bg-emerald-950/15 text-white'
                                                         : 'hover:bg-white/5 text-white'
@@ -867,7 +867,7 @@ export default function TaxChecklist({
                                                             </span>
                                                             <span
                                                                 className={`font-semibold text-xs ${
-                                                                    isNodeHighlighted ? 'text-cyan-200 font-bold' : 'text-white'
+                                                                    isNodeHighlighted ? 'text-violet-200 font-bold' : 'text-white'
                                                                 }`}
                                                             >
                                                                 {item.label}
@@ -879,8 +879,8 @@ export default function TaxChecklist({
                                                             )}
 
                                                             {isNodeHighlighted && nodeForBadge && (
-                                                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/20 text-cyan-200 border border-cyan-400/60 font-mono font-bold">
-                                                                    <Link2 className="size-2.5 text-cyan-300 animate-pulse" />
+                                                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-violet-500/20 text-violet-200 border border-violet-400/60 font-mono font-bold">
+                                                                    <Link2 className="size-2.5 text-violet-300 animate-pulse" />
                                                                     <span>
                                                                         Linked: Sheet [
                                                                         {nodeForBadge.yearCoords[activeYear] ||
@@ -1108,7 +1108,7 @@ export default function TaxChecklist({
                                                                                     }}
                                                                                     className={`flex items-center justify-between gap-2 p-2.5 rounded transition cursor-pointer relative ${
                                                                                         isFieldHighlighted
-                                                                                            ? 'bg-cyan-950/70 border-2 border-cyan-400 ring-2 ring-cyan-400/60 text-white shadow-[0_0_18px_rgba(6,182,212,0.45)] z-10'
+                                                                                            ? 'bg-purple-950/70 border-2 border-violet-400 ring-2 ring-violet-400/60 text-white shadow-[0_0_18px_rgba(124,58,237,0.45)] z-10'
                                                                                             : 'bg-black/50 border border-white/10 text-xs hover:border-purple-500/40'
                                                                                     }`}
                                                                                 >
@@ -1117,15 +1117,15 @@ export default function TaxChecklist({
                                                                                             <div
                                                                                                 className={`font-semibold text-xs truncate ${
                                                                                                     isFieldHighlighted
-                                                                                                        ? 'text-cyan-200 font-bold'
+                                                                                                        ? 'text-violet-200 font-bold'
                                                                                                         : 'text-slate-200'
                                                                                                 }`}
                                                                                             >
                                                                                                 {field.label}
                                                                                             </div>
                                                                                             {isFieldHighlighted && activeNodeForField && (
-                                                                                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/25 text-cyan-200 border border-cyan-400/60 font-mono font-bold">
-                                                                                                    <Link2 className="size-2.5 text-cyan-300 animate-pulse" />
+                                                                                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-violet-500/25 text-violet-200 border border-violet-400/60 font-mono font-bold">
+                                                                                                    <Link2 className="size-2.5 text-violet-300 animate-pulse" />
                                                                                                     <span>
                                                                                                         Linked: Sheet [
                                                                                                         {activeNodeForField.yearCoords[

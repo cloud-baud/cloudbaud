@@ -8,7 +8,7 @@ import crypto from 'crypto';
 import dns from 'node:dns/promises';
 
 const ENTITY_TYPE = 'email_account';
-const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
+const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
 const ACCOUNT_TYPES = new Set(['personal', 'shared', 'alias']);
 const LOCAL_PART_RE = /^(?=[a-z0-9])(?=.*[a-z0-9]$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -89,12 +89,20 @@ async function verifyHubCaller(headers, cfg, appSlug, appDomain) {
     else if (email === 'admin@synolic.tech') roles = ['sys_admin'];
   }
 
+  const viewAsRole = String(getHeader(headers, 'x-synolic-view-as-role') || '').trim().toLowerCase();
+  const realIsAdmin = roles.some((r) => ADMIN_ROLES.has(r));
+  const viewAsActive = Boolean(viewAsRole);
+  const isAdmin = viewAsActive ? (realIsAdmin && ADMIN_ROLES.has(viewAsRole)) : realIsAdmin;
+
   return {
     ok: true,
     email,
     userId: user.id || null,
     roles,
-    isAdmin: roles.some((r) => ADMIN_ROLES.has(r)),
+    isAdmin,
+    realIsAdmin,
+    viewAsActive,
+    viewAsRole,
   };
 }
 
@@ -204,7 +212,6 @@ export function visibleAccountsForCaller(accounts, caller) {
   return list.filter((a) => {
     if (a.status !== 'ACTIVE' || a.is_active === false) return false;
     return (
-      a.account_type === 'shared' ||
       a.owner_email === email ||
       a.address === email ||
       (Array.isArray(a.member_emails) && a.member_emails.includes(email))
@@ -402,6 +409,9 @@ export async function handleEmailAccountsRequest({ method, url, headers, body, e
 
   const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
   if (!caller.ok) return { status: caller.status, body: { ok: false, error: caller.error } };
+  if (caller.viewAsActive && !caller.isAdmin) {
+    return { status: 403, body: { ok: false, error: 'Access denied.' } };
+  }
 
   const upper = String(method || 'GET').toUpperCase();
   const parsed = new URL(url || '/api/email-accounts', 'http://localhost');

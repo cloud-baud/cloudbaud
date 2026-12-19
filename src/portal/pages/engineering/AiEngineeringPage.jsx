@@ -32,7 +32,7 @@ const AiEngineeringPage = ({ embedded = false, section = 'all', scheduleHref = '
                 <div className="absolute inset-0 z-0">
                     <div className="absolute inset-0 bg-gradient-to-br from-slate-900 via-slate-900 to-slate-800 opacity-90"></div>
                     {/* Abstract grid/tech pattern could go here */}
-                    <div className="absolute inset-0 opacity-20" style={{ backgroundImage: 'radial-gradient(circle at 2px 2px, rgba(0, 210, 255, 0.15) 1px, transparent 0)', backgroundSize: '40px 40px' }}></div>
+                    <div className="absolute inset-0 opacity-20" style={{ backgroundImage: 'radial-gradient(circle at 2px 2px, rgba(168, 85, 247, 0.18) 1px, transparent 0)', backgroundSize: '40px 40px' }}></div>
                 </div>
 
                 <div className="max-w-7xl mx-auto relative z-10 text-center">
@@ -43,7 +43,7 @@ const AiEngineeringPage = ({ embedded = false, section = 'all', scheduleHref = '
 
                     <h1 className={`${embedded ? 'text-3xl md:text-4xl mb-4' : 'text-5xl md:text-6xl mb-8'} font-bold leading-tight text-white tracking-tight`}>
                         Turn GenAI Hype into <br />
-                        <span className="text-brand-blue drop-shadow-[0_0_15px_rgba(0,210,255,0.5)]">Production Reality</span>
+                        <span className="text-brand-blue drop-shadow-[0_0_15px_rgba(124,58,237,0.5)]">Production Reality</span>
                     </h1>
 
                     <p className={`${embedded ? 'text-base mb-6' : 'text-xl mb-10'} text-slate-300 max-w-3xl mx-auto leading-relaxed`}>
@@ -52,7 +52,7 @@ const AiEngineeringPage = ({ embedded = false, section = 'all', scheduleHref = '
                     </p>
 
                     <div className="flex flex-col sm:flex-row gap-3 justify-center">
-                        <Button asChild size={embedded ? 'default' : 'lg'} className={`bg-brand-blue hover:bg-brand-blue/80 text-black font-bold ${embedded ? 'px-5 py-2.5 text-sm' : 'px-8 py-6 text-lg'} rounded-lg shadow-lg shadow-brand-blue/20`}>
+                        <Button asChild size={embedded ? 'default' : 'lg'} className={`bg-brand-blue hover:bg-brand-blue/80 text-white font-bold ${embedded ? 'px-5 py-2.5 text-sm' : 'px-8 py-6 text-lg'} rounded-lg shadow-lg shadow-brand-blue/25`}>
                             <Link to={scheduleHref}>
                                 {embedded ? 'Schedule Architecture Call' : 'Discuss Your AI Strategy'}
                                 <ArrowRight className="ml-2 h-4 w-4" />
@@ -269,7 +269,7 @@ const AiEngineeringPage = ({ embedded = false, section = 'all', scheduleHref = '
                         Your AI initiative needs more than a prompt engineer. It needs a systems architect. Let's build something production-ready.
                     </p>
                     <div className="flex justify-center">
-                        <Button asChild size="lg" className="bg-brand-blue hover:bg-brand-blue/80 text-black px-12 py-8 text-xl rounded-xl font-bold shadow-[0_0_20px_rgba(0,210,255,0.3)] hover:shadow-[0_0_30px_rgba(0,210,255,0.5)] transition-all transform hover:-translate-y-1">
+                        <Button asChild size="lg" className="bg-brand-blue hover:bg-brand-blue/80 text-white px-12 py-8 text-xl rounded-xl font-bold shadow-[0_0_20px_rgba(124,58,237,0.35)] hover:shadow-[0_0_30px_rgba(124,58,237,0.55)] transition-all transform hover:-translate-y-1">
                             <Link to={scheduleHref}>
                                 Schedule Strategy Call
                                 <ArrowRight className="ml-2 h-6 w-6" />

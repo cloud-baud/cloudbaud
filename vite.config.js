@@ -16,6 +16,7 @@ import { handleTaxYearsRequest } from './netlify/functions/tax-years.js';
 import { handleEntitiesRequest } from './netlify/functions/entities.js';
 import { handleBacklogFederationRequest } from './netlify/functions/backlog-federation.js';
 import { handleEmailsRequest } from './netlify/functions/emails.js';
+import { handleJobAgentRequest } from './netlify/functions/job-agent.js';
 import { handleHostingerMailRequest } from './netlify/functions/hostinger-mail.js';
 import { handleEmailAccountsRequest } from './netlify/functions/email-accounts.js';
 import { handleChannelsRequest } from './netlify/functions/channels.js';
@@ -24,7 +25,8 @@ import { handleFinanceRequest } from './netlify/functions/finance.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-function cloudbaudNavApiPlugin(env) {
+function cloudbaudNavApiPlugin(env, mode = 'development') {
+  const readFreshEnv = () => ({ ...env, ...loadEnv(mode, __dirname, '') });
   return {
     name: 'cloudbaud-nav-api',
     configureServer(server) {
@@ -65,6 +67,7 @@ function cloudbaudNavApiPlugin(env) {
         try {
           const result = await handleSettingsRequest({
             method: req.method,
+            url: `/api/settings${req.url === '/' ? '' : req.url}`,
             headers: req.headers,
             env,
           });
@@ -222,7 +225,7 @@ function cloudbaudNavApiPlugin(env) {
             url: `/api/emails${req.url === '/' ? '' : req.url}`,
             headers: req.headers,
             body,
-            env,
+            env: readFreshEnv(),
           });
           res.statusCode = result.status;
           res.setHeader('Content-Type', 'application/json');
@@ -232,6 +235,34 @@ function cloudbaudNavApiPlugin(env) {
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ ok: false, error: err?.message || 'Emails API middleware error' }));
+        }
+      });
+
+      server.middlewares.use('/api/job-agent', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          let body = null;
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            if (raw.trim()) body = JSON.parse(raw);
+          }
+          const result = await handleJobAgentRequest({
+            method: req.method,
+            url: `/api/job-agent${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            body,
+            env: readFreshEnv(),
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'Job Agent API middleware error' }));
         }
       });
 
@@ -250,7 +281,7 @@ function cloudbaudNavApiPlugin(env) {
             url: `/api/hostinger-mail${req.url === '/' ? '' : req.url}`,
             headers: req.headers,
             body,
-            env,
+            env: readFreshEnv(),
           });
           res.statusCode = result.status;
           res.setHeader('Content-Type', 'application/json');
@@ -278,7 +309,7 @@ function cloudbaudNavApiPlugin(env) {
             url: `/api/email-accounts${req.url === '/' ? '' : req.url}`,
             headers: req.headers,
             body,
-            env,
+            env: readFreshEnv(),
           });
           res.statusCode = result.status;
           res.setHeader('Content-Type', 'application/json');
@@ -316,6 +347,27 @@ function cloudbaudNavApiPlugin(env) {
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ ok: false, error: err?.message || 'Tax Years API middleware error' }));
+        }
+      });
+
+      server.middlewares.use('/api/workspace-access', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          const mod = await server.ssrLoadModule('/netlify/functions/workspace-access.js');
+          const result = await mod.handleCloudBaudWorkspaceAccessRequest({
+            method: req.method,
+            url: `/api/workspace-access${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            env,
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'Workspace access API middleware error' }));
         }
       });
 
@@ -943,7 +995,7 @@ export default defineConfig(({ command, mode }) => {
   const devBootId = command === 'serve' ? (process.env.SYNOLIC_DEV_BOOT_ID ||= `vite-dev-${Date.now()}`) : '';
   return {
     define: { __APP_VERSION__: JSON.stringify('0.0.2'), __BUILD_TIME__: JSON.stringify(new Date().toISOString()), __SYNOLIC_DEV_BOOT_ID__: JSON.stringify(devBootId), 'process.env': {} },
-    plugins: [cloudbaudNavApiPlugin(env), smartUiResolver(), tailwindcss(), react(), synolicResolverPlugin()],
+    plugins: [cloudbaudNavApiPlugin(env, mode), smartUiResolver(), tailwindcss(), react(), synolicResolverPlugin()],
     resolve: {
       dedupe: ['react', 'react-dom', 'react-resizable-panels', 'lucide-react'],
       alias: [
@@ -967,6 +1019,8 @@ export default defineConfig(({ command, mode }) => {
         { find: /^synolic\.core\/finance-server$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/finance-server.ts') },
         { find: /^synolic\.core\/ai$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/ai.ts') },
         { find: /^synolic\.core\/auth$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/auth.ts') },
+        { find: /^synolic\.core\/invites$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/invites.ts') },
+        { find: /^synolic\.core\/invites-server$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/invites-server.ts') },
         { find: /^synolic\.core\/footer$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/footer.ts') },
         { find: /^synolic\.core\/search$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/search.ts') },
         { find: /^synolic\.core\/typography\.css$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/10-clients/web-app/src/styles/typography.css') },

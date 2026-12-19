@@ -78,6 +78,35 @@ function normalizeStatus(raw) {
   return 'ready';
 }
 
+function normalizeAssigneeName(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[.,]+/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function resolveCardAssigneeKey(cd, people) {
+  const rawEmail = String(cd?.assignee_email || '').trim().toLowerCase();
+  const rawAssignee = String(cd?.assignee || '').trim();
+  const rawLower = rawAssignee.toLowerCase();
+  const normName = normalizeAssigneeName(rawAssignee);
+  if (rawEmail) {
+    const byEmail = people.find((p) => p.email && p.email === rawEmail);
+    if (byEmail) return byEmail.key;
+  }
+  if (rawAssignee) {
+    const byDirect = people.find(
+      (p) =>
+        (p.email && p.email === rawLower) ||
+        normalizeAssigneeName(p.name) === normName
+    );
+    if (byDirect) return byDirect.key;
+    return `custom:${rawAssignee}`;
+  }
+  return '';
+}
+
 export default function SprintKanbanBoard({
   sprint,
   workItems = [],
@@ -86,6 +115,8 @@ export default function SprintKanbanBoard({
   onBack,
   onMoveItem,
   onCreateItem,
+  assignablePeople = [],
+  onAssignItem,
 }) {
   const sd = sprint?.data || {};
   const [draggingId, setDraggingId] = useState(null);
@@ -275,12 +306,20 @@ export default function SprintKanbanBoard({
         </select>
         <input
           type="text"
+          list="kanban-assignable-people"
           value={assignee}
           onChange={(e) => setAssignee(e.target.value)}
           placeholder="Assignee (optional)"
-          className="w-36 h-7 px-2 rounded border text-xs"
+          className="w-40 h-7 px-2 rounded border text-xs"
           style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
         />
+        <datalist id="kanban-assignable-people">
+          {assignablePeople.map((p) => (
+            <option key={p.key} value={p.name || p.email}>
+              {p.label}
+            </option>
+          ))}
+        </datalist>
         <button
           type="submit"
           disabled={adding || !title.trim()}
@@ -398,9 +437,40 @@ export default function SprintKanbanBoard({
                           </div>
 
                           <div className="pt-1 border-t flex items-center justify-between gap-2" style={{ borderColor: 'var(--border)' }}>
-                            <span className="truncate" style={{ color: 'var(--text-muted)' }}>
-                              {cd.assignee || 'Unassigned'}
-                            </span>
+                            {onAssignItem ? (
+                              (() => {
+                                const cardKey = resolveCardAssigneeKey(cd, assignablePeople);
+                                const hasCustom = cardKey.startsWith('custom:');
+                                return (
+                                  <select
+                                    aria-label={`Assign ${card.name || cd.title || card.slug}`}
+                                    value={cardKey}
+                                    draggable={false}
+                                    onMouseDown={(e) => e.stopPropagation()}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onChange={(e) => void onAssignItem(card, e.target.value)}
+                                    className="min-w-0 max-w-[165px] h-6 px-1.5 rounded border text-[11px] cursor-pointer"
+                                    style={{
+                                      background: 'var(--bg-elevated)',
+                                      borderColor: 'var(--border)',
+                                      color: cardKey ? 'var(--text-primary)' : 'var(--text-muted)',
+                                    }}
+                                  >
+                                    <option value="">Unassigned</option>
+                                    {assignablePeople.map((p) => (
+                                      <option key={p.key} value={p.key}>
+                                        {p.name || p.email}
+                                      </option>
+                                    ))}
+                                    {hasCustom && <option value={cardKey}>{cardKey.slice(7)}</option>}
+                                  </select>
+                                );
+                              })()
+                            ) : (
+                              <span className="truncate" style={{ color: 'var(--text-muted)' }}>
+                                {cd.assignee || 'Unassigned'}
+                              </span>
+                            )}
                             <div className="flex items-center gap-1 shrink-0">
                               {prevCol && (
                                 <button

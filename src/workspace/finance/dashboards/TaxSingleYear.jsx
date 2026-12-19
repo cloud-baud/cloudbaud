@@ -570,7 +570,7 @@ const DocIcon = ({ name, className = "size-5" }) => {
     if (ext === 'csv') {
         return (
             <div className={cn("relative shrink-0", className)}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="w-full h-full text-cyan-500">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="w-full h-full text-violet-500">
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
                     <polyline points="14 2 14 8 20 8" />
                     <line x1="8" y1="13" x2="16" y2="13" />
@@ -582,7 +582,7 @@ const DocIcon = ({ name, className = "size-5" }) => {
                     <circle cx="12" cy="17" r="0.5" fill="currentColor" />
                     <circle cx="16" cy="17" r="0.5" fill="currentColor" />
                 </svg>
-                <span className="absolute bottom-[2px] left-1/2 -translate-x-1/2 text-[6px] font-black text-cyan-600 leading-none">CSV</span>
+                <span className="absolute bottom-[2px] left-1/2 -translate-x-1/2 text-[6px] font-black text-violet-600 leading-none">CSV</span>
             </div>
         );
     }

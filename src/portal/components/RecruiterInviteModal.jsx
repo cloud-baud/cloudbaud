@@ -544,7 +544,7 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
                     value={recruiterEmail}
                     onChange={(e) => setRecruiterEmail(e.target.value)}
                     placeholder="recruiter@company.com"
-                    className="w-full rounded-lg bg-slate-900/90 border border-white/15 pl-8 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                    className="w-full rounded-lg bg-slate-900/90 border border-white/15 pl-8 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                   />
                 </div>
               </div>
@@ -558,7 +558,7 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
                     value={recruiterName}
                     onChange={(e) => setRecruiterName(e.target.value)}
                     placeholder="Hiring Manager"
-                    className="w-full rounded-lg bg-slate-900/90 border border-white/15 pl-8 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                    className="w-full rounded-lg bg-slate-900/90 border border-white/15 pl-8 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                   />
                 </div>
               </div>
@@ -575,7 +575,7 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
                     value={roleTitle}
                     onChange={(e) => setRoleTitle(e.target.value)}
                     placeholder="Target Role Title"
-                    className="w-full rounded-lg bg-slate-900/90 border border-white/15 pl-8 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                    className="w-full rounded-lg bg-slate-900/90 border border-white/15 pl-8 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                   />
                 </div>
               </div>
@@ -591,7 +591,7 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
                     value={company}
                     onChange={(e) => setCompany(e.target.value)}
                     placeholder="Leave blank if confidential"
-                    className="w-full rounded-lg bg-slate-900/90 border border-white/15 pl-8 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                    className="w-full rounded-lg bg-slate-900/90 border border-white/15 pl-8 pr-3 py-2 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-violet-400"
                   />
                 </div>
               </div>
@@ -606,7 +606,7 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
                     type="date"
                     value={letterDate}
                     onChange={(e) => setLetterDate(e.target.value)}
-                    className="w-full rounded-lg bg-slate-900/90 border border-white/15 pl-8 pr-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                    className="w-full rounded-lg bg-slate-900/90 border border-white/15 pl-8 pr-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                   />
                 </div>
               </div>
@@ -620,7 +620,7 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
                     setSubjectDirty(true);
                     setSubject(e.target.value);
                   }}
-                  className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400"
+                  className="w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2 text-xs text-white focus:outline-none focus:border-violet-400"
                 />
               </div>
             </div>
@@ -632,7 +632,7 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
                   <button
                     type="button"
                     onClick={handleResetBody}
-                    className="inline-flex items-center gap-1 text-[10px] text-cyan-300 hover:underline cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[10px] text-violet-300 hover:underline cursor-pointer"
                   >
                     <RotateCcw className="w-3 h-3" />
                     Re-sync with parameters
@@ -646,7 +646,7 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
                   setBodyDirty(true);
                   setBodyText(e.target.value);
                 }}
-                className="flex-1 w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2.5 text-xs text-white leading-relaxed focus:outline-none focus:border-cyan-400 resize-y"
+                className="flex-1 w-full rounded-lg bg-slate-900/90 border border-white/15 px-3 py-2.5 text-xs text-white leading-relaxed focus:outline-none focus:border-violet-400 resize-y"
               />
             </div>
 
@@ -668,7 +668,7 @@ export default function RecruiterInviteModal({ isOpen, onClose, role, profile, i
               <button
                 type="submit"
                 disabled={sending}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 disabled:opacity-60 text-slate-950 font-bold text-xs transition cursor-pointer"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#5b21b6] hover:bg-[#4c1d95] disabled:opacity-60 text-white font-bold text-xs transition cursor-pointer"
               >
                 {sending ? (
                   <>

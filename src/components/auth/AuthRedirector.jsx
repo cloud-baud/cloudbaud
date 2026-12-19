@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from "@/shared/contexts/AuthContext";
 import { toast } from 'sonner';
+import { consumePostLoginNext } from '@/shared/lib/postLoginRedirect';
 
 const AuthRedirector = () => {
     const { user, loading } = useAuth();
@@ -12,9 +13,11 @@ const AuthRedirector = () => {
     const callbackDetectedToastRef = useRef(false);
 
     useEffect(() => {
+        if (location.pathname.startsWith('/auth/confirm')) return;
+
         // Log URL on mount for debugging
         const urlP = new URL(window.location.href);
-        if (urlP.searchParams.has('token_hash') && location.pathname !== '/auth/confirm') {
+        if (urlP.searchParams.has('token_hash') && !location.pathname.startsWith('/auth/confirm')) {
             redirectedRef.current = true;
             navigate(`/auth/confirm${urlP.search}`, { replace: true });
             return;
@@ -46,29 +49,29 @@ const AuthRedirector = () => {
             // 1. OAuth / magic link / invite callbacks -> stored ?next= or /collaboration
             if (isAuthCallback) {
                 redirectedRef.current = true;
-                let targetPath = '/collaboration';
-                try {
-                    const stored = sessionStorage.getItem('synolic_post_login_next') || '';
-                    sessionStorage.removeItem('synolic_post_login_next');
-                    if (stored.startsWith('/') && !stored.startsWith('//') && !stored.toLowerCase().startsWith('/login')) {
-                        targetPath = stored;
-                    }
-                } catch {
-                    // Ignore storage access errors
-                }
+                const targetPath = consumePostLoginNext({
+                    search: urlP.search,
+                    pathname: location.pathname,
+                    fallback: '/collaboration',
+                });
                 console.log('[AuthRedirector] Detected callback! Redirecting to', targetPath);
                 toast.dismiss('auth-callback-toast');
-                toast.success("Login successful! Welcome back.");
+                toast.success("Sign in successful! Welcome back.");
                 navigate(targetPath, { replace: true });
                 return;
             }
 
-            // 2. Logged-in landing: if user lands on /login, send to /collaboration
+            // 2. Logged-in landing: if user lands on /login, honor ?next= / stored return path or send to /collaboration
             const isLandingRoute = location.pathname === '/login';
             if (isLandingRoute) {
                 redirectedRef.current = true;
-                console.log('[AuthRedirector] Logged user on landing route, redirecting to /collaboration...');
-                navigate('/collaboration', { replace: true });
+                const targetPath = consumePostLoginNext({
+                    search: urlP.search,
+                    pathname: location.pathname,
+                    fallback: '/collaboration',
+                });
+                console.log('[AuthRedirector] Logged user on landing route, redirecting to', targetPath);
+                navigate(targetPath, { replace: true });
             }
 
         } catch (e) {

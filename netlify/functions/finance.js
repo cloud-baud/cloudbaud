@@ -23,7 +23,10 @@ function resolveEnv(env = process.env) {
   };
 }
 
-async function verifyHubCaller(headers, cfg) {
+const FINANCE_READ_ROLES = new Set(['app_admin', 'app_owner', 'accountant', 'cpa_external', 'spouse_cofiler', 'cfo', 'sys_admin', 'sysadmin']);
+const FINANCE_WRITE_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'finance_admin', 'spouse_cofiler']);
+
+async function verifyHubCaller(headers, cfg, appSlug = 'cloudbaud') {
   const auth = getHeader(headers, 'authorization');
   const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
   if (!token) return { ok: false, status: 401, error: 'Hub JWT Bearer token required.' };
@@ -35,7 +38,30 @@ async function verifyHubCaller(headers, cfg) {
   const user = await userRes.json();
   const email = String(user?.email || '').trim().toLowerCase();
   if (!email) return { ok: false, status: 401, error: 'Hub session user has no email.' };
-  return { ok: true, email };
+
+  let roles = [];
+  try {
+    const rpcRes = await fetch(`${cfg.hubUrl}/rest/v1/rpc/current_roles`, {
+      method: 'POST',
+      headers: {
+        apikey: cfg.hubKey,
+        Authorization: `Bearer ${token}`,
+        'Content-Profile': 'udm',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ p_app_slug: appSlug }),
+    });
+    if (rpcRes.ok) {
+      const parsed = await rpcRes.json();
+      if (Array.isArray(parsed)) {
+        roles = parsed.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean);
+      }
+    }
+  } catch {
+    // Fail closed with empty roles.
+  }
+
+  return { ok: true, email, roles };
 }
 
 export async function handleFinanceRequest({ method, url, headers, body, env = process.env }) {
@@ -43,9 +69,29 @@ export async function handleFinanceRequest({ method, url, headers, body, env = p
   if (!cfg.spokeUrl || !cfg.spokeKey) {
     return { status: 404, body: { ok: false, code: 'PGRST106', message: 'Spoke database is not configured for finance.' } };
   }
-  const caller = await verifyHubCaller(headers, cfg);
+  const appSlug = String(env.APP_SLUG || env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
+  const caller = await verifyHubCaller(headers, cfg, appSlug);
   if (!caller.ok) {
     return { status: caller.status, body: { ok: false, message: caller.error } };
+  }
+  const upperMethod = String(method || 'GET').toUpperCase();
+  const isRead = upperMethod === 'GET' || upperMethod === 'HEAD';
+  const viewAsRole = String(getHeader(headers, 'x-synolic-view-as-role') || '').trim().toLowerCase();
+  const viewAsWs = String(getHeader(headers, 'x-synolic-view-as-workspace') || '').trim().toLowerCase();
+  if (viewAsWs.startsWith('sc-')) {
+    return { status: 403, body: { ok: false, message: 'Access denied.' } };
+  }
+  if (viewAsRole) {
+    const viewAsAllowed = isRead ? FINANCE_READ_ROLES.has(viewAsRole) : FINANCE_WRITE_ROLES.has(viewAsRole);
+    if (!viewAsAllowed) {
+      return { status: 403, body: { ok: false, message: 'Access denied.' } };
+    }
+  }
+  const roleSet = new Set(caller.roles || []);
+  const canRead = [...roleSet].some((r) => FINANCE_READ_ROLES.has(r));
+  const canWrite = [...roleSet].some((r) => FINANCE_WRITE_ROLES.has(r));
+  if (isRead ? !canRead : !canWrite) {
+    return { status: 403, body: { ok: false, message: 'Access denied.' } };
   }
 
   const parsedUrl = new URL(url, 'http://localhost');

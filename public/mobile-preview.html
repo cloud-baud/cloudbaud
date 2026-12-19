@@ -8,14 +8,16 @@
   <style>
     :root {
       color-scheme: dark;
-      --bg: #070b14;
-      --panel: #0f1624;
-      --panel-2: #161f33;
-      --border: rgba(148, 163, 184, 0.18);
-      --text: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-bg: rgba(56, 189, 248, 0.15);
+      --bg: #09090b;
+      --panel: #111114;
+      --panel-2: #18181c;
+      --border: rgba(161, 161, 170, 0.22);
+      --text: #f4f4f5;
+      --muted: #a1a1aa;
+      --accent: #a1a1aa;
+      --accent-fg: #09090b;
+      --accent-bg: color-mix(in srgb, var(--accent) 16%, transparent);
+      --accent-border: color-mix(in srgb, var(--accent) 48%, transparent);
     }
 
     * {
@@ -26,7 +28,7 @@
       margin: 0;
       padding: 0;
       min-height: 100%;
-      background: radial-gradient(circle at 50% -10%, #111c33 0%, #070b14 60%);
+      background: radial-gradient(circle at 50% -10%, #18181c 0%, #09090b 60%);
       color: var(--text);
       font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
@@ -41,7 +43,7 @@
       justify-content: space-between;
       gap: 10px;
       padding: 10px 16px;
-      background: rgba(7, 11, 20, 0.9);
+      background: color-mix(in srgb, var(--bg) 92%, transparent);
       backdrop-filter: blur(10px);
       border-bottom: 1px solid var(--border);
     }
@@ -69,7 +71,7 @@
       height: 8px;
       border-radius: 999px;
       background: var(--accent);
-      box-shadow: 0 0 10px var(--accent);
+      box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 70%, transparent);
     }
 
     .btn {
@@ -90,20 +92,32 @@
 
     .btn:hover {
       color: var(--text);
-      border-color: rgba(148, 163, 184, 0.35);
+      border-color: rgba(161, 161, 170, 0.42);
       background: var(--panel-2);
     }
 
     .btn.active {
       color: var(--accent);
       background: var(--accent-bg);
-      border-color: rgba(56, 189, 248, 0.45);
+      border-color: var(--accent-border);
     }
 
     .divider {
       width: 1px;
       height: 20px;
       background: var(--border);
+    }
+
+    .persona-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .persona-label {
+      font-size: 11px;
+      color: var(--muted);
+      font-weight: 600;
     }
 
     .stage {
@@ -152,7 +166,7 @@
 
     .phone-select {
       font-weight: 600;
-      max-width: 150px;
+      max-width: 165px;
     }
 
     .phone-input {
@@ -191,8 +205,8 @@
       position: relative;
       padding: 10px;
       border-radius: 34px;
-      background: linear-gradient(145deg, #1f2937, #0b0f19);
-      border: 2px solid #2b364a;
+      background: linear-gradient(145deg, #27272a, #09090b);
+      border: 2px solid #3f3f46;
       box-shadow:
         0 24px 55px rgba(0, 0, 0, 0.65),
         inset 0 0 0 1px rgba(255, 255, 255, 0.06);
@@ -201,7 +215,7 @@
 
     .bezel.iphone {
       border-radius: 42px;
-      border-color: #334155;
+      border-color: #3f3f46;
     }
 
     .bezel.iphone .screen-wrap {
@@ -216,8 +230,8 @@
       width: 10px;
       height: 10px;
       border-radius: 999px;
-      background: #020617;
-      border: 1px solid rgba(148, 163, 184, 0.25);
+      background: #09090b;
+      border: 1px solid rgba(161, 161, 170, 0.25);
       z-index: 5;
       pointer-events: none;
     }
@@ -227,7 +241,7 @@
       width: 72px;
       height: 18px;
       background: #000000;
-      border-color: rgba(148, 163, 184, 0.2);
+      border-color: rgba(161, 161, 170, 0.2);
     }
 
     .bezel.landscape .punch-hole {
@@ -245,14 +259,14 @@
     .screen-wrap {
       border-radius: 24px;
       overflow: hidden;
-      background: #020617;
+      background: #09090b;
       border: 1px solid rgba(255, 255, 255, 0.08);
     }
 
     .phone-frame {
       display: block;
       border: 0;
-      background: #020617;
+      background: #09090b;
     }
 
     .dims-label {
@@ -267,7 +281,7 @@
     <div class="toolbar-group">
       <div class="brand">
         <span class="brand-dot"></span>
-        <span>Mobile Device Preview</span>
+        <span id="brandTitle">CloudBaud · Device Preview</span>
       </div>
       <div id="presetButtons" class="toolbar-group">
         <button type="button" class="btn active" data-preset="s24">Galaxy S24 (360×800)</button>
@@ -279,6 +293,11 @@
     </div>
 
     <div class="toolbar-group">
+      <span class="persona-wrap" id="personaWrap">
+        <label for="personaSelect" class="persona-label">Persona:</label>
+        <select id="personaSelect" class="phone-select" aria-label="Localhost persona"></select>
+        <span class="divider"></span>
+      </span>
       <button type="button" class="btn active" data-mode="3">3 Phones</button>
       <button type="button" class="btn" data-mode="1">Single Phone</button>
       <span class="divider"></span>
@@ -291,11 +310,29 @@
   <main class="stage" id="stage"></main>
 
   <script>
+    const PREVIEW_CONFIG = {
+      appName: 'CloudBaud',
+      personaMode: 'view-as',
+      viewAsStorageKey: 'synolic_cbdc_view_as',
+      viewAsRoles: [
+        { value: '', label: 'Self (Actual Role)' },
+        { value: 'app_admin', label: 'App Admin (app_admin)' },
+        { value: 'recruiter', label: 'Recruiter (recruiter)' },
+        { value: 'member', label: 'Member (member)' },
+        { value: 'viewer', label: 'Viewer (viewer)' },
+        { value: 'client', label: 'Client (client)' },
+      ],
+      devPersonas: {},
+      defaultRoutes: ['/', '/login', '/apply/wtw-ai-architect'],
+    };
+
     const ROUTE_OPTIONS = [
       { label: 'Portal Home', path: '/' },
-      { label: 'Login', path: '/login' },
+      { label: 'Sign in', path: '/login' },
       { label: 'Recruiter / Workspace', path: '/apply/wtw-ai-architect' },
       { label: 'Collaboration Home', path: '/collaboration' },
+      { label: 'SC CE Hub', path: '/collaboration/sc-cont-education' },
+      { label: 'My Tasks', path: '/collaboration/home/tasks?assignee=me' },
       { label: 'Unified Inbox', path: '/collaboration/inbox' },
       { label: 'AI Engineering', path: '/ai-engineering' },
       { label: 'Settings', path: '/settings' },
@@ -308,12 +345,92 @@
       iphone16pm: { name: 'iPhone 16 Pro Max', w: 430, h: 932, kind: 'iphone' },
     };
 
+    // Guard against legacy unhydrated fallback accents leaking from an iframe before theme loads.
+    const LEGACY_DEFAULT_ACCENTS = new Set(['#22d3' + 'ee', '#38bd' + 'f8']);
+
+    function applyThemeValues({ accent, accentFg, brandName } = {}) {
+      const root = document.documentElement;
+      const cleanAccent = typeof accent === 'string' ? accent.trim() : '';
+      if (cleanAccent && !LEGACY_DEFAULT_ACCENTS.has(cleanAccent.toLowerCase())) {
+        root.style.setProperty('--accent', cleanAccent);
+        root.style.setProperty('--accent-bg', `color-mix(in srgb, ${cleanAccent} 16%, transparent)`);
+        root.style.setProperty('--accent-border', `color-mix(in srgb, ${cleanAccent} 48%, transparent)`);
+        root.dataset.themeAccentSource = 'hydrated';
+      }
+      const cleanAccentFg = typeof accentFg === 'string' ? accentFg.trim() : '';
+      if (cleanAccentFg) {
+        root.style.setProperty('--accent-fg', cleanAccentFg);
+      }
+      const cleanName = typeof brandName === 'string' ? brandName.trim() : '';
+      if (cleanName) {
+        document.title = `${cleanName} — Mobile Device Preview`;
+        const titleEl = document.getElementById('brandTitle');
+        if (titleEl) titleEl.textContent = `${cleanName} · Device Preview`;
+      }
+    }
+
+    function readLocalStorageTheme() {
+      try {
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const key = localStorage.key(i);
+          if (!key || !/^synolic_theme_config(?:_.+)?_v1$/.test(key)) continue;
+          const parsed = JSON.parse(localStorage.getItem(key) || 'null');
+          if (!parsed || typeof parsed !== 'object') continue;
+          applyThemeValues({
+            accent: parsed.accent || parsed.config?.accent,
+            brandName: parsed.brand?.name || parsed.config?.brand?.name || PREVIEW_CONFIG.appName,
+          });
+          return true;
+        }
+      } catch {}
+      return false;
+    }
+
+    async function hydrateAppTheme() {
+      readLocalStorageTheme();
+      try {
+        const res = await fetch('/api/theme', { credentials: 'omit', cache: 'no-store' });
+        if (!res.ok) return;
+        const json = await res.json();
+        const cfg = json?.config || json?.data?.config || json?.theme || null;
+        if (!cfg || typeof cfg !== 'object') return;
+        applyThemeValues({
+          accent: cfg.accent,
+          brandName: cfg.brand?.name || PREVIEW_CONFIG.appName,
+        });
+      } catch {}
+    }
+
+    function syncThemeFromIframe(iframe) {
+      try {
+        const doc = iframe.contentDocument;
+        if (!doc) return;
+        const cs = getComputedStyle(doc.documentElement);
+        const accent = cs.getPropertyValue('--accent');
+        const accentFg = cs.getPropertyValue('--accent-fg');
+        applyThemeValues({ accent, accentFg });
+      } catch {}
+    }
+
+    const queryParams = new URLSearchParams(window.location.search);
+    const requestedPreset = queryParams.get('preset');
+    const requestedMode = queryParams.get('mode');
+    const requestedPath = queryParams.get('path');
+    const requestedLandscape = queryParams.get('landscape') === '1';
+    const requestedPersona = queryParams.get('persona');
+    const requestedWorkspace = queryParams.get('workspace') || '';
+
     const state = {
-      preset: 's24',
-      landscape: false,
-      count: 3,
+      preset: requestedPreset && PRESETS[requestedPreset] ? requestedPreset : 's24',
+      landscape: requestedLandscape,
+      count: requestedMode === '1' || (requestedPath && requestedMode !== '3') ? 1 : 3,
       autoFit: true,
-      routes: ['/', '/login', '/apply/wtw-ai-architect'],
+      workspace: requestedWorkspace,
+      routes: [
+        requestedPath ? (requestedPath.startsWith('/') ? requestedPath : '/' + requestedPath) : PREVIEW_CONFIG.defaultRoutes[0],
+        PREVIEW_CONFIG.defaultRoutes[1],
+        PREVIEW_CONFIG.defaultRoutes[2],
+      ],
     };
 
     const toolbar = document.getElementById('toolbar');
@@ -331,6 +448,114 @@
       const val = String(raw || '').trim();
       if (!val) return '/';
       return val.startsWith('/') ? val : '/' + val;
+    }
+
+    function resolveViewAsStorageKey() {
+      if (PREVIEW_CONFIG.viewAsStorageKey) return PREVIEW_CONFIG.viewAsStorageKey;
+      try {
+        for (let i = 0; i < sessionStorage.length; i += 1) {
+          const k = sessionStorage.key(i);
+          if (k && /^synolic_.*view_as$/i.test(k)) return k;
+        }
+      } catch {}
+      return 'synolic_cbdc_view_as';
+    }
+
+    function applyViewAsPersona(roleValue, { preserveMatchingPerson = false } = {}) {
+      const key = resolveViewAsStorageKey();
+      const cleanRole = String(roleValue || '').trim().toLowerCase();
+      try {
+        if (!cleanRole) {
+          sessionStorage.removeItem(key);
+          window.dispatchEvent(new CustomEvent('synolic:view_as_changed', { detail: null }));
+        } else {
+          let existing = null;
+          if (preserveMatchingPerson) {
+            try {
+              const parsed = JSON.parse(sessionStorage.getItem(key) || 'null');
+              const existingWs = parsed?.workspace ? String(parsed.workspace).trim().toLowerCase() : '';
+              const nextWs = state.workspace ? String(state.workspace).trim().toLowerCase() : '';
+              if (
+                parsed &&
+                String(parsed.role || '').trim().toLowerCase() === cleanRole &&
+                existingWs === nextWs
+              ) {
+                existing = parsed;
+              }
+            } catch {}
+          }
+          const payload = {
+            role: cleanRole,
+            workspace: state.workspace || null,
+            workspaceName: existing?.workspaceName || null,
+            personId: existing?.personId || null,
+            personName: existing?.personName || null,
+            personEmail: existing?.personEmail || null,
+            personStatus: existing?.personStatus || null,
+          };
+          sessionStorage.setItem(key, JSON.stringify(payload));
+          window.dispatchEvent(new CustomEvent('synolic:view_as_changed', { detail: payload }));
+        }
+        window.dispatchEvent(new CustomEvent('synolic:nav_updated'));
+      } catch {}
+    }
+
+    function reloadAllFrames() {
+      document.querySelectorAll('iframe.phone-frame').forEach((f, idx) => {
+        f.src = state.routes[idx] || '/';
+      });
+    }
+
+    function initPersonaSelector() {
+      const isLocalOrigin = ['localhost', '127.0.0.1', '::1'].includes(window.location.hostname);
+      const wrap = document.getElementById('personaWrap');
+      const select = document.getElementById('personaSelect');
+      if (!wrap || !select) return;
+      if (!isLocalOrigin) {
+        wrap.style.display = 'none';
+        return;
+      }
+
+      select.innerHTML = '';
+      const roles = PREVIEW_CONFIG.viewAsRoles;
+      for (const r of roles) {
+        const opt = document.createElement('option');
+        opt.value = r.value;
+        opt.textContent = r.label;
+        select.appendChild(opt);
+      }
+
+      const key = resolveViewAsStorageKey();
+      if (requestedPersona !== null) {
+        const cleanReq = requestedPersona === '__self__' ? '' : requestedPersona.trim().toLowerCase();
+        applyViewAsPersona(cleanReq, { preserveMatchingPerson: true });
+        if (cleanReq && !roles.some((r) => r.value === cleanReq)) {
+          const customOpt = document.createElement('option');
+          customOpt.value = cleanReq;
+          customOpt.textContent = cleanReq;
+          select.appendChild(customOpt);
+        }
+        select.value = cleanReq;
+      } else {
+        try {
+          const saved = JSON.parse(sessionStorage.getItem(key) || 'null');
+          const roleVal = saved?.role ? String(saved.role).trim().toLowerCase() : '';
+          if (roleVal && !roles.some((r) => r.value === roleVal)) {
+            const customOpt = document.createElement('option');
+            customOpt.value = roleVal;
+            customOpt.textContent = roleVal;
+            select.appendChild(customOpt);
+          }
+          select.value = roleVal;
+        } catch {
+          select.value = '';
+        }
+      }
+
+      select.addEventListener('change', () => {
+        applyViewAsPersona(select.value);
+        reloadAllFrames();
+      });
     }
 
     function applyStageFit() {
@@ -453,6 +678,7 @@
         iframe.title = `${dims.name} — ${currentPath}`;
         iframe.style.width = `${dims.w}px`;
         iframe.style.height = `${dims.h}px`;
+        iframe.addEventListener('load', () => syncThemeFromIframe(iframe));
 
         const meta = document.createElement('div');
         meta.className = 'dims-label';
@@ -553,6 +779,15 @@
     }
 
     bindPresetButtons();
+    initPersonaSelector();
+
+    document.querySelectorAll('[data-preset]').forEach((b) => {
+      b.classList.toggle('active', b.getAttribute('data-preset') === state.preset);
+    });
+    document.querySelectorAll('[data-mode]').forEach((b) => {
+      b.classList.toggle('active', Number(b.getAttribute('data-mode')) === state.count);
+    });
+    document.getElementById('rotateBtn').classList.toggle('active', state.landscape);
 
     document.querySelectorAll('[data-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -574,17 +809,14 @@
       applyStageFit();
     });
 
-    document.getElementById('reloadAllBtn').addEventListener('click', () => {
-      document.querySelectorAll('iframe.phone-frame').forEach((f, idx) => {
-        f.src = state.routes[idx] || '/';
-      });
-    });
+    document.getElementById('reloadAllBtn').addEventListener('click', reloadAllFrames);
 
     window.addEventListener('resize', () => requestAnimationFrame(applyStageFit));
     if (typeof ResizeObserver === 'function') {
       new ResizeObserver(() => requestAnimationFrame(applyStageFit)).observe(toolbar);
     }
 
+    void hydrateAppTheme();
     render();
     void hydratePresetsFromScreenEntity();
   </script>

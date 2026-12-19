@@ -127,17 +127,19 @@ export async function sendMessage(workspaceId, content, messageType = 'text', ex
     const user = await getUser();
     const senderName =
         extra.senderName ||
+        user.user_metadata?.nickname ||
         user.user_metadata?.full_name ||
         user.user_metadata?.name ||
         (user.email ? user.email.split('@')[0] : 'Team member');
     const record = {
         workspace_id: workspaceId,
         ...(extra.workspaceSlug ? { workspace_slug: extra.workspaceSlug } : {}),
-        sender_id: user.id,
+        sender_id: extra.senderId || user.id,
         sender_name: senderName,
-        sender_email: user.email || null,
+        sender_email: extra.senderEmail !== undefined ? extra.senderEmail : (user.email || null),
         content,
         message_type: messageType,
+        ...(extra.meta && typeof extra.meta === 'object' ? { meta: extra.meta } : {}),
     };
     return saveSpokeEntity('workspace_message', record, {
         name: `msg-${workspaceId}-${Date.now()}`,

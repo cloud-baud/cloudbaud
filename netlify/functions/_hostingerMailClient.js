@@ -87,12 +87,15 @@ export async function loadHostingerConnectorConfig(env = process.env) {
   if (spokeUrl && spokeKey) {
     try {
       const qs = `select=data&app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.channel_connector&slug=eq.email.hostinger&is_active=eq.true&limit=1`;
+      const headers = {
+        apikey: spokeKey,
+        'Accept-Profile': 'saas',
+      };
+      if (!spokeKey.startsWith('sb_secret_')) {
+        headers.Authorization = `Bearer ${spokeKey}`;
+      }
       const res = await fetch(`${spokeUrl}/rest/v1/entities?${qs}`, {
-        headers: {
-          apikey: spokeKey,
-          Authorization: `Bearer ${spokeKey}`,
-          'Accept-Profile': 'saas',
-        },
+        headers,
         signal: AbortSignal.timeout(5000),
       });
       if (res.ok) {
@@ -437,7 +440,7 @@ export async function getHostingerMessage(creds, { uid, type = 'inbox', folder =
   });
 }
 
-export async function sendHostingerMessage(creds, { to, cc, bcc, subject, text, html, inReplyTo, attachments } = {}) {
+export async function sendHostingerMessage(creds, { to, cc, bcc, replyTo, fromName, subject, text, html, inReplyTo, attachments, mirrorToSent = true } = {}) {
   const toList = (Array.isArray(to) ? to : to ? [to] : []).map((x) => String(x || '').trim()).filter(Boolean);
   const ccList = (Array.isArray(cc) ? cc : cc ? [cc] : []).map((x) => String(x || '').trim()).filter(Boolean);
   const bccList = (Array.isArray(bcc) ? bcc : bcc ? [bcc] : []).map((x) => String(x || '').trim()).filter(Boolean);
@@ -446,12 +449,14 @@ export async function sendHostingerMessage(creds, { to, cc, bcc, subject, text, 
     throw makeError('`to` and `text` (or `html`) are required.', 400);
   }
 
-  const fromHeader = creds.fromName ? `"${creds.fromName.replace(/"/g, '')}" <${creds.email}>` : creds.email;
+  const resolvedFromName = String(fromName ?? creds.fromName ?? '').trim();
+  const fromHeader = resolvedFromName ? `"${resolvedFromName.replace(/"/g, '')}" <${creds.email}>` : creds.email;
   const mailOptions = {
     from: fromHeader,
     to: toList,
     ...(ccList.length ? { cc: ccList } : {}),
     ...(bccList.length ? { bcc: bccList } : {}),
+    ...(replyTo ? { replyTo: String(replyTo).trim() } : {}),
     subject: String(subject || '(no subject)').slice(0, 900),
     text: String(text || ''),
     ...(html ? { html: String(html) } : {}),
@@ -463,20 +468,22 @@ export async function sendHostingerMessage(creds, { to, cc, bcc, subject, text, 
   const info = await transporter.sendMail(mailOptions);
 
   // Best-effort mirror to IMAP Sent folder so sent items appear in Hostinger Sent.
-  try {
-    const streamTx = nodemailer.createTransport({ streamTransport: true, buffer: true });
-    const rawResult = await streamTx.sendMail({
-      ...mailOptions,
-      ...(info?.messageId ? { messageId: info.messageId } : {}),
-    });
-    if (rawResult?.message) {
-      await withImapClient(creds, async (client) => {
-        const sentFolder = await resolveFolderPath(client, 'sent', '');
-        await client.append(sentFolder, rawResult.message, ['\\Seen']);
+  if (mirrorToSent) {
+    try {
+      const streamTx = nodemailer.createTransport({ streamTransport: true, buffer: true });
+      const rawResult = await streamTx.sendMail({
+        ...mailOptions,
+        ...(info?.messageId ? { messageId: info.messageId } : {}),
       });
+      if (rawResult?.message) {
+        await withImapClient(creds, async (client) => {
+          const sentFolder = await resolveFolderPath(client, 'sent', '');
+          await client.append(sentFolder, rawResult.message, ['\\Seen']);
+        });
+      }
+    } catch {
+      // Do not fail a sent email if Sent-folder mirroring fails
     }
-  } catch {
-    // Do not fail a sent email if Sent-folder mirroring fails
   }
 
   return {
@@ -484,6 +491,41 @@ export async function sendHostingerMessage(creds, { to, cc, bcc, subject, text, 
     from: fromHeader,
     accepted: info?.accepted || [],
   };
+}
+
+export async function sendTransactionalHostingerEmail(
+  env = process.env,
+  { to, cc, bcc, replyTo, fromName, mailbox = '', subject, text, html, inReplyTo, attachments } = {}
+) {
+  const connectorCfg = await loadHostingerConnectorConfig(env);
+  const meta = listConfiguredHostingerMailboxes(env, connectorCfg);
+  if (!meta.configured) {
+    return { configured: false, sent: false, provider: 'hostinger' };
+  }
+  try {
+    const creds = resolveMailboxCredentials(env, connectorCfg, mailbox || env.HOSTINGER_TRANSACTIONAL_EMAIL || '');
+    const sent = await sendHostingerMessage(creds, {
+      to,
+      cc,
+      bcc,
+      replyTo,
+      fromName,
+      subject,
+      text,
+      html,
+      inReplyTo,
+      attachments,
+      mirrorToSent: false,
+    });
+    return { configured: true, sent: true, id: sent.id, from: sent.from, provider: 'hostinger' };
+  } catch (err) {
+    return {
+      configured: true,
+      sent: false,
+      error: err?.message || 'Hostinger SMTP send failed.',
+      provider: 'hostinger',
+    };
+  }
 }
 
 function normalizeUidList(ids) {
@@ -509,6 +551,470 @@ export async function updateHostingerFlags(creds, { ids, type = 'inbox', folder 
       else if (flagged === false) await client.messageFlagsRemove(uidSet, ['\\Flagged'], { uid: true });
 
       return { folder: folderPath, updated: uidList.length };
+    } finally {
+      lock.release();
+    }
+  });
+}
+
+function htmlToPlainText(html = '') {
+  return String(html || '')
+    .replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s*\n+/g, '\n\n')
+    .trim();
+}
+
+function trailingFolderSegment(pathStr = '', delimiter = '.') {
+  const clean = String(pathStr || '').trim();
+  if (!clean) return '';
+  const delim = delimiter || (clean.includes('/') ? '/' : '.');
+  const parts = clean.split(delim);
+  return String(parts[parts.length - 1] || clean).trim();
+}
+
+async function ensureHostingerFolder(client, folderName) {
+  const target = String(folderName || '').trim();
+  if (!target) throw makeError('`targetFolderName` is required.', 400);
+
+  const folders = await client.list();
+  const targetLower = target.toLowerCase();
+
+  const existing = folders.find((f) => {
+    const fName = String(f.name || '').trim().toLowerCase();
+    const fPath = String(f.path || '').trim().toLowerCase();
+    const fTail = trailingFolderSegment(f.path, f.delimiter).toLowerCase();
+    return fName === targetLower || fPath === targetLower || fTail === targetLower;
+  });
+  if (existing?.path) return existing.path;
+
+  let prefix = String(client.namespace?.personal?.[0]?.prefix || '');
+  if (!prefix) {
+    for (const f of folders) {
+      const fPath = String(f.path || '');
+      const delim = f.delimiter || '.';
+      const inboxPrefix = `INBOX${delim}`;
+      if (fPath.toUpperCase().startsWith(inboxPrefix.toUpperCase()) && fPath.length > inboxPrefix.length) {
+        prefix = fPath.slice(0, inboxPrefix.length);
+        break;
+      }
+    }
+  }
+
+  const targetPath = prefix ? `${prefix}${target}` : target;
+  const created = await client.mailboxCreate(targetPath);
+  return created?.path || targetPath;
+}
+
+export async function listHostingerInboxWithPipelineFolders(
+  creds,
+  {
+    limit = 200,
+    pipelineFolderNames = ['Prospects', 'Qualify', 'Develop', 'Solution', 'Proof', 'Applied', 'Rejected'],
+  } = {}
+) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 250);
+  const canonicalByLower = new Map(
+    pipelineFolderNames.map((n) => [String(n).trim().toLowerCase(), String(n).trim()])
+  );
+
+  return withImapClient(creds, async (client) => {
+    const folders = await client.list();
+    const targets = [{ path: 'INBOX', stage: null, limit: safeLimit }];
+    const seenPaths = new Set(['inbox']);
+
+    for (const f of folders) {
+      const fPath = String(f.path || '').trim();
+      if (!fPath) continue;
+      const fPathLower = fPath.toLowerCase();
+      if (seenPaths.has(fPathLower)) continue;
+      const fNameLower = String(f.name || '').trim().toLowerCase();
+      const fTailLower = trailingFolderSegment(fPath, f.delimiter).toLowerCase();
+      const stage = canonicalByLower.get(fNameLower) || canonicalByLower.get(fTailLower) || null;
+      if (stage) {
+        seenPaths.add(fPathLower);
+        targets.push({ path: fPath, stage, limit: Math.min(safeLimit, 100) });
+      }
+    }
+
+    const allEmails = [];
+    for (const target of targets) {
+      let lock;
+      try {
+        lock = await client.getMailboxLock(target.path);
+      } catch {
+        continue;
+      }
+      try {
+        const total = Number(client.mailbox?.exists || 0);
+        if (total === 0) continue;
+
+        const start = Math.max(1, total - target.limit + 1);
+        const seqRange = `${start}:${total}`;
+
+        for await (const msg of client.fetch(seqRange, {
+          uid: true,
+          envelope: true,
+          flags: true,
+          internalDate: true,
+          bodyStructure: true,
+        })) {
+          const env = msg.envelope || {};
+          const createdRaw = msg.internalDate || env.date || null;
+          const createdAt = createdRaw && !Number.isNaN(new Date(createdRaw).getTime())
+            ? new Date(createdRaw).toISOString()
+            : null;
+
+          allEmails.push({
+            id: String(msg.uid),
+            uid: msg.uid,
+            provider: 'hostinger',
+            mailbox: creds.email,
+            folder: target.path,
+            pipeline_folder_stage: target.stage,
+            direction: 'inbound',
+            from: formatAddr(env.from?.[0]),
+            to: (env.to || []).map(formatAddr).filter(Boolean),
+            cc: (env.cc || []).map(formatAddr).filter(Boolean),
+            reply_to: (env.replyTo || []).map(formatAddr).filter(Boolean),
+            subject: env.subject || '(no subject)',
+            created_at: createdAt,
+            message_id: env.messageId || null,
+            seen: Boolean(msg.flags?.has('\\Seen')),
+            flagged: Boolean(msg.flags?.has('\\Flagged')),
+            last_event: null,
+            attachments: extractAttachmentsFromBodyStructure(msg.bodyStructure),
+          });
+        }
+      } finally {
+        lock.release();
+      }
+    }
+
+    allEmails.sort((a, b) => {
+      const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
+      const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
+      if (tb !== ta) return tb - ta;
+      return Number(b.uid || 0) - Number(a.uid || 0);
+    });
+
+    return {
+      folder: 'INBOX',
+      foldersScanned: targets.map((t) => t.path),
+      emails: allEmails,
+    };
+  });
+}
+
+export async function listHostingerMessagesMultiFolder(
+  creds,
+  { folderNames = ['INBOX'], limitPerFolder = 30 } = {}
+) {
+  const safeLimit = Math.min(Math.max(Number(limitPerFolder) || 30, 1), 200);
+  const canonicalPipeline = ['Prospects', 'Qualify', 'Develop', 'Solution', 'Proof', 'Applied', 'Rejected'];
+  const stageByLower = new Map(canonicalPipeline.map((n) => [n.toLowerCase(), n]));
+
+  return withImapClient(creds, async (client) => {
+    const folders = await client.list();
+    const resolvedTargets = [];
+    const seenPaths = new Set();
+
+    for (const reqName of folderNames) {
+      const clean = String(reqName || '').trim();
+      if (!clean) continue;
+      const lower = clean.toLowerCase();
+
+      let matchPath = null;
+      let matchStage = stageByLower.get(lower) || null;
+      if (lower === 'inbox') {
+        matchPath = 'INBOX';
+        matchStage = null;
+      } else {
+        const hit = folders.find((f) => {
+          const fName = String(f.name || '').trim().toLowerCase();
+          const fPath = String(f.path || '').trim().toLowerCase();
+          const fTail = trailingFolderSegment(f.path, f.delimiter).toLowerCase();
+          return fName === lower || fPath === lower || fTail === lower;
+        });
+        if (hit?.path) {
+          matchPath = hit.path;
+          const tailLower = trailingFolderSegment(hit.path, hit.delimiter).toLowerCase();
+          const nameLower = String(hit.name || '').trim().toLowerCase();
+          matchStage = stageByLower.get(nameLower) || stageByLower.get(tailLower) || matchStage;
+        }
+      }
+
+      if (matchPath && !seenPaths.has(matchPath.toLowerCase())) {
+        seenPaths.add(matchPath.toLowerCase());
+        resolvedTargets.push({ path: matchPath, stage: matchStage });
+      }
+    }
+
+    const emails = [];
+    for (const target of resolvedTargets) {
+      let lock;
+      try {
+        lock = await client.getMailboxLock(target.path);
+      } catch {
+        continue;
+      }
+      try {
+        const total = Number(client.mailbox?.exists || 0);
+        if (total === 0) continue;
+
+        const start = Math.max(1, total - safeLimit + 1);
+        const seqRange = `${start}:${total}`;
+
+        for await (const msg of client.fetch(seqRange, {
+          uid: true,
+          envelope: true,
+          flags: true,
+          internalDate: true,
+          bodyStructure: true,
+        })) {
+          const env = msg.envelope || {};
+          const createdRaw = msg.internalDate || env.date || null;
+          const createdAt = createdRaw && !Number.isNaN(new Date(createdRaw).getTime())
+            ? new Date(createdRaw).toISOString()
+            : null;
+
+          emails.push({
+            id: String(msg.uid),
+            uid: msg.uid,
+            provider: 'hostinger',
+            mailbox: creds.email,
+            folder: target.path,
+            pipeline_folder_stage: target.stage,
+            direction: 'inbound',
+            from: formatAddr(env.from?.[0]),
+            to: (env.to || []).map(formatAddr).filter(Boolean),
+            cc: (env.cc || []).map(formatAddr).filter(Boolean),
+            reply_to: (env.replyTo || []).map(formatAddr).filter(Boolean),
+            subject: env.subject || '(no subject)',
+            created_at: createdAt,
+            message_id: env.messageId || null,
+            seen: Boolean(msg.flags?.has('\\Seen')),
+            flagged: Boolean(msg.flags?.has('\\Flagged')),
+            last_event: null,
+            attachments: extractAttachmentsFromBodyStructure(msg.bodyStructure),
+          });
+        }
+      } finally {
+        lock.release();
+      }
+    }
+
+    emails.sort((a, b) => {
+      const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
+      const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
+      if (tb !== ta) return tb - ta;
+      return Number(b.uid || 0) - Number(a.uid || 0);
+    });
+
+    return {
+      foldersScanned: resolvedTargets.map((t) => t.path),
+      emails,
+    };
+  });
+}
+
+export async function getHostingerMessagesMultiFolderBatch(
+  creds,
+  { folderGroups = [], maxBodyChars = 2600 } = {}
+) {
+  const bodyLimit = Math.max(200, Math.min(Number(maxBodyChars) || 2600, 12000));
+  const groups = [];
+  let remaining = 30;
+
+  for (const g of Array.isArray(folderGroups) ? folderGroups : []) {
+    if (remaining <= 0) break;
+    const folderPath = String(g?.folder || 'INBOX').trim() || 'INBOX';
+    const validIds = (Array.isArray(g?.ids) ? g.ids : [])
+      .map((x) => String(x || '').trim())
+      .filter((x) => /^\d{1,12}$/.test(x))
+      .slice(0, remaining);
+    if (!validIds.length) continue;
+    groups.push({ folder: folderPath, ids: validIds });
+    remaining -= validIds.length;
+  }
+
+  if (!groups.length) return [];
+
+  return withImapClient(creds, async (client) => {
+    const results = [];
+    const toList = (addrObj) => {
+      if (!addrObj) return [];
+      const list = Array.isArray(addrObj) ? addrObj : [addrObj];
+      const out = [];
+      for (const entry of list) {
+        for (const v of entry?.value || []) {
+          const formatted = formatAddr(v);
+          if (formatted) out.push(formatted);
+        }
+      }
+      return out;
+    };
+
+    for (const group of groups) {
+      let lock;
+      try {
+        lock = await client.getMailboxLock(group.folder);
+      } catch {
+        continue;
+      }
+      try {
+        for (const uidStr of group.ids) {
+          try {
+            const dl = await client.download(String(uidStr), undefined, { uid: true });
+            if (!dl?.content) continue;
+            const parsed = await simpleParser(dl.content);
+            const rawText = parsed.text
+              ? String(parsed.text).trim()
+              : typeof parsed.html === 'string'
+                ? htmlToPlainText(parsed.html)
+                : '';
+            const text = rawText.slice(0, bodyLimit);
+            results.push({
+              id: String(uidStr),
+              uid: Number(uidStr),
+              folder: group.folder,
+              from: toList(parsed.from)[0] || '',
+              to: toList(parsed.to),
+              subject: parsed.subject || '(no subject)',
+              created_at: parsed.date ? new Date(parsed.date).toISOString() : null,
+              message_id: parsed.messageId || null,
+              text,
+              snippet: text.slice(0, 280),
+            });
+          } catch {
+            // Skip unreadable individual messages so the rest of the batch still scans.
+          }
+        }
+      } finally {
+        lock.release();
+      }
+    }
+    return results;
+  });
+}
+
+export async function getHostingerMessagesBatch(
+  creds,
+  { ids, type = 'inbox', folder = '', maxBodyChars = 2800 } = {}
+) {
+  const uidList = normalizeUidList(ids).slice(0, 30);
+  const bodyLimit = Math.max(200, Math.min(Number(maxBodyChars) || 2800, 12000));
+
+  return withImapClient(creds, async (client) => {
+    const folderPath = await resolveFolderPath(client, type, folder);
+    const lock = await client.getMailboxLock(folderPath);
+    const results = [];
+    try {
+      const toList = (addrObj) => {
+        if (!addrObj) return [];
+        const list = Array.isArray(addrObj) ? addrObj : [addrObj];
+        const out = [];
+        for (const entry of list) {
+          for (const v of entry?.value || []) {
+            const formatted = formatAddr(v);
+            if (formatted) out.push(formatted);
+          }
+        }
+        return out;
+      };
+
+      for (const uidStr of uidList) {
+        try {
+          const dl = await client.download(String(uidStr), undefined, { uid: true });
+          if (!dl?.content) continue;
+          const parsed = await simpleParser(dl.content);
+          const rawText = parsed.text
+            ? String(parsed.text).trim()
+            : typeof parsed.html === 'string'
+              ? htmlToPlainText(parsed.html)
+              : '';
+          const text = rawText.slice(0, bodyLimit);
+          results.push({
+            id: String(uidStr),
+            uid: Number(uidStr),
+            folder: folderPath,
+            from: toList(parsed.from)[0] || '',
+            to: toList(parsed.to),
+            subject: parsed.subject || '(no subject)',
+            created_at: parsed.date ? new Date(parsed.date).toISOString() : null,
+            message_id: parsed.messageId || null,
+            text,
+            snippet: text.slice(0, 280),
+          });
+        } catch {
+          // Skip unreadable individual messages so the rest of the batch still scans.
+        }
+      }
+      return results;
+    } finally {
+      lock.release();
+    }
+  });
+}
+
+function normalizeUidMap(rawUidMap) {
+  const out = {};
+  if (!rawUidMap) return out;
+  if (rawUidMap instanceof Map) {
+    for (const [k, v] of rawUidMap.entries()) {
+      out[String(k)] = String(v);
+    }
+    return out;
+  }
+  if (typeof rawUidMap === 'object') {
+    for (const [k, v] of Object.entries(rawUidMap)) {
+      out[String(k)] = String(v);
+    }
+  }
+  return out;
+}
+
+export async function moveHostingerMessagesToNamedFolder(
+  creds,
+  { ids, type = 'inbox', folder = '', targetFolderName = 'Prospects' } = {}
+) {
+  const uidList = normalizeUidList(ids);
+  const uidSet = uidList.join(',');
+
+  return withImapClient(creds, async (client) => {
+    const destPath = await ensureHostingerFolder(client, targetFolderName);
+    const sourcePath = await resolveFolderPath(client, type, folder);
+
+    if (sourcePath.toLowerCase() === destPath.toLowerCase()) {
+      return {
+        folder: sourcePath,
+        destination: destPath,
+        alreadyInFolder: true,
+        uidMap: Object.fromEntries(uidList.map((u) => [u, u])),
+        count: uidList.length,
+      };
+    }
+
+    const lock = await client.getMailboxLock(sourcePath);
+    try {
+      const moveRes = await client.messageMove(uidSet, destPath, { uid: true });
+      const uidMap = normalizeUidMap(moveRes?.uidMap);
+      return {
+        folder: sourcePath,
+        destination: destPath,
+        alreadyInFolder: false,
+        uidMap,
+        count: uidList.length,
+      };
     } finally {
       lock.release();
     }

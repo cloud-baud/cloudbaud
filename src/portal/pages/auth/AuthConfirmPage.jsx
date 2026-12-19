@@ -2,23 +2,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { BrandLogo } from 'synolic.core/blueprints';
 import { supabaseHub } from '@/shared/lib/supabase';
-
-function consumePostLoginNext() {
-  try {
-    const stored = sessionStorage.getItem('synolic_post_login_next') || '';
-    sessionStorage.removeItem('synolic_post_login_next');
-    if (
-      stored.startsWith('/') &&
-      !stored.startsWith('//') &&
-      !stored.toLowerCase().startsWith('/login')
-    ) {
-      return stored;
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-  return '/collaboration';
-}
+import { consumePostLoginNext } from '@/shared/lib/postLoginRedirect';
 
 export default function AuthConfirmPage() {
   const navigate = useNavigate();
@@ -39,7 +23,14 @@ export default function AuthConfirmPage() {
           setStatus('Exchanging code for session...');
           const { error: err } = await supabaseHub.auth.exchangeCodeForSession(window.location.href);
           if (err) throw err;
-          navigate(consumePostLoginNext(), { replace: true });
+          navigate(
+            consumePostLoginNext({
+              search: window.location.search,
+              pathname: window.location.pathname,
+              fallback: '/collaboration',
+            }),
+            { replace: true }
+          );
           return;
         }
 
@@ -51,7 +42,14 @@ export default function AuthConfirmPage() {
             token_hash,
           });
           if (err) throw err;
-          navigate(consumePostLoginNext(), { replace: true });
+          navigate(
+            consumePostLoginNext({
+              search: window.location.search,
+              pathname: window.location.pathname,
+              fallback: '/collaboration',
+            }),
+            { replace: true }
+          );
           return;
         }
 
@@ -63,7 +61,14 @@ export default function AuthConfirmPage() {
           setStatus('Setting session from link...');
           const { error: err } = await supabaseHub.auth.setSession({ access_token, refresh_token });
           if (err) throw err;
-          navigate(consumePostLoginNext(), { replace: true });
+          navigate(
+            consumePostLoginNext({
+              search: window.location.search,
+              pathname: window.location.pathname,
+              fallback: '/collaboration',
+            }),
+            { replace: true }
+          );
           return;
         }
 

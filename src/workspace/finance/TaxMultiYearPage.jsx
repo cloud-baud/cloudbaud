@@ -297,7 +297,7 @@ export default function TaxMultiYearPage() {
                         <button
                             type="button"
                             onClick={() => navigate(`${financeBasePath}/taxes/by-year`)}
-                            className="px-2.5 py-1 rounded-md font-semibold text-cyan-300 hover:text-white hover:bg-cyan-500/20 flex items-center gap-1 transition cursor-pointer"
+                            className="px-2.5 py-1 rounded-md font-semibold text-violet-300 hover:text-white hover:bg-violet-500/20 flex items-center gap-1 transition cursor-pointer"
                         >
                             <FileSpreadsheet className="size-3" />
                             <span>By Year (1040)</span>
@@ -519,7 +519,7 @@ export default function TaxMultiYearPage() {
                                                     setSelectedLineKey(row.key);
                                                     setTab('history', row.key);
                                                 }}
-                                                className="text-left hover:text-cyan-300 transition flex items-center gap-2 cursor-pointer w-full"
+                                                className="text-left hover:text-violet-300 transition flex items-center gap-2 cursor-pointer w-full"
                                                 title="Open Single Line Year-by-Year History"
                                             >
                                                 <span className="px-1.5 py-0.2 rounded bg-white/10 text-blue-200 font-mono text-[10px] shrink-0">
@@ -728,7 +728,7 @@ export default function TaxMultiYearPage() {
                                                                                 `${financeBasePath}/taxes/by-year?year=${yr}&tab=${selectedLineDef.section}`
                                                                             )
                                                                         }
-                                                                        className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/15 text-cyan-300 border border-white/10 text-[10px] font-medium"
+                                                                        className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/15 text-violet-300 border border-white/10 text-[10px] font-medium"
                                                                     >
                                                                         Open {yr}
                                                                     </button>

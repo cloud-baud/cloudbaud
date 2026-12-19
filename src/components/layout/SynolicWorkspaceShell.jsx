@@ -58,6 +58,7 @@ import {
   AI_SETTINGS_ENTITY_SLUG,
   AI_SETTINGS_ENTITY_TYPE,
   AI_SETTINGS_UPDATED_EVENT,
+  AvatarViewAsSection,
   BrandLogo,
   DEFAULT_MOBILE_SHELL_SPEC,
   MOBILE_SHELL_SCREEN_SLUG,
@@ -72,6 +73,7 @@ import {
   resolveDefaultBotName,
   resolveEffectiveBotName,
   resolveMobileShellSpec,
+  shouldShowHomeInL1Tabs,
   startNavDrag,
   useAppearance,
   wasRecentlyDragged,
@@ -81,6 +83,7 @@ import { ensureTimeZoneSuffix } from 'synolic.core/footer';
 import { GlobalSearchBox } from 'synolic.core/search';
 import CloudBaudLogo from '@/components/common/CloudBaudLogo';
 import { useAuth } from '@/shared/contexts/AuthContext';
+import { useCloudBaudViewAsCatalog } from '@/shared/hooks/useCloudBaudViewAsCatalog';
 import {
   BACKLOG_EPICS_UPDATED_EVENT,
   DEFAULT_TOPBAR_SEARCH_SPEC,
@@ -106,6 +109,7 @@ import {
 import { buildBacklogEpicCatalog } from '@/shared/lib/backlogEpics';
 import OllamaChatPanel from '@/workspace/collaboration/OllamaChatPanel';
 import WorkspaceChat from '@/workspace/collaboration/WorkspaceChat';
+import ScAdvisorChatPanel from '@/workspace/education/ScAdvisorChatPanel';
 import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 import { getViewAsHeaders } from '@/shared/lib/viewAs';
 import {
@@ -138,6 +142,8 @@ const L4_ICONS = {
   'check-circle-2': CheckCircle2,
   'x-circle': XCircle,
   'trash-2': Trash2,
+  'building-2': Building2,
+  boxes: Boxes,
 };
 
 const SETTINGS_BLADE_ICONS = {
@@ -153,8 +159,19 @@ const SETTINGS_BLADE_ICONS = {
   cli: Terminal,
 };
 
-const ADMIN_ONLY_BLADES = new Set(['channels', 'primitives', 'env', 'llm', 'cli']);
-const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
+const ADMIN_ONLY_BLADES = new Set([
+  'company',
+  'theme',
+  'navigation',
+  'storage',
+  'channels',
+  'primitives',
+  'env',
+  'llm',
+  'cli',
+]);
+const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+const FINANCE_DOMAIN_ROLES = new Set(['spouse_cofiler', 'cpa_external', 'accountant', 'finance_admin', 'cfo']);
 
 const SETTINGS_CATEGORIES_FALLBACK = [
   {
@@ -168,6 +185,7 @@ const SETTINGS_CATEGORIES_FALLBACK = [
           { label: 'Account Info', slug: 'account-info' },
           { label: 'Credentials', slug: 'credentials' },
           { label: 'Session History', slug: 'session-history' },
+          { label: 'Login Activity', slug: 'login-activity', appOwnerOrAdminOnly: true },
         ],
       },
       {
@@ -545,6 +563,8 @@ const VidurRightPane = ({
 
   const effectiveRoleSlug = roleSlug || (isRecruiterWorkspace ? activeWorkspaceSlug : '');
   const timelineWorkspaceSlug = effectiveRoleSlug || activeWorkspaceSlug || '';
+  const isScEducationWorkspace =
+    activeWorkspaceSlug === 'sc-cont-education' || activeWorkspaceSlug === 'sc-bootcamp';
   const recruiterEndpoint = effectiveRoleSlug
     ? `/api/ai/recruiter-chat?roleSlug=${encodeURIComponent(effectiveRoleSlug)}`
     : '/api/ai/recruiter-chat';
@@ -642,13 +662,26 @@ const VidurRightPane = ({
               apiEndpoint={recruiterEndpoint}
               quickPrompts={recruiterQuickPrompts}
             />
+          ) : isScEducationWorkspace ? (
+            <ScAdvisorChatPanel
+              workspaceSlug={activeWorkspaceSlug}
+              title={workspaceBotOverride || botName || 'Advisor'}
+              contextLabel={roleContextLabel || 'SC Cont Education'}
+              getAuthToken={getAuthToken}
+              onBotNameChange={onBotNameChange}
+              onOpenTeamChat={() => setActiveTab('team')}
+            />
           ) : (
             <SynolicChatPanel
               appSlug="cloudbaud"
               domain="cloudbaud.com"
               title={workspaceBotOverride || undefined}
               contextLabel={roleContextLabel || workspaceId}
-              apiEndpoint="/api/ai/chat"
+              apiEndpoint={
+                activeWorkspaceSlug
+                  ? `/api/ai/chat?workspace=${encodeURIComponent(activeWorkspaceSlug)}`
+                  : '/api/ai/chat'
+              }
               getAuthToken={getAuthToken}
               onBotNameChange={onBotNameChange}
               onMutationsApplied={onMutationsApplied}
@@ -661,7 +694,12 @@ const VidurRightPane = ({
             getAuthToken={getAuthToken}
           />
         ) : (
-          <WorkspaceChat workspaceId={workspaceId} className="h-full" />
+          <WorkspaceChat
+            workspaceId={workspaceId}
+            botName={workspaceBotOverride || botName || 'Advisor'}
+            getAuthToken={getAuthToken}
+            className="h-full"
+          />
         )}
       </div>
     </div>
@@ -678,7 +716,7 @@ function safeStorageGet(key) {
 }
 
 export default function SynolicWorkspaceShell() {
-  const { user, session, viewAs, stopViewAs, signOut } = useAuth();
+  const { user, session, loading: authLoading, viewAs, stopViewAs, signOut } = useAuth();
   const { resolvedTheme, setTheme } = useTheme();
   const appearance = useAppearance();
   const location = useLocation();
@@ -778,42 +816,104 @@ export default function SynolicWorkspaceShell() {
       if (presentHudTimerRef.current) clearTimeout(presentHudTimerRef.current);
     };
   }, [presentationMode]);
-  const [liveProfile, setLiveProfile] = useState(() => ({
-    avatar_url:
-      user?.user_metadata?.avatar_url ||
-      safeStorageGet('cbdc_user_avatar_url') ||
-      null,
-    full_name:
+  const getScopedProfileCache = (uid) => ({
+    avatar_url: uid ? safeStorageGet(`cbdc_user_${uid}_avatar_url`) || null : null,
+    full_name: uid ? safeStorageGet(`cbdc_user_${uid}_display_name`) || null : null,
+    nickname: uid ? safeStorageGet(`cbdc_user_${uid}_nickname`) || null : null,
+    pronouns: uid ? safeStorageGet(`cbdc_user_${uid}_pronouns`) || null : null,
+  });
+  const prevUserIdRef = useRef(user?.id || null);
+  const [liveProfile, setLiveProfile] = useState(() => {
+    const cached = getScopedProfileCache(user?.id);
+    return {
+      avatar_url: user?.id
+        ? user?.user_metadata?.avatar_url || cached.avatar_url || null
+        : null,
+      full_name: user?.id
+        ? user?.user_metadata?.display_name ||
+          user?.user_metadata?.full_name ||
+          user?.full_name ||
+          cached.full_name ||
+          null
+        : null,
+      nickname: user?.id
+        ? user?.user_metadata?.nickname || cached.nickname || null
+        : null,
+      pronouns: user?.id
+        ? user?.user_metadata?.pronouns || cached.pronouns || null
+        : null,
+    };
+  });
+
+  useEffect(() => {
+    const uid = user?.id || null;
+    if (!uid) {
+      prevUserIdRef.current = null;
+      setLiveProfile({ avatar_url: null, full_name: null, nickname: null, pronouns: null });
+      return;
+    }
+    const metaName =
       user?.user_metadata?.display_name ||
       user?.user_metadata?.full_name ||
       user?.full_name ||
-      safeStorageGet('cbdc_user_display_name') ||
-      null,
-  }));
-
-  useEffect(() => {
+      null;
+    const metaNickname = user?.user_metadata?.nickname ?? null;
+    const metaPronouns = user?.user_metadata?.pronouns ?? null;
+    if (uid !== prevUserIdRef.current) {
+      prevUserIdRef.current = uid;
+      const cached = getScopedProfileCache(uid);
+      setLiveProfile({
+        avatar_url: user?.user_metadata?.avatar_url || cached.avatar_url || null,
+        full_name: metaName || cached.full_name || null,
+        nickname: metaNickname || cached.nickname || null,
+        pronouns: metaPronouns || cached.pronouns || null,
+      });
+      return;
+    }
     setLiveProfile((prev) => ({
       avatar_url: user?.user_metadata?.avatar_url ?? prev.avatar_url,
-      full_name:
-        user?.user_metadata?.display_name ||
-        user?.user_metadata?.full_name ||
-        user?.full_name ||
-        prev.full_name,
+      full_name: metaName || prev.full_name,
+      nickname: metaNickname !== null ? metaNickname : prev.nickname,
+      pronouns: metaPronouns !== null ? metaPronouns : prev.pronouns,
     }));
-  }, [user?.user_metadata?.avatar_url, user?.user_metadata?.display_name, user?.user_metadata?.full_name, user?.full_name]);
+  }, [
+    user?.id,
+    user?.user_metadata?.avatar_url,
+    user?.user_metadata?.display_name,
+    user?.user_metadata?.full_name,
+    user?.user_metadata?.nickname,
+    user?.user_metadata?.pronouns,
+    user?.full_name,
+  ]);
 
   useEffect(() => {
-    if (!user?.id || user?.user_metadata?.avatar_url) return undefined;
+    const uid = user?.id;
+    if (!uid) return undefined;
     let active = true;
-    listSpokeEntities('profile', { slug: `profile-${user.id}`, limit: 1 })
+    listSpokeEntities('profile', { slug: `profile-${uid}`, limit: 1 })
       .then((rows) => {
-        if (!active) return;
-        const spokeAvatar = rows?.[0]?.avatar_url;
-        if (!spokeAvatar) return;
-        setLiveProfile((prev) => ({ ...prev, avatar_url: spokeAvatar }));
+        if (!active || !Array.isArray(rows) || !rows[0]) return;
+        const row = rows[0];
+        const spokeAvatar = user?.user_metadata?.avatar_url || row.avatar_url || null;
+        const spokeNickname = 'nickname' in row ? row.nickname || null : undefined;
+        const spokePronouns = 'pronouns' in row ? row.pronouns || null : undefined;
+        setLiveProfile((prev) => ({
+          ...prev,
+          ...(spokeAvatar ? { avatar_url: spokeAvatar } : {}),
+          ...(spokeNickname !== undefined ? { nickname: spokeNickname } : {}),
+          ...(spokePronouns !== undefined ? { pronouns: spokePronouns } : {}),
+        }));
         try {
           if (typeof window !== 'undefined') {
-            localStorage.setItem('cbdc_user_avatar_url', spokeAvatar);
+            if (spokeAvatar) localStorage.setItem(`cbdc_user_${uid}_avatar_url`, spokeAvatar);
+            if (spokeNickname !== undefined) {
+              if (spokeNickname) localStorage.setItem(`cbdc_user_${uid}_nickname`, spokeNickname);
+              else localStorage.removeItem(`cbdc_user_${uid}_nickname`);
+            }
+            if (spokePronouns !== undefined) {
+              if (spokePronouns) localStorage.setItem(`cbdc_user_${uid}_pronouns`, spokePronouns);
+              else localStorage.removeItem(`cbdc_user_${uid}_pronouns`);
+            }
           }
         } catch {}
       })
@@ -830,6 +930,8 @@ export default function SynolicWorkspaceShell() {
       setLiveProfile((prev) => ({
         avatar_url: 'avatar_url' in detail ? detail.avatar_url : prev.avatar_url,
         full_name: 'full_name' in detail && detail.full_name ? detail.full_name : prev.full_name,
+        nickname: 'nickname' in detail ? detail.nickname : prev.nickname,
+        pronouns: 'pronouns' in detail ? detail.pronouns : prev.pronouns,
       }));
     };
     window.addEventListener('synolic:profile_updated', onProfileUpdated);
@@ -935,6 +1037,11 @@ export default function SynolicWorkspaceShell() {
   const resizeOriginRef = useRef({ x: 0, width: 0 });
   const [footerVisible, setFooterVisible] = useState(false);
 
+  const getAuthToken = useCallback(
+    () => session?.access_token ?? null,
+    [session?.access_token]
+  );
+
   const startPaneResize = useCallback((pane, e) => {
     e.preventDefault();
     const startW = pane === 'l3' ? l3Width : pane === 'l4' ? l4Width : rightWidth;
@@ -989,14 +1096,70 @@ export default function SynolicWorkspaceShell() {
     () => applyWorkspaceSlug || viewAs?.workspace || detectWorkspaceFromPath(location.pathname) || null,
     [applyWorkspaceSlug, viewAs?.workspace, location.pathname]
   );
-
   const isApplyRoute = location.pathname.startsWith('/apply/');
+  const isFinanceRoute = /^\/collaboration\/(finance|synolic-in)(\/|$)/i.test(normalizePath(location.pathname));
+  const effectiveViewAsWorkspace = activeWorkspaceSlug || (isFinanceRoute ? 'finance' : null);
+  const viewAsCatalog = useCloudBaudViewAsCatalog({ activeWorkspaceSlug: effectiveViewAsWorkspace });
+
+  useEffect(() => {
+    if (avatarOpen && user?.id) {
+      void viewAsCatalog.ensureLoaded();
+    }
+  }, [avatarOpen, user?.id, viewAsCatalog.ensureLoaded]);
   const navLoadedOnceRef = useRef(false);
   const navRequestSeqRef = useRef(0);
 
   useEffect(() => {
     setNavAccessDenied(null);
   }, [activeWorkspaceSlug]);
+
+  // Auto-claim all pending workspace invites for the signed-in user upon shell entry (even on /collaboration home)
+  useEffect(() => {
+    if (!user?.id || viewAs?.role || !session?.access_token) return;
+    const claimKey = `${user.id}:__all__`;
+    if (claimedInvitesRef.current.has(claimKey)) return;
+    claimedInvitesRef.current.add(claimKey);
+
+    fetch('/api/entities', {
+      method: 'POST',
+      credentials: 'omit',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({
+        kind: 'workspace_invite_accept',
+        claim_all: true,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json?.accepted && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('synolic:auth-roles-updated'));
+          notifyNavUpdated({ source: 'workspace_invite_auto_claim' });
+          const claimed = Array.isArray(json.claimed_workspaces) ? json.claimed_workspaces : [];
+          if (claimed.length > 0) {
+            for (const ws of claimed) {
+              window.dispatchEvent(
+                new CustomEvent('synolic:workspace-members-updated', {
+                  detail: { workspace: ws },
+                })
+              );
+            }
+          } else if (activeWorkspaceSlug) {
+            window.dispatchEvent(
+              new CustomEvent('synolic:workspace-members-updated', {
+                detail: { workspace: activeWorkspaceSlug },
+              })
+            );
+          }
+          if (json.finance_access_granted && !isFinanceRoute && !activeWorkspaceSlug) {
+            navigate('/collaboration/finance', { replace: true });
+          }
+        }
+      })
+      .catch(() => {});
+  }, [user?.id, viewAs?.role, session?.access_token, activeWorkspaceSlug, isFinanceRoute, navigate]);
 
   // Auto-claim any pending workspace invite for the signed-in user upon workspace entry
   useEffect(() => {
@@ -1021,6 +1184,7 @@ export default function SynolicWorkspaceShell() {
       .then((res) => (res.ok ? res.json() : null))
       .then((json) => {
         if (json?.accepted && typeof window !== 'undefined') {
+          notifyNavUpdated({ source: 'workspace_invite_auto_claim' });
           window.dispatchEvent(
             new CustomEvent('synolic:workspace-members-updated', {
               detail: { workspace: activeWorkspaceSlug },
@@ -1041,13 +1205,27 @@ export default function SynolicWorkspaceShell() {
     try {
       const navCtx = await readNavContext({ workspaceSlug: activeWorkspaceSlug, forceRefresh });
       if (reqSeq !== navRequestSeqRef.current) return;
-      if (navCtx.status === 403 || navCtx.code === 'workspace_access_denied') {
+      if (navCtx.status === 403 || navCtx.code === 'workspace_access_denied' || navCtx.code === 'workspace_scope_required') {
+        const userRoleList = Array.isArray(user?.roles)
+          ? user.roles.map((r) => String(r || '').toLowerCase())
+          : [];
+        const isAdminFromAuth = userRoleList.some((r) => ADMIN_ROLES.has(r));
+        const assignedWs = navCtx.assignedWorkspace ? String(navCtx.assignedWorkspace).trim().toLowerCase() : null;
+        if (!isAdminFromAuth && assignedWs && activeWorkspaceSlug !== assignedWs) {
+          setNavAccessDenied(null);
+          navLoadedOnceRef.current = true;
+          navigate(`/collaboration/${assignedWs}`, { replace: true });
+          return;
+        }
         setNavAccessDenied({
           status: navCtx.status || 403,
           code: navCtx.code || 'workspace_access_denied',
-          error: navCtx.error || 'Access denied for this workspace.',
+          error: isAdminFromAuth
+            ? (navCtx.error || 'Access denied for this workspace.')
+            : 'You do not have access to this page.',
           workspace: activeWorkspaceSlug,
-          navAppSlug: navCtx.navAppSlug || activeWorkspaceSlug,
+          navAppSlug: isAdminFromAuth ? (navCtx.navAppSlug || activeWorkspaceSlug) : null,
+          assignedWorkspace: assignedWs,
         });
         setNavItems([]);
         setNavUserRoles([]);
@@ -1167,6 +1345,15 @@ export default function SynolicWorkspaceShell() {
     });
   };
 
+  // Policy: shell.l3_updates_l4_and_editor_only — clicking any L3 item reveals L4 and preserves L1/L2/L3 chrome.
+  const revealL4OnL3Click = useCallback(() => {
+    setL4Collapsed(false);
+    try {
+      localStorage.setItem(L4_COLLAPSED_KEY, 'false');
+    } catch {}
+    setMobileNavOpen(false);
+  }, []);
+
   const byKey = useMemo(() => {
     const m = new Map();
     for (const item of navItems) {
@@ -1209,10 +1396,22 @@ export default function SynolicWorkspaceShell() {
     () => appNavItems.filter((n) => n.level === 1 || n.kind === 'hub_item'),
     [appNavItems]
   );
-  // Policy: nav.home_root_menu_governance & settings.shell_housing — Home (hub_home) and Settings (hub_settings) are excluded from Tier 1 topbar tabs.
+  const showHomeInTopbarL1 = useMemo(() => {
+    const roles = viewAs?.role
+      ? [String(viewAs.role).trim().toLowerCase()]
+      : navUserRoles.length > 0
+        ? navUserRoles.map((r) => String(r || '').trim().toLowerCase())
+        : Array.isArray(user?.roles)
+          ? user.roles.map((r) => String(r || '').trim().toLowerCase())
+          : [];
+    if (roles.some((r) => ADMIN_ROLES.has(r))) return false;
+    if (roles.length > 0) return roles.some((r) => shouldShowHomeInL1Tabs(r));
+    return Boolean(activeWorkspaceSlug && !isApplyRoute);
+  }, [viewAs?.role, navUserRoles, user?.roles, activeWorkspaceSlug, isApplyRoute]);
+  // Policy: nav.home_root_menu_governance & settings.shell_housing — Settings (hub_settings) is excluded from Tier 1 topbar tabs; Home (hub_home) is shown as leading L1 tab for non-admin personas.
   const topbarL1Items = useMemo(
-    () => l1Items.filter((n) => !isHomeRootNode(n) && !isSettingsMenuNode(n)),
-    [l1Items]
+    () => l1Items.filter((n) => !isSettingsMenuNode(n) && (showHomeInTopbarL1 || !isHomeRootNode(n))),
+    [l1Items, showHomeInTopbarL1]
   );
   const l2All = useMemo(
     () => appNavItems.filter((n) => n.level === 2 || n.kind === 'app_nav_item'),
@@ -1227,7 +1426,7 @@ export default function SynolicWorkspaceShell() {
     [appNavItems]
   );
 
-  const isRecruiterWorkspace = isApplyRoute || viewAs?.role === 'recruiter' || workspaceTargetRole === 'recruiter';
+  const isRecruiterWorkspace = !navAccessDenied && (isApplyRoute || viewAs?.role === 'recruiter' || workspaceTargetRole === 'recruiter');
   const defaultBotForRoute = isRecruiterWorkspace
     ? 'Recruiter Assistant'
     : resolveDefaultBotName('cloudbaud', { domain: 'cloudbaud.com' });
@@ -1238,6 +1437,7 @@ export default function SynolicWorkspaceShell() {
   const [activeWorkspaceL3Label, setActiveWorkspaceL3Label] = useState('');
   const l3WorkspaceLabel = activeWorkspaceL3Label || activeWorkspaceName;
   const mobileBottomItems = useMemo(() => {
+    const isScWorkspace = String(activeWorkspaceSlug || '').trim().toLowerCase().startsWith('sc-');
     const isIndiaWorkspace = /(^|[-_])(india|bharat|in|pvt|llp)($|[-_])/i.test(
       String(activeWorkspaceSlug || '')
     );
@@ -1256,7 +1456,7 @@ export default function SynolicWorkspaceShell() {
         icon: Home,
       },
       primaryAction:
-        !isRecruiterWorkspace && (isIndiaWorkspace || isFinancePath)
+        !isRecruiterWorkspace && !isScWorkspace && (isIndiaWorkspace || isFinancePath)
           ? {
               id: 'synolic-in',
               label: 'Synolic.in',
@@ -1272,7 +1472,7 @@ export default function SynolicWorkspaceShell() {
               onClick: () => setRightOpen(true),
             },
       iconMap: {
-        finance: IndianRupee,
+        finance: isScWorkspace ? DollarSign : IndianRupee,
         accounting: IndianRupee,
         'synolic-in': IndianRupee,
         engineering: Terminal,
@@ -1344,6 +1544,13 @@ export default function SynolicWorkspaceShell() {
   }, [isRecruiterWorkspace, loadPrimitives, loadSessionMeta, workspaceCustomBotName]);
 
   useEffect(() => {
+    if (authLoading) return undefined;
+    if (navAccessDenied) {
+      setWorkspaceCustomBotName('');
+      setActiveWorkspaceName('');
+      setActiveWorkspaceL3Label('');
+      return undefined;
+    }
     const targetWs = activeWorkspaceSlug;
     let alive = true;
     const resolveDisplayName = (row) => {
@@ -1357,7 +1564,7 @@ export default function SynolicWorkspaceShell() {
     const wsFetch = !targetWs
       ? Promise.resolve([])
       : isApplyRoute
-        ? listSpokeEntities('job_application', { publicRead: true, slug: targetWs, limit: 1 })
+        ? listSpokeEntities('job_application', { publicRead: !user, slug: targetWs, limit: 1 })
         : user
           ? listSpokeEntities('workspace', { slug: targetWs, limit: 1 })
           : Promise.resolve([]);
@@ -1389,13 +1596,126 @@ export default function SynolicWorkspaceShell() {
     return () => {
       alive = false;
     };
-  }, [activeWorkspaceSlug, aiProfileBotName, defaultBotForRoute, isApplyRoute, isRecruiterWorkspace, user, viewAs?.workspaceName]);
+  }, [activeWorkspaceSlug, aiProfileBotName, authLoading, defaultBotForRoute, isApplyRoute, isRecruiterWorkspace, navAccessDenied, user, viewAs?.workspaceName]);
 
   const isSettingsRoute = matchesRoute(location.pathname, '/settings');
   const settingsSegments = normalizePath(location.pathname).split('/').filter(Boolean);
   const activeSettingsBladeKey = settingsSegments[1] || 'profile';
   const activeSettingsFilterSlug = settingsSegments[2] || '';
   const isAdminCaller = navUserRoles.some((r) => ADMIN_ROLES.has(String(r).toLowerCase()));
+  const effectiveCallerRoles = useMemo(
+    () =>
+      viewAs?.role
+        ? [String(viewAs.role).trim().toLowerCase()]
+        : navUserRoles.length > 0
+          ? navUserRoles.map((r) => String(r || '').trim().toLowerCase())
+          : Array.isArray(user?.roles)
+            ? user.roles.map((r) => String(r || '').trim().toLowerCase())
+            : [],
+    [viewAs?.role, navUserRoles, user?.roles]
+  );
+  const isEffectiveAdmin = useMemo(
+    () => effectiveCallerRoles.some((r) => ADMIN_ROLES.has(r)),
+    [effectiveCallerRoles]
+  );
+  const isFinanceDomainCaller = useMemo(
+    () => effectiveCallerRoles.some((r) => FINANCE_DOMAIN_ROLES.has(r)),
+    [effectiveCallerRoles]
+  );
+  const [assignedWorkspaceSlug, setAssignedWorkspaceSlug] = useState(null);
+
+  useEffect(() => {
+    if (!user || isAdminCaller || activeWorkspaceSlug) return undefined;
+    if (navAccessDenied?.assignedWorkspace) {
+      setAssignedWorkspaceSlug(navAccessDenied.assignedWorkspace);
+      return undefined;
+    }
+    let alive = true;
+    listSpokeEntities('workspace', { limit: 5 })
+      .then((wsRows) => {
+        if (!alive || !Array.isArray(wsRows) || wsRows.length === 0) return;
+        const firstSlug = String(wsRows[0]?.slug || '').trim().toLowerCase();
+        if (firstSlug) setAssignedWorkspaceSlug(firstSlug);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [user, isAdminCaller, activeWorkspaceSlug, navAccessDenied?.assignedWorkspace]);
+
+  // Non-admin invited members must never sit on unscoped Home Workspace or unauthorized routes/settings blades.
+  useEffect(() => {
+    if (navLoading || !navLoadedOnceRef.current) return;
+    if (!user || isAdminCaller || isRecruiterWorkspace || isApplyRoute) return;
+    if (isSettingsRoute) {
+      if (activeSettingsBladeKey && activeSettingsBladeKey !== 'profile') {
+        navigate('/settings/profile', { replace: true });
+      }
+      return;
+    }
+    const p = normalizePath(location.pathname);
+    if (activeWorkspaceSlug) {
+      if (p === `/collaboration/${activeWorkspaceSlug}/inbox` || p.startsWith(`/collaboration/${activeWorkspaceSlug}/inbox/`)) {
+        navigate(`/collaboration/${activeWorkspaceSlug}`, { replace: true });
+      }
+      return;
+    }
+    if (!isAdminCaller && isFinanceDomainCaller) {
+      const isAllowedFinancePath =
+        /^\/collaboration\/(finance|synolic-in)(\/|$)/i.test(p) ||
+        p === '/settings/profile' ||
+        p.startsWith('/settings/profile/');
+      if (!isAllowedFinancePath) {
+        navigate('/collaboration/finance', { replace: true });
+      }
+      return undefined;
+    }
+    const isUnauthorizedUnscoped =
+      p === '/collaboration' ||
+      p === '/collaboration/inbox' ||
+      p === '/collaboration/directory' ||
+      p === '/collaboration/calendar' ||
+      p === '/collaboration/teams' ||
+      p === '/collaboration/consulting' ||
+      p === '/collaboration/app' ||
+      /^\/collaboration\/(finance|engineering|sales-marketing|operations)(\/|$)/i.test(p);
+    if (isUnauthorizedUnscoped) {
+      const targetWs = navAccessDenied?.assignedWorkspace || assignedWorkspaceSlug;
+      if (targetWs) {
+        navigate(`/collaboration/${targetWs}`, { replace: true });
+        return;
+      }
+      let alive = true;
+      listSpokeEntities('workspace', { limit: 20 })
+        .then((wsRows) => {
+          if (!alive || !Array.isArray(wsRows) || wsRows.length === 0) return;
+          const firstSlug = String(wsRows[0]?.slug || '').trim().toLowerCase();
+          if (firstSlug) {
+            setAssignedWorkspaceSlug(firstSlug);
+            navigate(`/collaboration/${firstSlug}`, { replace: true });
+          }
+        })
+        .catch(() => {});
+      return () => {
+        alive = false;
+      };
+    }
+    return undefined;
+  }, [
+    navLoading,
+    user,
+    isAdminCaller,
+    isFinanceDomainCaller,
+    isRecruiterWorkspace,
+    isApplyRoute,
+    isSettingsRoute,
+    activeSettingsBladeKey,
+    activeWorkspaceSlug,
+    assignedWorkspaceSlug,
+    navAccessDenied?.assignedWorkspace,
+    location.pathname,
+    navigate,
+  ]);
   const canReorderNav = useMemo(() => {
     if (!user) return false;
     const roleSource = navRealRoles.length > 0 ? navRealRoles : navUserRoles;
@@ -1813,6 +2133,14 @@ export default function SynolicWorkspaceShell() {
           .filter((c) => c.items.length > 0)
       : [];
 
+    const viewAsRoleNorm = String(viewAs?.role || '').trim().toLowerCase();
+    const canSeeAppOwnerOrAdminFilters = viewAsRoleNorm
+      ? viewAsRoleNorm === 'app_admin' || viewAsRoleNorm === 'app_owner'
+      : navUserRoles.some((r) => {
+          const norm = String(r || '').trim().toLowerCase();
+          return norm === 'app_admin' || norm === 'app_owner';
+        });
+
     const source =
       allowedCats.length > 0
         ? allowedCats
@@ -1825,7 +2153,9 @@ export default function SynolicWorkspaceShell() {
               key: b.key,
               label: b.label,
               navItem: null,
-              filters: b.filters.map((f) => ({ id: null, label: f.label, slug: f.slug || toFilterSlug(f.label), navItem: null })),
+              filters: b.filters
+                .filter((f) => !f.appOwnerOrAdminOnly || canSeeAppOwnerOrAdminFilters)
+                .map((f) => ({ id: null, label: f.label, slug: f.slug || toFilterSlug(f.label), navItem: null })),
             })),
           }));
 
@@ -1835,7 +2165,7 @@ export default function SynolicWorkspaceShell() {
         items: cat.items.filter((b) => !ADMIN_ONLY_BLADES.has(b.key) || isAdminCaller),
       }))
       .filter((cat) => cat.items.length > 0);
-  }, [navItems, isAdminCaller]);
+  }, [navItems, isAdminCaller, navUserRoles, viewAs?.role]);
 
   const activeSettingsBladeMeta = useMemo(() => {
     for (const cat of settingsCategories) {
@@ -2178,7 +2508,7 @@ export default function SynolicWorkspaceShell() {
   );
 
   useEffect(() => {
-    setWsrItems([]);
+    setWsrItems((prev) => (prev.length === 0 ? prev : []));
     if (!isWsrL3Active || !user) return undefined;
     void loadWsrItems({ forceRefresh: false });
     const onWsrUpdated = () => void loadWsrItems({ forceRefresh: true });
@@ -2193,10 +2523,74 @@ export default function SynolicWorkspaceShell() {
     return normalizePath(location.pathname);
   }, [activeL3?.href, location.pathname]);
 
+  const isHomeTasksL3Active = useMemo(() => {
+    if (isSettingsRoute) return false;
+    const p = normalizePath(location.pathname).toLowerCase();
+    return (
+      activeL3?.nav_key === 'l3_home_tasks' ||
+      p.endsWith('/home/tasks') ||
+      p.includes('/home/tasks/') ||
+      p === '/collaboration/tasks'
+    );
+  }, [isSettingsRoute, activeL3?.nav_key, location.pathname]);
+
+  const isHomeCumulativeTasksL3 = isHomeTasksL3Active && !activeWorkspaceSlug;
+
+  const [homeTasksSummaryData, setHomeTasksSummaryData] = useState({
+    summary: null,
+    workspaces: [],
+    products: [],
+  });
+
+  const loadHomeTasksSummary = useCallback(async () => {
+    if (!isHomeCumulativeTasksL3 || !user) return;
+    try {
+      const aggRes = await readAggregatedBacklog({ assignee: 'me' });
+      if (aggRes?.ok) {
+        setHomeTasksSummaryData({
+          summary: aggRes.summary || null,
+          workspaces: Array.isArray(aggRes.workspaces) ? aggRes.workspaces : [],
+          products: Array.isArray(aggRes.products) ? aggRes.products : [],
+        });
+      }
+    } catch {
+      setHomeTasksSummaryData({ summary: null, workspaces: [], products: [] });
+    }
+  }, [isHomeCumulativeTasksL3, user]);
+
+  useEffect(() => {
+    if (!isHomeCumulativeTasksL3 || !user) {
+      setHomeTasksSummaryData((prev) =>
+        prev.summary === null && prev.workspaces.length === 0 && prev.products.length === 0
+          ? prev
+          : { summary: null, workspaces: [], products: [] }
+      );
+      return undefined;
+    }
+    void loadHomeTasksSummary();
+    const onUpdated = () => void loadHomeTasksSummary();
+    window.addEventListener(BACKLOG_EPICS_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(BACKLOG_EPICS_UPDATED_EVENT, onUpdated);
+  }, [
+    isHomeCumulativeTasksL3,
+    user,
+    viewAs?.role,
+    viewAs?.workspace,
+    viewAs?.personEmail,
+    viewAs?.personName,
+    viewAs?.personId,
+    loadHomeTasksSummary,
+  ]);
+
   const isBacklogItemsL3Active = useMemo(() => {
     if (isSettingsRoute) return false;
     const p = normalizePath(location.pathname).toLowerCase();
-    return activeL3?.nav_key === 'l3_backlog_items' || p.includes('/backlog/items');
+    return (
+      activeL3?.nav_key === 'l3_backlog_items' ||
+      activeL3?.nav_key === 'l3_home_backlog' ||
+      p.includes('/backlog/items') ||
+      p.includes('/home/backlog')
+    );
   }, [isSettingsRoute, activeL3?.nav_key, location.pathname]);
 
   const [backlogEpicData, setBacklogEpicData] = useState({
@@ -2211,8 +2605,8 @@ export default function SynolicWorkspaceShell() {
     try {
       const [epRes, c6951Res, msRes, aggRes] = await Promise.all([
         readEntities('epic', { workspaceSlug: activeWorkspaceSlug || null }),
-        readEntities('c6951_milestone'),
-        readEntities('milestone'),
+        readEntities('c6951_milestone', { workspaceSlug: activeWorkspaceSlug || null }),
+        isEffectiveAdmin ? readEntities('milestone') : Promise.resolve({ ok: true, items: [] }),
         readAggregatedBacklog({ workspaceSlug: activeWorkspaceSlug || null }),
       ]);
       setBacklogEpicData({
@@ -2224,27 +2618,142 @@ export default function SynolicWorkspaceShell() {
     } catch {
       setBacklogEpicData({ epics: [], c6951Milestones: [], milestones: [], workItems: [] });
     }
-  }, [isBacklogItemsL3Active, user, activeWorkspaceSlug]);
+  }, [isBacklogItemsL3Active, user, activeWorkspaceSlug, isEffectiveAdmin]);
 
   useEffect(() => {
     if (!isBacklogItemsL3Active || !user) {
-      setBacklogEpicData({ epics: [], c6951Milestones: [], milestones: [], workItems: [] });
+      setBacklogEpicData((prev) =>
+        prev.epics.length === 0 &&
+        prev.c6951Milestones.length === 0 &&
+        prev.milestones.length === 0 &&
+        prev.workItems.length === 0
+          ? prev
+          : { epics: [], c6951Milestones: [], milestones: [], workItems: [] }
+      );
       return undefined;
     }
     void loadBacklogEpicData();
     const onUpdated = () => void loadBacklogEpicData();
     window.addEventListener(BACKLOG_EPICS_UPDATED_EVENT, onUpdated);
     return () => window.removeEventListener(BACKLOG_EPICS_UPDATED_EVENT, onUpdated);
-  }, [isBacklogItemsL3Active, user, viewAs?.role, loadBacklogEpicData]);
+  }, [
+    isBacklogItemsL3Active,
+    user,
+    viewAs?.role,
+    viewAs?.workspace,
+    viewAs?.personEmail,
+    viewAs?.personName,
+    viewAs?.personId,
+    loadBacklogEpicData,
+  ]);
 
   const backlogItemsBasePath = useMemo(() => {
-    if (activeL3?.href && normalizePath(activeL3.href).includes('/backlog/items')) {
+    if (
+      activeL3?.href &&
+      (normalizePath(activeL3.href).includes('/backlog/items') ||
+        normalizePath(activeL3.href).includes('/home/backlog'))
+    ) {
       return normalizePath(activeL3.href);
     }
     return normalizePath(location.pathname).replace(/\/(ready|in-progress|blocked|done)$/i, '');
   }, [activeL3?.href, location.pathname]);
 
   const effectiveL4Items = useMemo(() => {
+    if (isHomeCumulativeTasksL3) {
+      const sp = new URLSearchParams(location.search || '');
+      const selectedWs = String(sp.get('ws') || '').trim().toLowerCase();
+      const selectedProd = String(sp.get('product') || sp.get('app') || '').trim().toLowerCase();
+      const sum = homeTasksSummaryData.summary || {};
+      const byStatus = sum.byStatus || {};
+      const wsCounts = sum.workspaces || {};
+      const appCounts = sum.apps || {};
+      const baseHref = '/collaboration/home/tasks';
+
+      const items = [
+        {
+          id: 'home-tasks:mine',
+          nav_key: 'l4_home_tasks_mine',
+          slug: 'mine',
+          label:
+            viewAs?.personName || viewAs?.personEmail
+              ? `Assigned to ${viewAs.personName || viewAs.personEmail}`
+              : 'All Assigned to Me',
+          href: `${baseHref}?assignee=me`,
+          icon: 'file-text',
+          data: { group: 'My Tasks', count: typeof sum.total === 'number' ? sum.total : undefined },
+        },
+        {
+          id: 'home-tasks:ready',
+          nav_key: 'l4_home_tasks_ready',
+          slug: 'ready',
+          label: 'Ready',
+          href: `${baseHref}?assignee=me&status=ready`,
+          icon: 'target',
+          data: { group: 'Status', count: typeof byStatus.ready === 'number' ? byStatus.ready : undefined },
+        },
+        {
+          id: 'home-tasks:in_progress',
+          nav_key: 'l4_home_tasks_in_progress',
+          slug: 'in_progress',
+          label: 'In Progress',
+          href: `${baseHref}?assignee=me&status=in_progress`,
+          icon: 'send',
+          data: { group: 'Status', count: typeof byStatus.in_progress === 'number' ? byStatus.in_progress : undefined },
+        },
+        {
+          id: 'home-tasks:blocked',
+          nav_key: 'l4_home_tasks_blocked',
+          slug: 'blocked',
+          label: 'Blocked',
+          href: `${baseHref}?assignee=me&status=blocked`,
+          icon: 'x-circle',
+          data: { group: 'Status', count: typeof byStatus.blocked === 'number' ? byStatus.blocked : undefined },
+        },
+        {
+          id: 'home-tasks:done',
+          nav_key: 'l4_home_tasks_done',
+          slug: 'done',
+          label: 'Done',
+          href: `${baseHref}?assignee=me&status=done`,
+          icon: 'check-circle-2',
+          data: { group: 'Status', count: typeof byStatus.done === 'number' ? byStatus.done : undefined },
+        },
+      ];
+
+      const wsItems = (homeTasksSummaryData.workspaces || [])
+        .filter((w) => !w.is_product && w.slug)
+        .filter((w) => (wsCounts[w.slug] || 0) > 0 || selectedWs === String(w.slug).toLowerCase())
+        .map((w) => {
+          const slugLower = String(w.slug).trim().toLowerCase();
+          return {
+            id: `home-tasks:ws:${slugLower}`,
+            nav_key: `l4_home_tasks_ws_${slugLower}`,
+            slug: slugLower,
+            label: w.name || slugLower,
+            href: `${baseHref}?assignee=me&ws=${encodeURIComponent(slugLower)}`,
+            icon: 'building-2',
+            data: { group: 'Workspaces', ws: slugLower, count: wsCounts[slugLower] || 0 },
+          };
+        });
+
+      const productItems = (homeTasksSummaryData.products || [])
+        .filter((p) => !p.is_parent && p.slug)
+        .filter((p) => (appCounts[p.slug] || 0) > 0 || selectedProd === String(p.slug).toLowerCase())
+        .map((p) => {
+          const slugLower = String(p.slug).trim().toLowerCase();
+          return {
+            id: `home-tasks:prod:${slugLower}`,
+            nav_key: `l4_home_tasks_prod_${slugLower}`,
+            slug: slugLower,
+            label: p.name || slugLower,
+            href: `${baseHref}?assignee=me&product=${encodeURIComponent(slugLower)}`,
+            icon: 'boxes',
+            data: { group: 'Products', product: slugLower, count: appCounts[slugLower] || 0 },
+          };
+        });
+
+      return [...items, ...wsItems, ...productItems];
+    }
     if (isBacklogItemsL3Active) {
       const { catalog, countsBySlug, unassignedCount, totalCount } = buildBacklogEpicCatalog({
         epics: backlogEpicData.epics,
@@ -2336,6 +2845,10 @@ export default function SynolicWorkspaceShell() {
       };
     });
   }, [
+    isHomeCumulativeTasksL3,
+    homeTasksSummaryData,
+    viewAs?.personName,
+    viewAs?.personEmail,
     isBacklogItemsL3Active,
     backlogEpicData,
     activeWorkspaceSlug,
@@ -2533,7 +3046,13 @@ export default function SynolicWorkspaceShell() {
             style={{ borderColor: 'color-mix(in srgb, currentColor 12%, transparent)' }}
           >
             <Link
-              to="/collaboration"
+              to={
+                !isAdminCaller && isFinanceDomainCaller && !activeWorkspaceSlug
+                  ? '/collaboration/finance'
+                  : !isAdminCaller && (activeWorkspaceSlug || assignedWorkspaceSlug)
+                    ? `/collaboration/${activeWorkspaceSlug || assignedWorkspaceSlug}`
+                    : '/collaboration'
+              }
               onClick={() => setMobileNavOpen(false)}
               className={`flex items-center gap-2 px-2 py-1.5 rounded font-semibold ${
                 collapsedState ? 'justify-center' : ''
@@ -2633,7 +3152,7 @@ export default function SynolicWorkspaceShell() {
                                 e.preventDefault();
                                 return;
                               }
-                              setMobileNavOpen(false);
+                              revealL4OnL3Click();
                             }}
                             className={`group flex items-center gap-2 px-2 py-1.5 rounded font-medium select-none transition-opacity ${
                               collapsedState ? 'justify-center' : ''
@@ -2688,6 +3207,7 @@ export default function SynolicWorkspaceShell() {
           workspaceTargetRole={workspaceTargetRole}
           canReorderNav={canReorderDesktopHtmlDrag && !collapsedState}
           onReorderNavGroup={handleNavGroupReorder}
+          onSelectL3={revealL4OnL3Click}
           onOpenShareModal={() => {
             setMobileNavOpen(false);
             setShareModalOpen(true);
@@ -2745,7 +3265,7 @@ export default function SynolicWorkspaceShell() {
                             e.preventDefault();
                             return;
                           }
-                          setMobileNavOpen(false);
+                          revealL4OnL3Click();
                         }}
                         className={`group flex items-center gap-2 px-2 py-1.5 rounded font-medium hover:opacity-90 select-none ${
                           collapsedState ? 'justify-center' : ''
@@ -2795,7 +3315,7 @@ export default function SynolicWorkspaceShell() {
                             e.preventDefault();
                             return;
                           }
-                          setMobileNavOpen(false);
+                          revealL4OnL3Click();
                         }}
                         className={`group flex items-center gap-2 px-2 py-1.5 rounded font-medium select-none transition-opacity ${
                           collapsedState ? 'justify-center' : ''
@@ -2911,24 +3431,26 @@ export default function SynolicWorkspaceShell() {
         className="p-2 border-t space-y-1 shrink-0"
         style={{ borderColor: 'color-mix(in srgb, currentColor 12%, transparent)' }}
       >
-        <button
-          type="button"
-          onClick={() => {
-            setMobileNavOpen(false);
-            setShareModalOpen(true);
-          }}
-          className={`w-full flex items-center gap-2 px-2 py-1.5 rounded font-medium cursor-pointer hover:opacity-90 ${
-            collapsedState ? 'justify-center' : ''
-          }`}
-          style={{
-            fontSize: 'var(--font-l3-size, 13px)',
-            color: 'color-mix(in srgb, currentColor 76%, transparent)',
-          }}
-          title="Invite Others & Share Workspace"
-        >
-          <UserPlus className="w-3.5 h-3.5 shrink-0" />
-          {!collapsedState && <span className="truncate">Invite Others</span>}
-        </button>
+        {isAdminCaller && (
+          <button
+            type="button"
+            onClick={() => {
+              setMobileNavOpen(false);
+              setShareModalOpen(true);
+            }}
+            className={`w-full flex items-center gap-2 px-2 py-1.5 rounded font-medium cursor-pointer hover:opacity-90 ${
+              collapsedState ? 'justify-center' : ''
+            }`}
+            style={{
+              fontSize: 'var(--font-l3-size, 13px)',
+              color: 'color-mix(in srgb, currentColor 76%, transparent)',
+            }}
+            title="Invite Others & Share Workspace"
+          >
+            <UserPlus className="w-3.5 h-3.5 shrink-0" />
+            {!collapsedState && <span className="truncate">Invite Others</span>}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -2942,10 +3464,10 @@ export default function SynolicWorkspaceShell() {
             fontSize: 'var(--font-l3-size, 13px)',
             color: 'color-mix(in srgb, currentColor 70%, transparent)',
           }}
-          title="Logout"
+          title="Sign out"
         >
           <LogOut className="w-3.5 h-3.5 shrink-0" />
-          {!collapsedState && <span className="truncate">Logout</span>}
+          {!collapsedState && <span className="truncate">Sign out</span>}
         </button>
       </div>
     </>
@@ -3157,6 +3679,17 @@ export default function SynolicWorkspaceShell() {
               const currentSearchParams = new URLSearchParams(location.search || '');
               const matchesItemHref = (href) => {
                 if (!href) return false;
+                if (isHomeCumulativeTasksL3 && href.includes('?')) {
+                  const [, rawQs] = href.split('?');
+                  const targetParams = new URLSearchParams(rawQs);
+                  const curStatus = String(currentSearchParams.get('status') || '').trim().toLowerCase();
+                  const curWs = String(currentSearchParams.get('ws') || '').trim().toLowerCase();
+                  const curProd = String(currentSearchParams.get('product') || currentSearchParams.get('app') || '').trim().toLowerCase();
+                  const tgtStatus = String(targetParams.get('status') || '').trim().toLowerCase();
+                  const tgtWs = String(targetParams.get('ws') || '').trim().toLowerCase();
+                  const tgtProd = String(targetParams.get('product') || '').trim().toLowerCase();
+                  return curStatus === tgtStatus && curWs === tgtWs && curProd === tgtProd;
+                }
                 if (href.includes('?')) {
                   if (fullPath === href) return true;
                   const [, rawQs] = href.split('?');
@@ -3198,7 +3731,7 @@ export default function SynolicWorkspaceShell() {
                   axis: 'vertical',
                   level: 4,
                   parentId: l4ParentId,
-                  enabled: !isWsrL3Active && !isTaxByYearL3Active && !isBacklogItemsL3Active,
+                  enabled: !isWsrL3Active && !isTaxByYearL3Active && !isBacklogItemsL3Active && !isHomeTasksL3Active,
                   label: f.label,
                 });
                 return (
@@ -3355,7 +3888,26 @@ export default function SynolicWorkspaceShell() {
           <div className="flex items-center gap-2 min-w-0">
             <Eye className="w-3.5 h-3.5 shrink-0" />
             <span className="truncate font-medium">
-              Viewing as role <span className="font-mono">{viewAs.role}</span>
+              {viewAs.personName || viewAs.personEmail ? (
+                <>
+                  Viewing as <span className="font-semibold">{viewAs.personName || viewAs.personEmail}</span>
+                  {viewAs.personEmail || viewAs.personStatus ? (
+                    <>
+                      {' '}
+                      (
+                      {[viewAs.personName ? viewAs.personEmail : null, viewAs.personStatus]
+                        .filter(Boolean)
+                        .join(' · ')}
+                      )
+                    </>
+                  ) : null}
+                  {' · '}role <span className="font-mono">{viewAs.role}</span>
+                </>
+              ) : (
+                <>
+                  Viewing as role <span className="font-mono">{viewAs.role}</span>
+                </>
+              )}
               {viewAs.workspace ? (
                 <>
                   {' '}
@@ -3432,10 +3984,30 @@ export default function SynolicWorkspaceShell() {
             to={
               viewAs?.role === 'recruiter' || (!user && location.pathname.startsWith('/apply'))
                 ? `/apply/${viewAs?.workspace || 'wtw-ai-architect'}`
-                : '/collaboration'
+                : !isAdminCaller && isFinanceDomainCaller && !activeWorkspaceSlug
+                  ? '/collaboration/finance'
+                  : !isAdminCaller && (activeWorkspaceSlug || assignedWorkspaceSlug)
+                    ? `/collaboration/${activeWorkspaceSlug || assignedWorkspaceSlug}`
+                    : '/collaboration'
             }
-            title={viewAs?.role === 'recruiter' ? 'Candidate Workspace' : 'Go to Home'}
-            aria-label={viewAs?.role === 'recruiter' ? 'Candidate Workspace' : 'Go to Home'}
+            title={
+              viewAs?.role === 'recruiter'
+                ? 'Candidate Workspace'
+                : !isAdminCaller && isFinanceDomainCaller && !activeWorkspaceSlug
+                  ? 'Finance'
+                  : !isAdminCaller && (activeWorkspaceSlug || assignedWorkspaceSlug)
+                    ? activeWorkspaceName || activeWorkspaceSlug || assignedWorkspaceSlug
+                    : 'Go to Home'
+            }
+            aria-label={
+              viewAs?.role === 'recruiter'
+                ? 'Candidate Workspace'
+                : !isAdminCaller && isFinanceDomainCaller && !activeWorkspaceSlug
+                  ? 'Finance'
+                  : !isAdminCaller && (activeWorkspaceSlug || assignedWorkspaceSlug)
+                    ? activeWorkspaceName || activeWorkspaceSlug || assignedWorkspaceSlug
+                    : 'Go to Home'
+            }
             className="flex items-center gap-2 shrink-0 min-w-0 hover:opacity-80 active:opacity-70 transition-opacity group text-left"
           >
             <BrandLogo
@@ -3537,10 +4109,10 @@ export default function SynolicWorkspaceShell() {
         <div className="flex items-center justify-end gap-1.5 sm:gap-2 relative shrink-0">
           <CloudBaudWorkspaceSwitcher
             variant="topbar"
-            activeWorkspace={activeWorkspaceSlug}
+            activeWorkspace={navAccessDenied ? null : activeWorkspaceSlug}
             appName={branding.name}
-            activeRoles={navUserRoles}
-            fallbackRoles={navRealRoles.length > 0 ? navRealRoles : navUserRoles}
+            activeRoles={navAccessDenied ? [] : navUserRoles}
+            fallbackRoles={navRealRoles}
           />
           <span
             className="hidden sm:inline-block h-4 w-px shrink-0"
@@ -3575,7 +4147,7 @@ export default function SynolicWorkspaceShell() {
 
           {!isCompactViewport && (
             <>
-              {user && !isRecruiterWorkspace && (
+              {user && !isRecruiterWorkspace && isAdminCaller && (
                 <button
                   type="button"
                   onClick={() => setShareModalOpen(true)}
@@ -3661,7 +4233,7 @@ export default function SynolicWorkspaceShell() {
 
             {avatarOpen && (
               <div
-                className="absolute top-9 right-0 w-64 max-w-[calc(100vw-24px)] border rounded-xl shadow-sm py-1.5 z-50"
+                className="absolute top-9 right-0 w-72 max-w-[calc(100vw-24px)] max-h-[calc(100vh-72px)] overflow-y-auto border rounded-xl shadow-sm py-1.5 z-50"
                 style={{
                   fontSize: 'var(--font-l4-size, 12px)',
                   background: 'var(--bg-surface)',
@@ -3679,6 +4251,27 @@ export default function SynolicWorkspaceShell() {
                   <p className="font-bold truncate" style={{ color: 'var(--text-primary)' }}>
                     {liveProfile.full_name || user?.user_metadata?.full_name || user?.full_name || branding.name}
                   </p>
+                  {(liveProfile.nickname || liveProfile.pronouns) && (
+                    <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                      {liveProfile.nickname && (
+                        <span className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                          “{liveProfile.nickname}”
+                        </span>
+                      )}
+                      {liveProfile.pronouns && (
+                        <span
+                          className="inline-flex items-center px-1.5 py-0.5 rounded-full font-medium"
+                          style={{
+                            fontSize: 'var(--font-meta-size, 10px)',
+                            background: 'var(--accent-soft)',
+                            color: 'var(--accent)',
+                          }}
+                        >
+                          {liveProfile.pronouns}
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <div className="flex items-center justify-between gap-2 mt-0.5">
                     <p
                       className="font-mono truncate min-w-0"
@@ -3700,6 +4293,41 @@ export default function SynolicWorkspaceShell() {
                     )}
                   </div>
                 </div>
+                <AvatarViewAsSection
+                  canViewAs={viewAsCatalog.canViewAs}
+                  loading={viewAsCatalog.loading}
+                  activeViewAsRole={viewAs?.role || null}
+                  activeViewAsLabel={viewAs?.personName || viewAs?.personEmail || viewAs?.role || null}
+                  activePersonId={viewAs?.personId || null}
+                  workspaceLabel={viewAsCatalog.targetWorkspaceName}
+                  isWorkspaceScoped={viewAsCatalog.isWorkspaceScoped}
+                  workspaces={viewAsCatalog.workspaces}
+                  selectedWorkspaceSlug={viewAsCatalog.selectedWorkspaceSlug}
+                  onSelectWorkspace={viewAsCatalog.setSelectedWorkspaceSlug}
+                  people={viewAsCatalog.people}
+                  emptyHint={
+                    viewAsCatalog.targetWorkspaceSlug
+                      ? 'No accounts invited to this workspace yet.'
+                      : 'Select a workspace to view its invited & accepted accounts.'
+                  }
+                  onSelectPerson={(person) => {
+                    viewAsCatalog.handleSelectPerson(person);
+                    setAvatarOpen(false);
+                  }}
+                  onOpenInvitePath={(person) => {
+                    viewAsCatalog.handleOpenInvitePath(person);
+                    setAvatarOpen(false);
+                  }}
+                  onExitViewAs={() => {
+                    viewAsCatalog.handleResetPersona();
+                    setAvatarOpen(false);
+                  }}
+                  onExpandChange={(nextExpanded) => {
+                    if (nextExpanded && user?.id) {
+                      void viewAsCatalog.ensureLoaded();
+                    }
+                  }}
+                />
                 <div className="py-1">
                   {avatarMenuItems.map((mi) => (
                     <button
@@ -4155,7 +4783,7 @@ export default function SynolicWorkspaceShell() {
       {/* BODY: Desktop 4-Column Layout vs Mobile Full-Width Canvas + Slide-Over Drawers */}
       <div
         className={`flex-1 min-h-0 flex overflow-hidden transition-[padding] duration-200 ${
-          presentationMode ? 'pb-0' : footerVisible ? 'pb-10' : 'pb-1.5'
+          presentationMode ? 'pb-0' : footerVisible ? 'pb-10' : 'pb-3'
         }`}
       >
         {!presentationMode && !isCompactViewport && !navAccessDenied ? (
@@ -4371,14 +4999,18 @@ export default function SynolicWorkspaceShell() {
                     <ShieldAlert className="w-5 h-5" />
                   </div>
                   <div className="min-w-0">
-                    <h2 className="text-base font-semibold">Workspace Access Denied</h2>
-                    <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                      HTTP {navAccessDenied.status} · {navAccessDenied.workspace || activeWorkspaceSlug || 'workspace'}
-                    </p>
+                    <h2 className="text-base font-semibold">
+                      {isAdminCaller ? 'Workspace Access Denied' : 'Access Restricted'}
+                    </h2>
+                    {isAdminCaller && (
+                      <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                        HTTP {navAccessDenied.status} · {navAccessDenied.workspace || activeWorkspaceSlug || 'workspace'}
+                      </p>
+                    )}
                   </div>
                 </div>
                 <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                  {navAccessDenied.error}
+                  {isAdminCaller ? navAccessDenied.error : 'You do not have access to this page.'}
                 </p>
                 <div
                   className="rounded-lg border px-3 py-2 text-xs space-y-1"
@@ -4394,17 +5026,25 @@ export default function SynolicWorkspaceShell() {
                       {user?.email || 'unknown'}
                     </span>
                   </div>
-                  <div>
-                    Target workspace:{' '}
-                    <span className="font-mono font-medium" style={{ color: 'var(--text-primary)' }}>
-                      {navAccessDenied.workspace || activeWorkspaceSlug || 'unknown'}
-                    </span>
-                    {navAccessDenied.navAppSlug ? ` (${navAccessDenied.navAppSlug})` : ''}
-                  </div>
+                  {isAdminCaller && (
+                    <div>
+                      Target workspace:{' '}
+                      <span className="font-mono font-medium" style={{ color: 'var(--text-primary)' }}>
+                        {navAccessDenied.workspace || activeWorkspaceSlug || 'unknown'}
+                      </span>
+                      {navAccessDenied.navAppSlug ? ` (${navAccessDenied.navAppSlug})` : ''}
+                    </div>
+                  )}
                 </div>
                 <div className="pt-1 flex items-center justify-end">
                   <Link
-                    to="/collaboration"
+                    to={
+                      isAdminCaller
+                        ? '/collaboration'
+                        : (navAccessDenied.assignedWorkspace || assignedWorkspaceSlug)
+                          ? `/collaboration/${navAccessDenied.assignedWorkspace || assignedWorkspaceSlug}`
+                          : '/login'
+                    }
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold transition-opacity hover:opacity-90"
                     style={{
                       background: 'var(--accent)',
@@ -4412,7 +5052,13 @@ export default function SynolicWorkspaceShell() {
                     }}
                   >
                     <Home className="w-3.5 h-3.5" />
-                    <span>Return to CloudBaud Home</span>
+                    <span>
+                      {isAdminCaller
+                        ? 'Return to CloudBaud Home'
+                        : (navAccessDenied.assignedWorkspace || assignedWorkspaceSlug)
+                          ? 'Return to My Workspace'
+                          : 'Sign In'}
+                    </span>
                   </Link>
                 </div>
               </div>
@@ -4462,7 +5108,7 @@ export default function SynolicWorkspaceShell() {
                 isApplyRoute={isApplyRoute}
                 roleSlug={applyWorkspaceSlug || ''}
                 roleContextLabel={activeWorkspaceName}
-                getAuthToken={() => session?.access_token ?? null}
+                getAuthToken={getAuthToken}
                 onNavigate={(href) => openUrlInEditorPane(href)}
                 onClose={() => setRightOpen(false)}
               />
@@ -4501,7 +5147,7 @@ export default function SynolicWorkspaceShell() {
       {/* MOBILE / TABLET SLIDE-OVER DRAWERS */}
       {isCompactViewport && !navAccessDenied && mobileNavOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex"
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px] flex"
           onClick={() => setMobileNavOpen(false)}
         >
           <aside
@@ -4538,7 +5184,7 @@ export default function SynolicWorkspaceShell() {
 
       {isCompactViewport && !navAccessDenied && mobileFilterOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex"
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px] flex"
           onClick={() => setMobileFilterOpen(false)}
         >
           <aside
@@ -4576,11 +5222,12 @@ export default function SynolicWorkspaceShell() {
 
       {isCompactViewport && !navAccessDenied && rightOpen && (
         <div
-          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] flex justify-end"
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px] flex justify-end"
           onClick={() => setRightOpen(false)}
         >
           <div
-            className="w-full max-w-105 h-full shadow-2xl"
+            className="w-full max-w-105 h-full shadow-2xl pb-[env(safe-area-inset-bottom,0px)]"
+            style={{ background: 'var(--bg-surface)' }}
             onClick={(e) => e.stopPropagation()}
           >
             <VidurRightPane
@@ -4604,7 +5251,7 @@ export default function SynolicWorkspaceShell() {
               isApplyRoute={isApplyRoute}
               roleSlug={applyWorkspaceSlug || ''}
               roleContextLabel={activeWorkspaceName}
-              getAuthToken={() => session?.access_token ?? null}
+              getAuthToken={getAuthToken}
               onNavigate={(href) => openUrlInEditorPane(href)}
               onClose={() => setRightOpen(false)}
             />
@@ -4613,7 +5260,9 @@ export default function SynolicWorkspaceShell() {
       )}
 
       {/* MOBILE BOTTOM ACTION BAR (Policy shell.mobile_bottom_action_bar) */}
-      {!presentationMode && !navAccessDenied && (
+      {!presentationMode &&
+        !navAccessDenied &&
+        !(isCompactViewport && (rightOpen || mobileNavOpen || mobileFilterOpen)) && (
         <MobileBottomActionBar
           items={mobileBottomItems}
           activePath={location.pathname}
@@ -4645,11 +5294,13 @@ export default function SynolicWorkspaceShell() {
                 {navUserRoles.join(', ')}
               </span>
             )}
-            <span className="hidden md:inline truncate">
-              {navLoading
-                ? 'Hydrating primitives from Spoke...'
-                : `${navItems.length.toLocaleString()} nav primitives synced (saas.entities)`}
-            </span>
+            {isAdminCaller && (
+              <span className="hidden md:inline truncate">
+                {navLoading
+                  ? 'Hydrating primitives from Spoke...'
+                  : `${navItems.length.toLocaleString()} nav primitives synced (saas.entities)`}
+              </span>
+            )}
           </div>
         }
         rightExtra={<span className="hidden sm:inline">{ensureTimeZoneSuffix(lastSyncedLabel)}</span>}
@@ -4713,6 +5364,7 @@ export default function SynolicWorkspaceShell() {
         isOpen={shareModalOpen}
         onClose={() => setShareModalOpen(false)}
         activeWorkspaceSlug={activeWorkspaceSlug}
+        activeSection={isFinanceRoute && !activeWorkspaceSlug ? 'finance' : null}
       />
     </div>
   );

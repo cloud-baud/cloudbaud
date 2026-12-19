@@ -12,7 +12,7 @@ import {
 
 const HOSTINGER_API_BASE = 'https://developers.hostinger.com';
 const ENTITY_TYPE = 'hostinger_mail_admin';
-const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
+const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
 const LOCAL_PART_RE = /^(?=[a-z0-9])(?=.*[a-z0-9]$)[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/;
 const ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 
@@ -79,11 +79,19 @@ async function verifyHubCaller(headers, cfg, appSlug, appDomain) {
     else if (email === 'admin@synolic.tech') roles = ['sys_admin'];
   }
 
+  const viewAsRole = String(getHeader(headers, 'x-synolic-view-as-role') || '').trim().toLowerCase();
+  const realIsAdmin = roles.some((r) => ADMIN_ROLES.has(r));
+  const viewAsActive = Boolean(viewAsRole);
+  const isAdmin = viewAsActive ? (realIsAdmin && ADMIN_ROLES.has(viewAsRole)) : realIsAdmin;
+
   return {
     ok: true,
     email,
     roles,
-    isAdmin: roles.some((r) => ADMIN_ROLES.has(r)),
+    isAdmin,
+    realIsAdmin,
+    viewAsActive,
+    viewAsRole,
   };
 }
 
@@ -223,6 +231,9 @@ export async function handleHostingerMailRequest({ method, url, headers, body, e
 
   const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
   if (!caller.ok) return { status: caller.status, body: { ok: false, error: caller.error } };
+  if (caller.viewAsActive && !caller.isAdmin) {
+    return { status: 403, body: { ok: false, error: 'Access denied.' } };
+  }
   if (!caller.isAdmin) {
     return { status: 403, body: { ok: false, error: 'Hostinger Email Administration is restricted to app_admin / sys_admin.' } };
   }

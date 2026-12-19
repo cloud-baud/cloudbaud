@@ -7,6 +7,7 @@ const CLOUDBAUD_BANK_FEED_CONFIG = {
   appName: 'CloudBaud',
   clientName: 'CloudBaud',
   envPrefix: 'CLOUDBAUD',
+  allowedMutationRoles: ['spouse_cofiler', 'finance_admin'],
 };
 
 export async function handleCloudBaudBankFeedRequest({ method, url, headers, body, env = process.env }) {

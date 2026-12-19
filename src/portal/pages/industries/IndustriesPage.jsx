@@ -8,10 +8,16 @@ import {
     GraduationCap,
     Cpu,
     Landmark,
+    Megaphone,
+    Server,
+    Shield,
+    Building2,
+    Monitor,
     ArrowRight,
     Check,
     HelpCircle // Fallback icon
 } from 'lucide-react';
+import { MobileKpiRing, MobileVisualTile } from 'synolic.core/blueprints';
 import { industryStats } from '@/workspace/data/industries';
 import { Button } from '@/shared/ui/button';
 import { listIndustries } from '@/portal/lib/portalEntities';
@@ -23,7 +29,12 @@ const iconMap = {
     Factory,
     GraduationCap,
     Cpu,
-    Landmark
+    Landmark,
+    Megaphone,
+    Server,
+    Shield,
+    Building2,
+    Monitor
 };
 
 const IndustriesPage = () => {
@@ -44,8 +55,94 @@ const IndustriesPage = () => {
         fetchIndustries();
     }, []);
 
+    const fallbackIndustries = [
+        { slug: 'ecommerce', name: 'eCommerce', icon: 'ShoppingCart' },
+        { slug: 'public-sector', name: 'Public Sector', icon: 'Landmark' },
+        { slug: 'marketing', name: 'Marketing', icon: 'Megaphone' },
+        { slug: 'it', name: 'IT & Cloud', icon: 'Cpu' },
+        { slug: 'healthcare', name: 'Healthcare', icon: 'Heart' },
+        { slug: 'finance', name: 'Finance', icon: 'TrendingUp' },
+    ];
+    const mobileList = industries.length > 0 ? industries : fallbackIndustries;
+    const successNum = Number.parseFloat(String(industryStats.projectSuccessRate || '98')) || 98;
+    const roiNum = Number.parseFloat(String(industryStats.avgROI || '3.2')) || 3.2;
+
     return (
         <div className="min-h-screen bg-background text-foreground transition-colors duration-300">
+            {/* Visual-First Mobile View (< 768px) */}
+            <div className="md:hidden px-4 pt-4 pb-6 space-y-5">
+                <h1 className="text-xl font-bold tracking-tight text-foreground">Industries</h1>
+
+                {/* Visual KPI Rings */}
+                <div className="grid grid-cols-3 gap-2.5">
+                    <MobileKpiRing
+                        value={successNum}
+                        max={100}
+                        centerText={industryStats.projectSuccessRate}
+                        label="Success"
+                        tone="ok"
+                        size={56}
+                    />
+                    <MobileKpiRing
+                        value={mobileList.length}
+                        max={Math.max(6, mobileList.length)}
+                        centerText={`${mobileList.length}+`}
+                        label="Sectors"
+                        tone="accent"
+                        size={56}
+                    />
+                    <MobileKpiRing
+                        value={Math.min(100, roiNum * 25)}
+                        max={100}
+                        centerText={industryStats.avgROI}
+                        label="Avg ROI"
+                        tone="warn"
+                        size={56}
+                    />
+                </div>
+
+                {/* 2-Column Visual Icon Tile Grid */}
+                {loading && industries.length === 0 ? (
+                    <div className="grid grid-cols-2 gap-2.5">
+                        {fallbackIndustries.map((ind) => {
+                            const Icon = iconMap[ind.icon] || HelpCircle;
+                            return (
+                                <Link key={ind.slug} to={`/industries/${ind.slug}`} className="block">
+                                    <MobileVisualTile title={ind.name} icon={Icon}>
+                                        <ArrowRight className="w-3.5 h-3.5 text-muted-foreground" />
+                                    </MobileVisualTile>
+                                </Link>
+                            );
+                        })}
+                    </div>
+                ) : (
+                    <div className="grid grid-cols-2 gap-2.5">
+                        {mobileList.map((industry) => {
+                            const Icon = iconMap[industry.icon] || HelpCircle;
+                            return (
+                                <Link key={industry.id || industry.slug} to={`/industries/${industry.slug}`} className="block">
+                                    <MobileVisualTile title={industry.name} icon={Icon}>
+                                        <ArrowRight className="w-3.5 h-3.5 text-muted-foreground" />
+                                    </MobileVisualTile>
+                                </Link>
+                            );
+                        })}
+                    </div>
+                )}
+
+                <section className="rounded-2xl border border-border bg-card p-3.5 flex items-center justify-between gap-3">
+                    <span className="text-sm font-bold text-foreground truncate">Explore solutions?</span>
+                    <Button asChild size="sm" className="rounded-full bg-brand-blue hover:bg-brand-blue/90 text-white font-semibold px-4 h-9 shrink-0">
+                        <Link to="/contact">
+                            Contact us
+                            <ArrowRight className="ml-1.5 w-3.5 h-3.5" />
+                        </Link>
+                    </Button>
+                </section>
+            </div>
+
+            {/* Desktop Industries View (>= 768px — untouched) */}
+            <div className="hidden md:block">
             {/* Hero Section */}
             <section className="py-16 px-4 sm:px-6 lg:px-8">
                 <div className="max-w-7xl mx-auto text-center">
@@ -124,7 +221,7 @@ const IndustriesPage = () => {
                                                 <ArrowRight className="ml-2 h-4 w-4 group-hover:translate-x-1 transition-transform" />
                                             </Link>
 
-                                            <Button asChild className="w-full bg-brand-blue hover:bg-brand-blue/80 text-black font-semibold rounded-lg">
+                                            <Button asChild className="w-full bg-brand-blue hover:bg-brand-blue/80 text-white font-semibold rounded-lg">
                                                 <Link to="/contact">Get Started</Link>
                                             </Button>
                                         </div>
@@ -159,7 +256,7 @@ const IndustriesPage = () => {
                                 Domain Knowledge
                             </h3>
                             <p className="text-gray-600 dark:text-gray-400">
-                                Our team includes former healthcare administrators, fintech engineers, and retail operators who understand your pain points.
+                                Our team brings deep operational experience across eCommerce, Public Sector, Marketing, IT, Healthcare, and Finance.
                             </p>
                         </div>
 
@@ -213,7 +310,7 @@ const IndustriesPage = () => {
                         <Button
                             asChild
                             size="lg"
-                            className="bg-brand-blue hover:bg-brand-blue/90 text-black font-semibold px-8 py-3 rounded-full shadow-lg shadow-brand-blue/20"
+                            className="bg-brand-blue hover:bg-brand-blue/90 text-white font-semibold px-8 py-3 rounded-full shadow-lg shadow-brand-blue/25"
                         >
                             <Link to="/contact">
                                 Schedule Consultation
@@ -231,6 +328,7 @@ const IndustriesPage = () => {
                     </div>
                 </div>
             </section>
+            </div>
         </div>
     );
 };

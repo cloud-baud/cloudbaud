@@ -363,7 +363,7 @@ export default function MonthlyLedgerGrid({
           </div>
 
           {ledger.currency === 'CAD' && (
-            <div className="px-2 py-1 rounded bg-slate-900/70 border border-white/10 text-[10px] font-mono text-cyan-200">
+            <div className="px-2 py-1 rounded bg-slate-900/70 border border-white/10 text-[10px] font-mono text-violet-200">
               FX: 1 USD = {ledger.fxDivisor} CAD
             </div>
           )}

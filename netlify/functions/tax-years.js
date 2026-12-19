@@ -206,7 +206,7 @@ async function appendSpokeTaxYearEvent(cfg, eventType, actor, entityId, entitySl
 }
 
 async function mirrorTaxYearNavItem(cfg, year, nowIso) {
-  const taxRoles = ['app_admin', 'sys_admin', 'client_admin', 'accountant', 'cpa_external'];
+  const taxRoles = ['app_admin', 'sys_admin', 'client_admin', 'accountant', 'cpa_external', 'spouse_cofiler'];
   try {
     // 1. Locate existing Finance -> By Year (1040) L3 nav_item first
     const lookupRes = await fetch(
@@ -398,7 +398,15 @@ export async function handleTaxYearsRequest({ method, headers, body, env = proce
 
   const upperMethod = String(method || 'GET').toUpperCase();
 
+  const TAX_READ_ROLES = new Set(['app_admin', 'app_owner', 'accountant', 'cpa_external', 'spouse_cofiler', 'cfo']);
+  const TAX_WRITE_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'finance_admin', 'spouse_cofiler']);
+  const hasTaxRead = caller.roles.some((r) => TAX_READ_ROLES.has(r));
+  const hasTaxWrite = caller.roles.some((r) => TAX_WRITE_ROLES.has(r));
+
   if (upperMethod === 'GET') {
+    if (!hasTaxRead) {
+      return { status: 403, body: { ok: false, error: 'Access denied.' } };
+    }
     try {
       const rows = await fetchTaxYearRows(cfg);
       const { years, records } = computeMergedYears(rows);
@@ -431,6 +439,9 @@ export async function handleTaxYearsRequest({ method, headers, body, env = proce
         error: 'sys_admin break-glass identity cannot modify Spoke business data. Sign in as admin@cloudbaud.com.',
       },
     };
+  }
+  if (!hasTaxWrite) {
+    return { status: 403, body: { ok: false, error: 'Access denied.' } };
   }
 
   const rawYear = Number(body?.year);

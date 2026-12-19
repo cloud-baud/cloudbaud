@@ -100,7 +100,7 @@ const BlogPost = () => {
             <div className="mt-12 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center">
                 <h2 className="text-2xl font-bold mb-3">Need help with implementation?</h2>
                 <p className="text-slate-600 dark:text-slate-300 mb-6">Our team can help you apply these concepts to your specific use case.</p>
-                <Button asChild size="lg" className="bg-brand-blue hover:bg-brand-blue/80 text-black px-8 py-3 rounded-full font-semibold">
+                <Button asChild size="lg" className="bg-brand-blue hover:bg-brand-blue/80 text-white px-8 py-3 rounded-full font-semibold">
                     <Link to="/contact">Schedule a Consultation</Link>
                 </Button>
             </div>

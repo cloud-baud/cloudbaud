@@ -1,12 +1,12 @@
 import React from 'react';
 import { useTheme } from 'next-themes';
 
-import logoDarkForLightBg from '@/assets/images/CB_transparent_dark_navy_cropped.png';
-import logoCyanForDarkBg from '@/assets/images/CB_transparent_cyan.png';
+import logoDarkPurpleForLightBg from '@/assets/images/CB_transparent_dark_purple.png';
+import logoWhiteForDarkBg from '@/assets/images/CB_transparent_white_cropped.png';
 
-const CloudBaudLogo = ({ className = "h-full w-auto" }) => {
+const CloudBaudLogo = ({ className = "h-full w-auto", forceDark = false }) => {
   const { resolvedTheme } = useTheme();
-  const logoSrc = resolvedTheme === 'light' ? logoDarkForLightBg : logoCyanForDarkBg;
+  const logoSrc = !forceDark && resolvedTheme === 'light' ? logoDarkPurpleForLightBg : logoWhiteForDarkBg;
 
   return (
     <img

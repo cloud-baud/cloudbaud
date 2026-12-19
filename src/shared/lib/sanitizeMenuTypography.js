@@ -57,12 +57,76 @@ export function sanitizeMenuTypography(typography) {
   return typography;
 }
 
-export function sanitizeThemeConfig(config) {
+const LEGACY_CYAN_ACCENTS = new Set(['#38bdf8', '#00d2ff', '#00d1ff', '#22d3ee', '#06b6d4', '#7c3aed']);
+
+function migrateLegacyCyanTheme(config) {
   if (!config || typeof config !== 'object') return config;
-  const nextTypography = sanitizeMenuTypography(config.typography);
-  if (nextTypography === config.typography) return config;
+  const accentLower = String(config.accent || '').trim().toLowerCase();
+  const isLegacyCyan =
+    config.preset === 'obsidian-cyan' || LEGACY_CYAN_ACCENTS.has(accentLower);
+
+  const brand = config.brand && typeof config.brand === 'object' ? { ...config.brand } : null;
+  let brandChanged = false;
+  if (brand) {
+    const darkUrl = String(brand.logoDarkUrl || '');
+    if (
+      darkUrl.includes('/src/assets/images/CB_transparent_') ||
+      darkUrl.includes('CB_transparent_cyan.png') ||
+      darkUrl.includes('CB_transparent_purple.png')
+    ) {
+      brand.logoDarkUrl = '/brand/cb-logo-white.png';
+      brandChanged = true;
+    }
+    const lightUrl = String(brand.logoLightUrl || '');
+    if (
+      lightUrl.includes('/src/assets/images/CB_transparent_') ||
+      lightUrl.includes('CB_transparent_dark_navy_cropped.png')
+    ) {
+      brand.logoLightUrl = '/brand/cb-logo-dark-purple.png';
+      brandChanged = true;
+    }
+    const favUrl = String(brand.faviconUrl || '');
+    if (
+      favUrl === '/favicon.png' ||
+      favUrl.includes('/src/assets/images/CB_transparent_') ||
+      favUrl.includes('CB_transparent_cyan.png') ||
+      favUrl.includes('CB_transparent_purple.png')
+    ) {
+      brand.faviconUrl = '';
+      brandChanged = true;
+    }
+  }
+
+  if (!isLegacyCyan && !brandChanged) return config;
+
   return {
     ...config,
+    ...(isLegacyCyan
+      ? {
+          preset: 'monochrome-ink',
+          accent: '#6d28d9',
+          statusColors: {
+            ...(config.statusColors && typeof config.statusColors === 'object' ? config.statusColors : {}),
+            ok: '#10b981',
+            info: '#6d28d9',
+            warn: config.statusColors?.warn || '#fbbf24',
+            error: config.statusColors?.error || '#f87171',
+            syncOkWithAccent: false,
+            syncInfoWithAccent: true,
+          },
+        }
+      : {}),
+    ...(brandChanged ? { brand } : {}),
+  };
+}
+
+export function sanitizeThemeConfig(config) {
+  if (!config || typeof config !== 'object') return config;
+  const migrated = migrateLegacyCyanTheme(config);
+  const nextTypography = sanitizeMenuTypography(migrated.typography);
+  if (migrated === config && nextTypography === migrated.typography) return config;
+  return {
+    ...migrated,
     typography: nextTypography,
   };
 }

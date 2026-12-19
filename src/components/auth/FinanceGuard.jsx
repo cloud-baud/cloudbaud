@@ -1,7 +1,7 @@
 import React from 'react';
-import { Outlet } from 'react-router-dom';
+import { Outlet, useLocation, useParams } from 'react-router-dom';
 import { useAuth } from "@/shared/contexts/AuthContext";
-import { ShieldAlert } from 'lucide-react';
+import { Loader2, ShieldAlert } from 'lucide-react';
 import { FINANCE_AUTHORIZED_ROLES } from '@/shared/lib/appConfig';
 import { getUserRole, ROLES } from '@/workspace/utils/rbac';
 
@@ -38,9 +38,31 @@ export const isFinanceAuthorized = (user) => {
 };
 
 const FinanceGuard = () => {
-    const { user } = useAuth();
+    const { user, loading, rolesLoading, viewAs } = useAuth();
+    const { workspaceSlug } = useParams();
+    const { pathname } = useLocation();
 
-    if (!isFinanceAuthorized(user)) {
+    if (loading || rolesLoading) {
+        return (
+            <div className="flex flex-col items-center justify-center h-[60vh] text-center p-8">
+                <Loader2 className="h-8 w-8 animate-spin text-primary mb-3" />
+                <p className="text-sm text-muted-foreground">Verifying Finance access...</p>
+            </div>
+        );
+    }
+
+    const activeWs = String(workspaceSlug || '').trim().toLowerCase();
+    const isSynolicInPath = String(pathname || '').toLowerCase().includes('/synolic-in');
+    const viewAsRole = String(viewAs?.role || '').trim().toLowerCase();
+    const viewAsBlocksFinance = Boolean(viewAsRole && !FINANCE_AUTHORIZED_ROLES.includes(viewAsRole));
+    const hasCloudBaudFinanceAccess = isFinanceAuthorized(user) && !viewAsBlocksFinance;
+
+    // Workspace-scoped Finance (/collaboration/:workspaceSlug/finance/*, excluding /synolic-in)
+    // is permitted for authenticated users; FinanceApp strictly renders WorkspaceFinanceDashboard
+    // and /api/nav + /api/entities enforce workspace membership and isolation server-side.
+    const allowWorkspaceScopedFinance = Boolean(user && activeWs && !isSynolicInPath);
+
+    if (!allowWorkspaceScopedFinance && !hasCloudBaudFinanceAccess) {
         return (
             <div className="flex flex-col items-center justify-center h-[60vh] text-center p-8 animate-in fade-in zoom-in duration-500">
                 <div className="bg-red-100 dark:bg-red-900/30 p-4 rounded-full mb-6">

@@ -1012,7 +1012,7 @@ export default function Form1040ReturnPane({
                           }}
                           className={`p-3 px-4 flex flex-col gap-2 cursor-pointer transition relative ${
                             isNodeHighlighted
-                              ? 'bg-cyan-950/40 ring-2 ring-cyan-400 border-2 border-cyan-400 text-white shadow-[0_0_20px_rgba(6,182,212,0.5)] z-10'
+                              ? 'bg-purple-950/40 ring-2 ring-violet-400 border-2 border-violet-400 text-white shadow-[0_0_20px_rgba(124,58,237,0.5)] z-10'
                               : isCatHighlight 
                               ? 'bg-purple-950/70 text-white font-bold' 
                               : 'hover:bg-white/5'
@@ -1022,7 +1022,7 @@ export default function Form1040ReturnPane({
                         >
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2 pr-3 flex-wrap">
-                              <span className={`text-xs md:text-sm ${line.isRefund ? 'text-emerald-300 font-bold' : line.isOwed ? 'text-rose-400 font-bold' : isNodeHighlighted ? 'text-cyan-200 font-bold' : 'font-medium'}`}>
+                              <span className={`text-xs md:text-sm ${line.isRefund ? 'text-emerald-300 font-bold' : line.isOwed ? 'text-rose-400 font-bold' : isNodeHighlighted ? 'text-violet-200 font-bold' : 'font-medium'}`}>
                                 {line.label}
                               </span>
 
@@ -1047,8 +1047,8 @@ export default function Form1040ReturnPane({
 
                               {/* 3-Panel Connected Line Badge */}
                               {isNodeHighlighted && nodeForBadge && (
-                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-cyan-500/25 text-cyan-200 border border-cyan-400/60 font-mono font-bold animate-in fade-in shrink-0">
-                                  <Link2 className="size-2.5 text-cyan-300 animate-pulse" />
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] bg-violet-500/25 text-violet-200 border border-violet-400/60 font-mono font-bold animate-in fade-in shrink-0">
+                                  <Link2 className="size-2.5 text-violet-300 animate-pulse" />
                                   <span>Linked: Sheet [{nodeForBadge.yearCoords[year] || nodeForBadge.cellCoord2022 || 'G2'}] ↔ Checklist {nodeForBadge.checklistNum}</span>
                                 </span>
                               )}

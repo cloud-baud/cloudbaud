@@ -20,12 +20,10 @@ const SiteMapPage = () => {
             icon: Layers,
             links: [
                 { label: 'All Capabilities', to: '/capabilities' },
-                { label: 'AI Engineering', to: '/ai-engineering' },
+                { label: 'Platforms Engineering', to: '/capabilities/platforms-engineering' },
                 { label: 'Data Engineering', to: '/capabilities/data-engineering' },
-                { label: 'Custom Applications', to: '/capabilities/custom-applications' },
-                { label: 'Cloud Solutions', to: '/capabilities/cloud-solutions' },
-                { label: 'Microsoft Platform', to: '/capabilities/microsoft-platform' },
-                { label: 'DevOps & Infrastructure', to: '/capabilities/devops-infrastructure' },
+                { label: 'App Development (Web & Mobile)', to: '/capabilities/app-development' },
+                { label: 'Cybersecurity', to: '/capabilities/cybersecurity' },
             ]
         },
         {

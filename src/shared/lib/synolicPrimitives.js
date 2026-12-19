@@ -366,6 +366,110 @@ const PINNED_NAV_ROWS = [
     name: 'Deleted',
     data: { nav_key: 'l4_inbox_deleted', label: 'Deleted', level: 4, rank: 120, parent_id: 'l3_home_inbox', landing_page: '/inbox?folder=deleted', icon: 'trash-2', folder: 'deleted', group: 'Archive' },
   },
+  // Policy: shell.l3_updates_l4_and_editor_only — Home-scoped L3 + L4 nodes under app_home_portal
+  // so clicking My tasks or SC CE Favorites keeps L1/L2/HomeL3Rail intact and only updates L4 + center editor pane.
+  {
+    id: 'pinned:l3_home_tasks',
+    slug: 'l3_home_tasks',
+    name: 'My Tasks',
+    data: { nav_key: 'l3_home_tasks', label: 'My Tasks', level: 3, rank: 16, parent_id: 'app_home_portal', landing_page: '/home/tasks' },
+  },
+  {
+    id: 'pinned:l4_home_tasks_mine',
+    slug: 'l4_home_tasks_mine',
+    name: 'Assigned to Me',
+    data: { nav_key: 'l4_home_tasks_mine', label: 'Assigned to Me', level: 4, rank: 10, parent_id: 'l3_home_tasks', landing_page: '/home/tasks?assignee=me', icon: 'file-text', group: 'My Tasks' },
+  },
+  {
+    id: 'pinned:l4_home_tasks_ready',
+    slug: 'l4_home_tasks_ready',
+    name: 'Ready',
+    data: { nav_key: 'l4_home_tasks_ready', label: 'Ready', level: 4, rank: 20, parent_id: 'l3_home_tasks', landing_page: '/home/tasks?assignee=me&status=ready', icon: 'target', group: 'Status' },
+  },
+  {
+    id: 'pinned:l4_home_tasks_in_progress',
+    slug: 'l4_home_tasks_in_progress',
+    name: 'In Progress',
+    data: { nav_key: 'l4_home_tasks_in_progress', label: 'In Progress', level: 4, rank: 30, parent_id: 'l3_home_tasks', landing_page: '/home/tasks?assignee=me&status=in_progress', icon: 'send', group: 'Status' },
+  },
+  {
+    id: 'pinned:l4_home_tasks_blocked',
+    slug: 'l4_home_tasks_blocked',
+    name: 'Blocked',
+    data: { nav_key: 'l4_home_tasks_blocked', label: 'Blocked', level: 4, rank: 40, parent_id: 'l3_home_tasks', landing_page: '/home/tasks?assignee=me&status=blocked', icon: 'x-circle', group: 'Status' },
+  },
+  {
+    id: 'pinned:l4_home_tasks_done',
+    slug: 'l4_home_tasks_done',
+    name: 'Done',
+    data: { nav_key: 'l4_home_tasks_done', label: 'Done', level: 4, rank: 50, parent_id: 'l3_home_tasks', landing_page: '/home/tasks?assignee=me&status=done', icon: 'check-circle-2', group: 'Status' },
+  },
+  {
+    id: 'pinned:l4_home_tasks_all',
+    slug: 'l4_home_tasks_all',
+    name: 'All Team Tasks',
+    data: { nav_key: 'l4_home_tasks_all', label: 'All Team Tasks', level: 4, rank: 60, parent_id: 'l3_home_tasks', landing_page: '/home/tasks?assignee=all', icon: 'inbox', group: 'Scope' },
+  },
+  {
+    id: 'pinned:l3_home_backlog',
+    slug: 'l3_home_backlog',
+    name: 'Project Backlog',
+    data: { nav_key: 'l3_home_backlog', label: 'Project Backlog', level: 3, rank: 17, parent_id: 'app_home_portal', landing_page: '/home/backlog' },
+  },
+  {
+    id: 'pinned:l3_home_it_alignment',
+    slug: 'l3_home_it_alignment',
+    name: 'IT Alignment',
+    data: { nav_key: 'l3_home_it_alignment', label: 'IT Alignment', level: 3, rank: 18, parent_id: 'app_home_portal', landing_page: '/home/it-alignment' },
+  },
+  {
+    id: 'pinned:l4_home_it_overview',
+    slug: 'l4_home_it_overview',
+    name: 'Overview',
+    data: { nav_key: 'l4_home_it_overview', label: 'Overview', level: 4, rank: 10, parent_id: 'l3_home_it_alignment', landing_page: '/home/it-alignment?tab=overview', icon: 'file-text', group: 'IT Alignment' },
+  },
+  {
+    id: 'pinned:l4_home_it_deck',
+    slug: 'l4_home_it_deck',
+    name: 'Briefing Deck',
+    data: { nav_key: 'l4_home_it_deck', label: 'Briefing Deck', level: 4, rank: 20, parent_id: 'l3_home_it_alignment', landing_page: '/home/it-alignment?tab=deck', icon: 'file-text', group: 'IT Alignment' },
+  },
+  {
+    id: 'pinned:l4_home_it_federation',
+    slug: 'l4_home_it_federation',
+    name: 'Federation',
+    data: { nav_key: 'l4_home_it_federation', label: 'Federation', level: 4, rank: 30, parent_id: 'l3_home_it_alignment', landing_page: '/home/it-alignment?tab=federation', icon: 'target', group: 'IT Alignment' },
+  },
+  {
+    id: 'pinned:l4_home_it_graph',
+    slug: 'l4_home_it_graph',
+    name: 'Graph API',
+    data: { nav_key: 'l4_home_it_graph', label: 'Graph API', level: 4, rank: 40, parent_id: 'l3_home_it_alignment', landing_page: '/home/it-alignment?tab=graph-api', icon: 'send', group: 'IT Alignment' },
+  },
+  {
+    id: 'pinned:l4_home_it_azure',
+    slug: 'l4_home_it_azure',
+    name: 'Azure DevTest',
+    data: { nav_key: 'l4_home_it_azure', label: 'Azure DevTest', level: 4, rank: 50, parent_id: 'l3_home_it_alignment', landing_page: '/home/it-alignment?tab=azure-devtest', icon: 'flask-conical', group: 'IT Alignment' },
+  },
+  {
+    id: 'pinned:l3_home_classroom_design',
+    slug: 'l3_home_classroom_design',
+    name: 'Classroom Design',
+    data: { nav_key: 'l3_home_classroom_design', label: 'Classroom Design', level: 3, rank: 19, parent_id: 'app_home_portal', landing_page: '/home/classroom-design' },
+  },
+  {
+    id: 'pinned:l4_home_classroom_setup',
+    slug: 'l4_home_classroom_setup',
+    name: 'Classroom Setup',
+    data: { nav_key: 'l4_home_classroom_setup', label: 'Classroom Setup', level: 4, rank: 10, parent_id: 'l3_home_classroom_design', landing_page: '/home/classroom-design', icon: 'file-text', group: 'Classroom Design' },
+  },
+  {
+    id: 'pinned:l4_home_classroom_logistics',
+    slug: 'l4_home_classroom_logistics',
+    name: 'All Logistics',
+    data: { nav_key: 'l4_home_classroom_logistics', label: 'All Logistics', level: 4, rank: 20, parent_id: 'l3_home_classroom_design', landing_page: '/home/classroom-design?view=all', icon: 'target', group: 'Classroom Design' },
+  },
 ];
 
 const PIPELINE_INBOX_NAV_KEYS = new Set([
@@ -378,31 +482,57 @@ const PIPELINE_INBOX_NAV_KEYS = new Set([
   'l4_inbox_rejected',
 ]);
 
-function ensurePinnedNavRows(rows, workspaceSlug = null) {
+const LEGACY_HOME_TASKS_NAV_KEYS = new Set([
+  'l4_home_tasks_open',
+  'l4_home_tasks_assigned',
+  'l4_home_tasks_completed',
+]);
+
+function ensurePinnedNavRows(rows, workspaceSlug = null, { isAdmin = false } = {}) {
   const wsLower = String(workspaceSlug || '').trim().toLowerCase();
   const keyOf = (r) => String(r?.data?.nav_key || r?.slug || '');
   const list = (Array.isArray(rows) ? rows : []).filter((r) => {
-    if (!wsLower) return true;
     const k = keyOf(r);
+    if (LEGACY_HOME_TASKS_NAV_KEYS.has(k)) return false;
+    if (!wsLower && k === 'l4_home_tasks_all') return false;
+    if (!isAdmin && (k === 'l3_home_inbox' || k.startsWith('l4_inbox_'))) return false;
+    if (!wsLower) return true;
     if (!PIPELINE_INBOX_NAV_KEYS.has(k)) return true;
     const rowWs = String(r?.data?.workspace_slug || '').trim().toLowerCase();
     return rowWs === wsLower;
   });
   for (const pinned of PINNED_NAV_ROWS) {
-    if (wsLower && PIPELINE_INBOX_NAV_KEYS.has(pinned.data.nav_key)) continue;
-    const idx = list.findIndex((r) => keyOf(r) === pinned.data.nav_key);
+    const pinnedKey = pinned.data.nav_key;
+    if (wsLower && PIPELINE_INBOX_NAV_KEYS.has(pinnedKey)) continue;
+    if (!wsLower && pinnedKey === 'l4_home_tasks_all') continue;
+    if (!isAdmin && (pinnedKey === 'l3_home_inbox' || pinnedKey.startsWith('l4_inbox_'))) continue;
+    if (!isAdmin && pinnedKey === 'app_home_portal') {
+      // Never inject "Home Workspace" for non-admins; preserve server-relabeled node if present.
+      continue;
+    }
+    const idx = list.findIndex((r) => keyOf(r) === pinnedKey);
     if (idx === -1) {
       list.push(pinned);
     } else if (pinned.data.landing_page || pinned.data.parent_id) {
       // Keep the stored row (label/rank edits allowed) but lock placement and route.
       const row = list[idx];
+      const isHomeTasksItem = pinnedKey.startsWith('l4_home_tasks_');
       list[idx] = {
         ...row,
+        ...(isHomeTasksItem ? { name: pinned.name } : {}),
         data: {
           ...(row.data || {}),
           level: pinned.data.level,
           ...(pinned.data.parent_id ? { parent_id: pinned.data.parent_id } : {}),
           ...(pinned.data.landing_page ? { landing_page: pinned.data.landing_page } : {}),
+          ...(isHomeTasksItem
+            ? {
+                label: pinned.data.label,
+                rank: pinned.data.rank,
+                group: pinned.data.group,
+                icon: pinned.data.icon,
+              }
+            : {}),
         },
       };
     }
@@ -410,8 +540,8 @@ function ensurePinnedNavRows(rows, workspaceSlug = null) {
   return list;
 }
 
-function normalizeNavRows(rows, { pin = true, workspaceSlug = null } = {}) {
-  const list = pin ? ensurePinnedNavRows(rows, workspaceSlug) : Array.isArray(rows) ? rows : [];
+function normalizeNavRows(rows, { pin = true, workspaceSlug = null, isAdmin = false } = {}) {
+  const list = pin ? ensurePinnedNavRows(rows, workspaceSlug, { isAdmin }) : Array.isArray(rows) ? rows : [];
   const byNavKey = new Map();
   for (const r of list) {
     const key = String(r?.data?.nav_key || r?.slug || '');
@@ -535,6 +665,7 @@ export async function readNavContext({ includeAll = false, workspaceSlug = null,
         status: res.status,
         code: json?.code || null,
         error: json?.error || `HTTP ${res.status}`,
+        assignedWorkspace: json?.assignedWorkspace || null,
         navMode: json?.navMode || 'inherit',
         navAppSlug: json?.navAppSlug || null,
         targetDomain: json?.targetDomain || null,
@@ -546,9 +677,21 @@ export async function readNavContext({ includeAll = false, workspaceSlug = null,
     }
 
     const activeWorkspace = !includeAll ? (json.activeWorkspace || json.viewAs?.workspace || urlWs || null) : null;
+    const adminRoles = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+    const effectiveNavRoles = Array.isArray(json.user?.roles)
+      ? json.user.roles.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean)
+      : [];
+    const viewAsRole = String(json.viewAs?.role || '').trim().toLowerCase();
+    const isAdminForPin = viewAsRole
+      ? adminRoles.has(viewAsRole)
+      : effectiveNavRoles.some((r) => adminRoles.has(r));
     const result = {
       // Admin editor (includeAll) sees only real stored rows; the live shell always gets pinned nodes.
-      items: normalizeNavRows(json.items, { pin: !includeAll, workspaceSlug: activeWorkspace }),
+      items: normalizeNavRows(json.items, {
+        pin: !includeAll,
+        workspaceSlug: activeWorkspace,
+        isAdmin: isAdminForPin,
+      }),
       user: json.user || null,
       viewAs: json.viewAs || null,
       activeWorkspace,
@@ -1184,7 +1327,7 @@ export async function createEntity({ entity_type, slug, name, status, data }) {
 /**
  * Updates an existing entity in Spoke saas.entities via PATCH /api/entities.
  */
-export async function updateEntity(id, { entity_type, name, data }) {
+export async function updateEntity(id, { entity_type, name, data, app_slug }) {
   const token = await getBearerToken();
   if (!token) {
     return { ok: false, item: null, error: 'Hub session required to update Spoke entities.' };
@@ -1199,6 +1342,7 @@ export async function updateEntity(id, { entity_type, name, data }) {
     body: JSON.stringify({
       id,
       entity_type,
+      ...(app_slug ? { app_slug } : {}),
       ...(name ? { name } : {}),
       data,
     }),
@@ -1211,10 +1355,10 @@ export async function updateEntity(id, { entity_type, name, data }) {
 }
 
 /**
- * Reads aggregated tasks from across all workspaces/sites and SDP parent disclosures
+ * Reads aggregated tasks from across all workspaces/sites, accessible products, and SDP parent disclosures
  * (strictly scoped when workspaceSlug is supplied).
  */
-export async function readAggregatedBacklog({ workspaceSlug = null, limit = 1000 } = {}) {
+export async function readAggregatedBacklog({ workspaceSlug = null, assignee = null, limit = 1000 } = {}) {
   const token = await getBearerToken();
   if (!token) {
     return {
@@ -1223,6 +1367,8 @@ export async function readAggregatedBacklog({ workspaceSlug = null, limit = 1000
       workspace: workspaceSlug || null,
       items: [],
       workspaces: [],
+      products: [],
+      callerIdentity: null,
       summary: null,
       error: 'Hub session required to read aggregated backlog.',
     };
@@ -1232,6 +1378,7 @@ export async function readAggregatedBacklog({ workspaceSlug = null, limit = 1000
     limit: String(limit),
   });
   if (workspaceSlug) qs.set('workspace', String(workspaceSlug).trim().toLowerCase());
+  if (assignee) qs.set('assignee', String(assignee).trim().toLowerCase());
   const res = await fetch(`/api/entities?${qs.toString()}`, {
     headers: {
       Authorization: `Bearer ${token}`,
@@ -1249,6 +1396,8 @@ export async function readAggregatedBacklog({ workspaceSlug = null, limit = 1000
       workspace: workspaceSlug || null,
       items: [],
       workspaces: [],
+      products: [],
+      callerIdentity: null,
       summary: null,
       error: json?.error || `HTTP ${res.status}`,
     };
@@ -1259,6 +1408,8 @@ export async function readAggregatedBacklog({ workspaceSlug = null, limit = 1000
     workspace: json.workspace || workspaceSlug || null,
     items: Array.isArray(json.items) ? json.items : [],
     workspaces: Array.isArray(json.workspaces) ? json.workspaces : [],
+    products: Array.isArray(json.products) ? json.products : [],
+    callerIdentity: json.callerIdentity || null,
     summary: json.summary || null,
   };
 }
@@ -1308,4 +1459,89 @@ export async function triggerSdpBacklogSync({ action = 'sync_now', task = null }
     return { ok: false, error: json?.error || `HTTP ${res.status}` };
   }
   return json;
+}
+
+const ASSIGNEE_STATUS_RANK = { owner: 4, accepted: 3, pending: 2, invited: 2, expired: 1 };
+
+/**
+ * Reads deduplicated assignable workspace members or global collaborators for task assignment pickers.
+ */
+export async function readAssignablePeople({ workspaceSlug = null, isAdmin = false } = {}) {
+  const token = await getBearerToken();
+  if (!token) return [];
+  const ws = workspaceSlug ? String(workspaceSlug).trim().toLowerCase() : '';
+  let rawList = [];
+
+  try {
+    if (ws) {
+      const res = await fetch(
+        `/api/entities?kind=workspace_members&workspace=${encodeURIComponent(ws)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            'X-Synolic-Workspace': ws,
+            ...getViewAsHeaders(),
+          },
+          credentials: 'omit',
+          cache: 'no-store',
+        }
+      );
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        rawList = Array.isArray(json?.items) ? json.items : [];
+      }
+    } else if (isAdmin) {
+      const res = await fetch('/api/workspace-access', {
+        headers: { Authorization: `Bearer ${token}` },
+        credentials: 'omit',
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const json = await res.json().catch(() => null);
+        rawList = Array.isArray(json?.records) ? json.records : [];
+      }
+    }
+  } catch {
+    return [];
+  }
+
+  const byKey = new Map();
+  for (const r of rawList) {
+    if (!r || typeof r !== 'object') continue;
+    const status = String(r.invite_status || r.status || '').trim().toLowerCase();
+    if (status === 'revoked') continue;
+    const email = String(r.email || '').trim();
+    const emailLower = email.toLowerCase();
+    const name = String(r.name || r.full_name || r.display_name || '').trim();
+    if (!emailLower && !name) continue;
+    const key = emailLower ? `email:${emailLower}` : `name:${name.toLowerCase()}`;
+    const role = String(r.role || '').trim().toLowerCase();
+    const candidate = { key, name: name || email, email: emailLower || null, role, status };
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, candidate);
+      continue;
+    }
+    const exHasDisplayName = existing.name && !existing.name.includes('@');
+    const candHasDisplayName = candidate.name && !candidate.name.includes('@');
+    const exRank = ASSIGNEE_STATUS_RANK[existing.status] || 0;
+    const candRank = ASSIGNEE_STATUS_RANK[candidate.status] || 0;
+    byKey.set(key, {
+      key,
+      name: candHasDisplayName && !exHasDisplayName ? candidate.name : existing.name || candidate.name,
+      email: existing.email || candidate.email,
+      role: candRank > exRank ? candidate.role || existing.role : existing.role || candidate.role,
+      status: candRank > exRank ? candidate.status : existing.status,
+    });
+  }
+
+  return [...byKey.values()]
+    .map((p) => ({
+      ...p,
+      label:
+        p.name && p.email && p.name.toLowerCase() !== p.email.toLowerCase()
+          ? `${p.name} (${p.email})`
+          : p.name || p.email,
+    }))
+    .sort((a, b) => String(a.name || a.email).localeCompare(String(b.name || b.email)));
 }

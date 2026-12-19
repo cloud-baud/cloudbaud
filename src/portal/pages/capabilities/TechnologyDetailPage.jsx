@@ -87,13 +87,13 @@ const TechnologyDetailPage = () => {
                                     <Button
                                         size="lg"
                                         onClick={handleStartAssessment}
-                                        className="bg-brand-blue hover:bg-brand-blue/90 text-black font-bold py-6 px-8 rounded-xl transition-all duration-300 shadow-[0_0_20px_rgba(0,210,255,0.3)] hover:shadow-[0_0_30px_rgba(0,210,255,0.5)]"
+                                        className="bg-brand-blue hover:bg-brand-blue/90 text-white font-bold py-6 px-8 rounded-xl transition-all duration-300 shadow-[0_0_20px_rgba(124,58,237,0.35)] hover:shadow-[0_0_30px_rgba(124,58,237,0.55)]"
                                     >
                                         Start Assessment
                                         <ArrowRight className="ml-2 w-5 h-5" />
                                     </Button>
                                 ) : (
-                                    <Button asChild size="lg" className="bg-brand-blue hover:bg-brand-blue/90 text-black font-bold py-6 px-8 rounded-xl transition-all duration-300 shadow-[0_0_20px_rgba(0,210,255,0.3)] hover:shadow-[0_0_30px_rgba(0,210,255,0.5)]">
+                                    <Button asChild size="lg" className="bg-brand-blue hover:bg-brand-blue/90 text-white font-bold py-6 px-8 rounded-xl transition-all duration-300 shadow-[0_0_20px_rgba(124,58,237,0.35)] hover:shadow-[0_0_30px_rgba(124,58,237,0.55)]">
                                         <Link to="/contact">
                                             Hire {technology.text} Experts
                                             <ArrowRight className="ml-2 w-5 h-5" />
@@ -151,7 +151,7 @@ const TechnologyDetailPage = () => {
                                     <Button
                                         size="lg"
                                         onClick={() => setShowWizard(true)}
-                                        className="bg-brand-blue hover:bg-brand-blue/90 text-black font-bold py-8 px-10 text-xl rounded-2xl shadow-[0_0_20px_rgba(0,210,255,0.3)] hover:shadow-[0_0_40px_rgba(0,210,255,0.6)] transition-all duration-300"
+                                        className="bg-brand-blue hover:bg-brand-blue/90 text-white font-bold py-8 px-10 text-xl rounded-2xl shadow-[0_0_20px_rgba(124,58,237,0.35)] hover:shadow-[0_0_40px_rgba(124,58,237,0.6)] transition-all duration-300"
                                     >
                                         Start Assessment <ArrowRight className="ml-3 w-6 h-6" />
                                     </Button>
@@ -168,7 +168,7 @@ const TechnologyDetailPage = () => {
                                     <p className="text-slate-400 mb-8">
                                         This discovery tool generates architectural artifacts. Please sign in with your corporate account to proceed.
                                     </p>
-                                    <Button asChild className="w-full bg-brand-blue hover:bg-brand-blue/90 text-black font-semibold py-6 shadow-[0_0_15px_rgba(0,210,255,0.2)]">
+                                    <Button asChild className="w-full bg-brand-blue hover:bg-brand-blue/90 text-white font-semibold py-6 shadow-[0_0_15px_rgba(124,58,237,0.25)]">
                                         <Link to="/login">
                                             Sign In to Start Assessment
                                         </Link>
@@ -265,7 +265,7 @@ const TechnologyDetailPage = () => {
                                     <Button
                                         size="lg"
                                         onClick={() => setShowWizard(true)}
-                                        className="bg-brand-blue hover:bg-brand-blue/90 text-black font-bold py-8 px-10 text-xl rounded-2xl shadow-[0_0_20px_rgba(0,210,255,0.3)] hover:shadow-[0_0_40px_rgba(0,210,255,0.6)] transition-all duration-300"
+                                        className="bg-brand-blue hover:bg-brand-blue/90 text-white font-bold py-8 px-10 text-xl rounded-2xl shadow-[0_0_20px_rgba(124,58,237,0.35)] hover:shadow-[0_0_40px_rgba(124,58,237,0.6)] transition-all duration-300"
                                     >
                                         Start Assessment <ArrowRight className="ml-3 w-6 h-6" />
                                     </Button>
@@ -281,7 +281,7 @@ const TechnologyDetailPage = () => {
                                     <p className="text-slate-400 mb-8">
                                         This discovery tool generates architectural artifacts. Please sign in with your corporate account to proceed.
                                     </p>
-                                    <Button asChild className="w-full bg-brand-blue hover:bg-brand-blue/90 text-black font-semibold py-6 shadow-[0_0_15px_rgba(0,210,255,0.2)]">
+                                    <Button asChild className="w-full bg-brand-blue hover:bg-brand-blue/90 text-white font-semibold py-6 shadow-[0_0_15px_rgba(124,58,237,0.25)]">
                                         <Link to="/login">
                                             Sign In to Start Assessment
                                         </Link>

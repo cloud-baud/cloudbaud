@@ -10,8 +10,8 @@ import {
   sanitizeThemeConfig,
 } from '@/shared/lib/sanitizeMenuTypography';
 import { supabaseHub } from '@/shared/lib/supabase';
-import logoDarkForLightBg from '@/assets/images/CB_transparent_dark_navy_cropped.png';
-import logoCyanForDarkBg from '@/assets/images/CB_transparent_cyan.png';
+import logoDarkPurpleForLightBg from '@/assets/images/CB_transparent_dark_purple.png';
+import logoWhiteForDarkBg from '@/assets/images/CB_transparent_white_cropped.png';
 import DynamicMsalProvider from './components/auth/DynamicMsalProvider';
 import DefaultLayout from './components/layout/DefaultLayout';
 import WorkspaceLayout from './workspace/collaboration/WorkspaceLayout';
@@ -33,6 +33,8 @@ import FinanceGuard from './components/auth/FinanceGuard';
 import InvitePage from './workspace/finance/pages/InvitePage';
 import WorkspaceInviteAcceptPage from './pages/WorkspaceInviteAcceptPage';
 import AuthRedirector from './components/auth/AuthRedirector';
+import CloudBaudLocalhostEmulator from './components/layout/CloudBaudLocalhostEmulator';
+import LocalhostDevToolbar from './components/layout/LocalhostDevToolbar';
 import { Toaster } from './shared/ui/sonner';
 import TeamsAuthorizationDashboard from './workspace/teams/TeamsAuthorizationDashboard';
 import CloudBaudSettingsPage from './workspace/settings/CloudBaudSettingsPage';
@@ -161,14 +163,22 @@ const CLOUDBAUD_DEFAULT_THEME = {
     shortCode: 'CBDC',
     tagline: 'Enterprise Architecture & Collaboration Studio',
     footerBrand: '© 2026 CloudBaud.com',
-    logoDarkUrl: logoCyanForDarkBg,
-    logoLightUrl: logoDarkForLightBg,
-    faviconUrl: logoCyanForDarkBg,
+    logoDarkUrl: logoWhiteForDarkBg,
+    logoLightUrl: logoDarkPurpleForLightBg,
+    faviconUrl: '',
     logoColorMode: 'accent-tint',
   },
   mode: 'dark',
-  preset: 'obsidian-cyan',
-  accent: '#38bdf8',
+  preset: 'monochrome-ink',
+  accent: '#6d28d9',
+  statusColors: {
+    ok: '#10b981',
+    info: '#6d28d9',
+    warn: '#fbbf24',
+    error: '#f87171',
+    syncOkWithAccent: false,
+    syncInfoWithAccent: true,
+  },
   typography: { ...CANONICAL_MENU_FONT_SIZES },
 };
 
@@ -208,7 +218,7 @@ function App() {
               <ViewAsProvider>
                 <AppearanceProvider
                   appId="cloudbaud"
-                  defaultAccent="#38bdf8"
+                  defaultAccent="#6d28d9"
                   defaultConfig={CLOUDBAUD_DEFAULT_THEME}
                   persistence={cloudbaudThemePersistence}
                   onAuthRefreshSubscribe={onAuthRefreshSubscribe}
@@ -216,9 +226,12 @@ function App() {
                   <Router>
                   <Toaster />
                   <AuthRedirector />
+                  <CloudBaudLocalhostEmulator />
+                  <LocalhostDevToolbar />
               <Routes>
                <Route path="/login" element={<LoginPage />} />
                <Route path="/auth/confirm" element={<AuthConfirmPage />} />
+               <Route path="/auth/confirm/*" element={<AuthConfirmPage />} />
                <Route element={<DefaultLayout />}>
                   <Route path="/" element={<HomePage />} />
                   <Route path="/portal" element={<HomePage />} />
@@ -228,7 +241,11 @@ function App() {
                   <Route path="/capabilities/:slug" element={<CapabilityDetailPage />} />
                   <Route path="/capabilities/:slug/:techSlug" element={<TechnologyDetailPage />} />
                   <Route path="/competencies/:slug" element={<CompetencyLandingPage />} />
-                  <Route path="/platforms" element={<Navigate to="/capabilities/devops-infrastructure" replace />} />
+                  <Route path="/platforms" element={<Navigate to="/capabilities/platforms-engineering" replace />} />
+                  <Route path="/platforms-engineering" element={<Navigate to="/capabilities/platforms-engineering" replace />} />
+                  <Route path="/data-engineering" element={<Navigate to="/capabilities/data-engineering" replace />} />
+                  <Route path="/app-development" element={<Navigate to="/capabilities/app-development" replace />} />
+                  <Route path="/cybersecurity" element={<Navigate to="/capabilities/cybersecurity" replace />} />
                   <Route path="/ai-engineering" element={<AiEngineeringPage />} />
                   <Route path="/fabric-demo" element={<FabricDemo />} />
                   <Route path="/sales/fabric-demo" element={<FabricDemo />} />
@@ -288,6 +305,8 @@ function App() {
                       {/* PEOPLE DIRECTORY - IdP: cloudbaud-hub */}
                       <Route path="directory" element={<CloudBaudDirectoryPage />} />
                       <Route path="people" element={<CloudBaudDirectoryPage />} />
+                      <Route path="workspace-access" element={<CloudBaudDirectoryPage />} />
+                      <Route path="invites" element={<CloudBaudDirectoryPage />} />
                       <Route path="settings" element={<LegacySettingsRedirect />} />
                       <Route path="settings/:blade" element={<LegacySettingsRedirect />} />
                       <Route path="settings/:blade/:filter" element={<LegacySettingsRedirect />} />

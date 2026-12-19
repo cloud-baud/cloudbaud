@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -77,10 +77,21 @@ function downloadCsv(filename, header, rows) {
   URL.revokeObjectURL(url);
 }
 
-export default function WorkspaceFinanceDashboard() {
+function resolveTabFromPath(pathname) {
+  const p = String(pathname || '').toLowerCase();
+  if (p.includes('/subscriptions')) return 'subscriptions';
+  if (p.includes('/invoices')) return 'milestones';
+  return 'overview';
+}
+
+export default function WorkspaceFinanceDashboard({ workspaceSlug: propWorkspaceSlug = '' } = {}) {
+  const { workspaceSlug: urlWorkspaceSlug } = useParams();
+  const location = useLocation();
   const { viewAs, effectiveRoles } = useAuth();
   const [workspaces, setWorkspaces] = useState([]);
-  const [selectedWorkspace, setSelectedWorkspace] = useState(() => viewAs?.workspace || '');
+  const [selectedWorkspace, setSelectedWorkspace] = useState(
+    () => String(propWorkspaceSlug || urlWorkspaceSlug || viewAs?.workspace || '').trim().toLowerCase()
+  );
   const [entries, setEntries] = useState([]);
   const [subscriptions, setSubscriptions] = useState([]);
   const [milestones, setMilestones] = useState([]);
@@ -89,8 +100,12 @@ export default function WorkspaceFinanceDashboard() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [syncedAt, setSyncedAt] = useState(null);
-  const [activeTab, setActiveTab] = useState('overview');
+  const [activeTab, setActiveTab] = useState(() => resolveTabFromPath(location.pathname));
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setActiveTab(resolveTabFromPath(location.pathname));
+  }, [location.pathname]);
 
   const [entryForm, setEntryForm] = useState({
     entry_type: 'revenue',
@@ -125,7 +140,9 @@ export default function WorkspaceFinanceDashboard() {
     quarter: '2027-Q2',
   });
 
-  const activeWorkspaceSlug = viewAs?.workspace || selectedWorkspace || workspaces[0]?.slug || '';
+  const activeWorkspaceSlug = String(
+    propWorkspaceSlug || urlWorkspaceSlug || viewAs?.workspace || selectedWorkspace || workspaces[0]?.slug || ''
+  ).trim().toLowerCase();
   const activeWorkspaceObj = useMemo(
     () => workspaces.find((w) => w.slug === activeWorkspaceSlug) || null,
     [workspaces, activeWorkspaceSlug]
@@ -139,10 +156,21 @@ export default function WorkspaceFinanceDashboard() {
       const cleanWs = Array.isArray(wsList) ? wsList : [];
       setWorkspaces(cleanWs);
 
-      const targetWs = viewAs?.workspace || selectedWorkspace || cleanWs[0]?.slug || '';
+      const targetWs = String(
+        propWorkspaceSlug || urlWorkspaceSlug || viewAs?.workspace || selectedWorkspace || cleanWs[0]?.slug || ''
+      ).trim().toLowerCase();
       if (!selectedWorkspace && targetWs) setSelectedWorkspace(targetWs);
 
-      const filters = targetWs ? { workspace_slug: targetWs } : undefined;
+      if (!targetWs) {
+        setEntries([]);
+        setSubscriptions([]);
+        setMilestones([]);
+        setTuitionClasses([]);
+        setOutsideSales([]);
+        return;
+      }
+
+      const filters = { workspace_slug: targetWs };
       const [entryRows, subRows, msRows, tuitionRows, saleRows] = await Promise.all([
         listSpokeEntities('workspace_finance_entry', { limit: 500, filters }),
         listSpokeEntities('workspace_subscription', { limit: 200, filters }),
@@ -165,7 +193,7 @@ export default function WorkspaceFinanceDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [viewAs?.workspace, selectedWorkspace]);
+  }, [propWorkspaceSlug, urlWorkspaceSlug, viewAs?.workspace, selectedWorkspace]);
 
   useEffect(() => {
     void loadData();
@@ -402,7 +430,7 @@ export default function WorkspaceFinanceDashboard() {
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                C6951 Finance Portal
+                Program Finance · Contract C6951
               </h1>
               {activeWorkspaceObj && (
                 <span
@@ -414,7 +442,7 @@ export default function WorkspaceFinanceDashboard() {
               )}
             </div>
             <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-              Contract C6951 · Cap $158,230 ($78,230 dev + $80,000 80/20 share) · IP Sec. C live royalty view
+              Workspace-scoped program ledger (isolated from CloudBaud corporate finance) · Cap $158,230 ($78,230 dev + $80,000 80/20 share)
               {syncedAt ? ` · synced ${formatTimeWithZone(syncedAt)}` : ''}
             </p>
           </div>
@@ -445,14 +473,6 @@ export default function WorkspaceFinanceDashboard() {
               </button>
             );
           })}
-
-          <Link
-            to={activeWorkspaceSlug ? `/collaboration/${activeWorkspaceSlug}/finance/expenses` : '/collaboration/finance/expenses'}
-            className="h-7 px-2.5 rounded border text-xs flex items-center gap-1 cursor-pointer whitespace-nowrap"
-            style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
-          >
-            <span>Indian Expenses (Synolic.in)</span>
-          </Link>
 
           <button
             type="button"

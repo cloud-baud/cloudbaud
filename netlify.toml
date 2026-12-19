@@ -36,6 +36,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/workspace-access"
+  to = "/.netlify/functions/workspace-access"
+  status = 200
+
+[[redirects]]
   from = "/api/backlog-federation"
   to = "/.netlify/functions/backlog-federation"
   status = 200
@@ -43,6 +48,11 @@
 [[redirects]]
   from = "/api/emails"
   to = "/.netlify/functions/emails"
+  status = 200
+
+[[redirects]]
+  from = "/api/job-agent"
+  to = "/.netlify/functions/job-agent"
   status = 200
 
 [[redirects]]

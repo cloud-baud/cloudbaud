@@ -143,7 +143,7 @@ export default function CpaLacerteChecklist({
                             {activeYear}
                         </span>
                         {saving && (
-                            <span className="text-[10px] text-cyan-300 flex items-center gap-1">
+                            <span className="text-[10px] text-violet-300 flex items-center gap-1">
                                 <Loader2 className="size-2.5 animate-spin" />
                                 <span>Syncing</span>
                             </span>
@@ -296,7 +296,7 @@ export default function CpaLacerteChecklist({
                                                 }}
                                                 className={`p-2.5 space-y-2 transition ${
                                                     isNodeHighlighted
-                                                        ? 'bg-cyan-950/35 ring-1 ring-cyan-400'
+                                                        ? 'bg-purple-950/35 ring-1 ring-violet-400'
                                                         : isFocused
                                                         ? 'bg-purple-950/40 ring-1 ring-purple-400'
                                                         : effectiveStatus === CPA_ITEM_STATUS.RECONCILED
@@ -413,7 +413,7 @@ export default function CpaLacerteChecklist({
                                                                             : item.connectedNodeId
                                                                     )
                                                                 }
-                                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/30 text-[10px] font-mono transition cursor-pointer"
+                                                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 border border-violet-500/30 text-[10px] font-mono transition cursor-pointer"
                                                             >
                                                                 <Link2 className="size-2.5" />
                                                                 <span>3-Panel Trace</span>

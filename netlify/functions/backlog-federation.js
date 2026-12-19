@@ -130,42 +130,169 @@ function mapItemType(entityType, rawItemType) {
   return 'Task';
 }
 
+function normalizeIdentityToken(value) {
+  const s = String(value || '').trim().toLowerCase();
+  return s.length >= 3 ? s : '';
+}
+
+function normalizeNameToken(value) {
+  const s = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[.,]+/g, '')
+    .replace(/\s+/g, ' ');
+  return s.length >= 3 ? s : '';
+}
+
+function collectAssigneeCandidateValues(raw) {
+  if (raw === undefined || raw === null) return [];
+  if (Array.isArray(raw)) {
+    const out = [];
+    for (const item of raw) out.push(...collectAssigneeCandidateValues(item));
+    return out;
+  }
+  if (typeof raw === 'object') {
+    const out = [];
+    if (raw.id) out.push(raw.id);
+    if (raw.user_id) out.push(raw.user_id);
+    if (raw.email) out.push(raw.email);
+    if (raw.name) out.push(raw.name);
+    if (raw.full_name) out.push(raw.full_name);
+    return out;
+  }
+  const str = String(raw).trim();
+  return str ? [str] : [];
+}
+
+/**
+ * Matches a task row against a normalized user identity.
+ * Checks explicit assignee fields first; only falls back to owner/owner_email
+ * when no explicit assignee field is populated (never owner_type or app_owner).
+ */
+export function matchesTaskAssignee(row, identity) {
+  if (!row || !identity) return false;
+  const d = row?.data && typeof row.data === 'object' ? row.data : {};
+
+  const emailSet = new Set(
+    (Array.isArray(identity.emails) ? identity.emails : [identity.email])
+      .map(normalizeIdentityToken)
+      .filter(Boolean)
+  );
+  const nameSet = new Set();
+  for (const rawName of Array.isArray(identity.names) ? identity.names : []) {
+    const exact = normalizeIdentityToken(rawName);
+    const norm = normalizeNameToken(rawName);
+    if (exact) nameSet.add(exact);
+    if (norm) nameSet.add(norm);
+  }
+  const targetUserId = String(identity.userId || '').trim().toLowerCase() || null;
+
+  if (!targetUserId && emailSet.size === 0 && nameSet.size === 0) return false;
+
+  const explicitCandidates = [
+    ...collectAssigneeCandidateValues(d.assignee),
+    ...collectAssigneeCandidateValues(d.assigned_to),
+    ...collectAssigneeCandidateValues(d.assignee_email),
+    ...collectAssigneeCandidateValues(d.assignee_id),
+    ...collectAssigneeCandidateValues(d.assigned_to_id),
+    ...collectAssigneeCandidateValues(d.assignees),
+  ];
+
+  const candidates =
+    explicitCandidates.length > 0
+      ? explicitCandidates
+      : [
+          ...collectAssigneeCandidateValues(d.owner),
+          ...collectAssigneeCandidateValues(d.owner_email),
+        ];
+
+  if (candidates.length === 0) return false;
+
+  for (const raw of candidates) {
+    const trimmed = String(raw || '').trim().toLowerCase();
+    if (!trimmed) continue;
+
+    if (targetUserId && UUID_RE.test(trimmed) && trimmed === targetUserId) {
+      return true;
+    }
+    const normTrimmed = normalizeNameToken(trimmed);
+    if (emailSet.has(trimmed) || nameSet.has(trimmed) || (normTrimmed && nameSet.has(normTrimmed))) {
+      return true;
+    }
+
+    const parts = trimmed.split(/[/,;&+|]+/);
+    if (parts.length > 1) {
+      for (const part of parts) {
+        const clean = part.trim();
+        if (!clean) continue;
+        if (targetUserId && UUID_RE.test(clean) && clean === targetUserId) return true;
+        const normClean = normalizeNameToken(clean);
+        if (emailSet.has(clean) || nameSet.has(clean) || (normClean && nameSet.has(normClean))) return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 export function normalizeAggregatedTaskRow(
   row,
-  { appSlug = 'cloudbaud', appDomain = 'cloudbaud.com', workspaceNameBySlug = new Map() } = {}
+  {
+    appSlug = 'cloudbaud',
+    appDomain = 'cloudbaud.com',
+    workspaceNameBySlug = new Map(),
+    appNameBySlug = new Map(),
+    appDomainBySlug = new Map(),
+    productWorkspaceSlugs = new Set(),
+  } = {}
 ) {
   const d = row?.data && typeof row.data === 'object' ? row.data : {};
   const fed = d.federation && typeof d.federation === 'object' ? d.federation : {};
 
-  const sourceAppSlug = String(d.source_app_slug || fed.source_app_slug || appSlug).trim().toLowerCase();
+  const sourceAppSlug = String(
+    d.source_app_slug || fed.source_app_slug || row?.app_slug || appSlug
+  )
+    .trim()
+    .toLowerCase();
   const sourceAppName =
+    appNameBySlug?.get?.(sourceAppSlug) ||
     d.source_app_name ||
     fed.source_app_name ||
     (sourceAppSlug === 'cloudbaud' ? 'CloudBaud' : sourceAppSlug);
   const sourceAppDomain =
+    appDomainBySlug?.get?.(sourceAppSlug) ||
     d.source_app_domain ||
     fed.source_app_domain ||
     (sourceAppSlug === 'cloudbaud' ? appDomain : null);
 
-  const rawWsSlug = String(
+  let rawWsSlug = String(
     d.source_workspace_slug || d.workspace_slug || fed.source_workspace_slug || ''
   )
     .trim()
     .toLowerCase();
+  if (!rawWsSlug && sourceAppSlug !== appSlug && workspaceNameBySlug?.has?.(sourceAppSlug)) {
+    rawWsSlug = sourceAppSlug;
+  }
   const sourceWorkspaceSlug = rawWsSlug || null;
   const sourceWorkspaceName =
-    (sourceWorkspaceSlug && workspaceNameBySlug.get(sourceWorkspaceSlug)) ||
+    (sourceWorkspaceSlug && workspaceNameBySlug?.get?.(sourceWorkspaceSlug)) ||
     d.source_workspace_name ||
     fed.source_workspace_name ||
     sourceWorkspaceSlug ||
     null;
 
+  const isProductOrigin =
+    sourceAppSlug !== appSlug ||
+    Boolean(sourceWorkspaceSlug && productWorkspaceSlugs?.has?.(sourceWorkspaceSlug));
+
   const originLayer =
     fed.origin === 'sdp_disclosed'
       ? 'sdp_disclosed'
-      : sourceWorkspaceSlug
-        ? 'workspace'
-        : 'local';
+      : isProductOrigin
+        ? 'product'
+        : sourceWorkspaceSlug
+          ? 'workspace'
+          : 'local';
 
   const sourceEntityType = String(d.source_entity_type || row?.entity_type || 'work_item');
   const sourceSlug = String(d.source_slug || row?.slug || row?.id || 'item');
@@ -1112,6 +1239,7 @@ export async function handleBacklogFederationRequest({
       total: normalized.length,
       local: 0,
       workspace: 0,
+      product: 0,
       sdpDisclosed: 0,
       synced: 0,
       pendingSdpConfig: 0,
@@ -1120,6 +1248,7 @@ export async function handleBacklogFederationRequest({
     for (const item of normalized) {
       const origin = item.data?.origin_layer;
       if (origin === 'sdp_disclosed') stats.sdpDisclosed += 1;
+      else if (origin === 'product') stats.product += 1;
       else if (origin === 'workspace') stats.workspace += 1;
       else stats.local += 1;
 

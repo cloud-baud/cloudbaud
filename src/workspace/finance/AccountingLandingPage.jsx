@@ -176,7 +176,7 @@ function voucherTotalAmount(voucher) {
 function syncStatusBadge(status) {
   const s = String(status || '').toLowerCase();
   if (s === 'active') return { label: 'Active', cls: 'al-tag-ok' };
-  if (s === 'login_required') return { label: 'Login needed', cls: 'al-tag-warn' };
+  if (s === 'login_required') return { label: 'Sign in needed', cls: 'al-tag-warn' };
   if (s === 'error') return { label: 'Sync error', cls: 'al-tag-error' };
   return { label: s || 'Disconnected', cls: 'al-tag-muted' };
 }

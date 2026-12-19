@@ -271,7 +271,7 @@ const SettingsPage = () => {
     };
 
     // Appearance State (Hydrated from user metadata)
-    const [themeColor, setThemeColor] = useState(user?.user_metadata?.theme_color || '#00d2ff');
+    const [themeColor, setThemeColor] = useState(user?.user_metadata?.theme_color || '#5b21b6');
     const [fontFamily, setFontFamily] = useState(user?.user_metadata?.font_family || 'Inter');
     const [customLogo, setCustomLogo] = useState(user?.user_metadata?.custom_logo_url || '');
     const [siteName, setSiteName] = useState(user?.user_metadata?.site_name || 'CloudBaud');
@@ -280,7 +280,7 @@ const SettingsPage = () => {
     // Sync Appearance from User Metadata when User loads (fix for reload issue)
     React.useEffect(() => {
         if (user?.user_metadata) {
-            setThemeColor(user.user_metadata.theme_color || '#00d2ff');
+            setThemeColor(user.user_metadata.theme_color || '#5b21b6');
             setFontFamily(user.user_metadata.font_family || 'Inter');
             setCustomLogo(user.user_metadata.custom_logo_url || '');
             setSiteName(user.user_metadata.site_name || 'CloudBaud');
@@ -288,7 +288,7 @@ const SettingsPage = () => {
             
             // Capture initial state for dirty tracking
             setInitialState({
-                themeColor: user.user_metadata.theme_color || '#00d2ff',
+                themeColor: user.user_metadata.theme_color || '#5b21b6',
                 fontFamily: user.user_metadata.font_family || 'Inter',
                 customLogo: user.user_metadata.custom_logo_url || '',
                 siteName: user.user_metadata.site_name || 'CloudBaud',
@@ -979,8 +979,8 @@ const SettingsPage = () => {
                                     </label>
                                     <div className="flex flex-wrap gap-4">
                                         {[
-                                            { name: 'Tech Blue', val: '#00d2ff' },
-                                            { name: 'Neon Purple', val: '#8b5cf6' },
+                                            { name: 'Royal Purple', val: '#5b21b6' },
+                                            { name: 'Deep Plum', val: '#381850' },
                                             { name: 'Emerald', val: '#10b981' },
                                             { name: 'Sunset', val: '#f59e0b' },
                                             { name: 'Crimson', val: '#e11d48' }

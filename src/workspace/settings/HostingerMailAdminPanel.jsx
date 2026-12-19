@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { supabaseHub } from '@/shared/lib/supabase';
+import { getViewAsHeaders } from '@/shared/lib/viewAs';
 
 const CARD = { background: 'var(--bg-surface)', borderColor: 'var(--border)' };
 const INPUT = { background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' };
@@ -93,7 +94,7 @@ export default function HostingerMailAdminPanel({ session }) {
         const oid = orderIdOverride !== undefined ? orderIdOverride : selectedOrderId;
         const qs = oid ? `?action=overview&orderId=${encodeURIComponent(oid)}` : '?action=overview';
         const res = await fetch(`/api/hostinger-mail${qs}`, {
-          headers: { Authorization: `Bearer ${token}` },
+          headers: { Authorization: `Bearer ${token}`, ...getViewAsHeaders() },
           cache: 'no-store',
         });
         const json = await res.json().catch(() => ({}));
@@ -148,7 +149,7 @@ export default function HostingerMailAdminPanel({ session }) {
       const token = await getToken(session);
       const res = await fetch('/api/hostinger-mail', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...getViewAsHeaders() },
         body: JSON.stringify(payload),
       });
       const json = await res.json().catch(() => ({}));

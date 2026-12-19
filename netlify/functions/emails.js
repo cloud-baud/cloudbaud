@@ -14,8 +14,10 @@ import {
   getHostingerMessage,
   listConfiguredHostingerMailboxes,
   listHostingerFolders,
+  listHostingerInboxWithPipelineFolders,
   listHostingerMessages,
   loadHostingerConnectorConfig,
+  moveHostingerMessagesToNamedFolder,
   moveOrDeleteHostingerMessages,
   resolveMailboxCredentials,
   sendHostingerMessage,
@@ -26,7 +28,7 @@ import { loadEmailAccounts, visibleAccountsForCaller } from './email-accounts.js
 const RESEND_API = 'https://api.resend.com';
 const ALLOWED_FROM_DOMAIN = 'cloudbaud.com';
 const DEFAULT_FROM = 'CloudBaud Team <team@cloudbaud.com>';
-const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
+const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
 
 function getHeader(headers, name) {
   if (!headers) return '';
@@ -85,11 +87,19 @@ async function verifyHubCaller(headers, cfg) {
     else if (email === 'admin@synolic.tech') roles = ['sys_admin'];
   }
 
+  const viewAsRole = String(getHeader(headers, 'x-synolic-view-as-role') || '').trim().toLowerCase();
+  const realIsAdmin = roles.some((r) => ADMIN_ROLES.has(r));
+  const viewAsActive = Boolean(viewAsRole);
+  const isAdmin = viewAsActive ? (realIsAdmin && ADMIN_ROLES.has(viewAsRole)) : realIsAdmin;
+
   return {
     ok: true,
     email,
     roles,
-    isAdmin: roles.some((r) => ADMIN_ROLES.has(r)),
+    isAdmin,
+    realIsAdmin,
+    viewAsActive,
+    viewAsRole,
   };
 }
 
@@ -202,14 +212,22 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
 
   const caller = await verifyHubCaller(headers, cfg);
   if (!caller.ok) return { status: caller.status, body: { ok: false, error: caller.error } };
+  if (caller.viewAsActive && !caller.isAdmin) {
+    return { status: 403, body: { ok: false, error: 'Access denied.' } };
+  }
 
   const parsed = new URL(url || '/api/emails', 'http://localhost');
   const upper = String(method || 'GET').toUpperCase();
   const input = body && typeof body === 'object' ? body : {};
+  const hasHostingerEnv = Boolean(
+    String(env.HOSTINGER_EMAIL_PASSWORD || '').trim() ||
+    String(env.HOSTINGER_MAILBOX_CREDENTIALS_JSON || '').trim()
+  );
+  const defaultProvider = hasHostingerEnv ? 'hostinger' : (cfg.resendKey ? 'resend' : 'hostinger');
   const provider = String(
     upper === 'GET'
-      ? parsed.searchParams.get('provider') || 'resend'
-      : input.provider || parsed.searchParams.get('provider') || 'resend'
+      ? parsed.searchParams.get('provider') || defaultProvider
+      : input.provider || parsed.searchParams.get('provider') || defaultProvider
   ).trim().toLowerCase();
 
   try {
@@ -217,6 +235,34 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
       const action = String(parsed.searchParams.get('action') || 'list').trim().toLowerCase();
 
       if (action === 'providers') {
+        if (!caller.isAdmin) {
+          const spokeAccounts = await getSpokeAccountsForCaller(cfg, caller);
+          if (spokeAccounts.visible.length === 0) {
+            return { status: 403, body: { ok: false, error: 'Access denied.' } };
+          }
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              providers: [
+                {
+                  id: 'resend',
+                  label: 'Resend',
+                  configured: Boolean(cfg.resendKey),
+                  mailboxes: [],
+                  accounts: spokeAccounts.visible.map((a) => ({
+                    id: a.id,
+                    address: a.address,
+                    display_name: a.display_name,
+                    account_type: a.account_type,
+                    aliases: a.aliases || [],
+                    status: a.status,
+                  })),
+                },
+              ],
+            },
+          };
+        }
         const [connectorCfg, spokeAccounts] = await Promise.all([
           loadHostingerConnectorConfig(env),
           getSpokeAccountsForCaller(cfg, caller),
@@ -254,6 +300,9 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
       }
 
       if (provider === 'hostinger') {
+        if (!caller.isAdmin) {
+          return { status: 403, body: { ok: false, error: 'Access denied.' } };
+        }
         const requestedMailbox = parsed.searchParams.get('mailbox') || '';
         const connectorCfg = await loadHostingerConnectorConfig(env);
         const creds = resolveMailboxCredentials(env, connectorCfg, requestedMailbox);
@@ -267,10 +316,24 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
 
         if (action === 'list') {
           const limit = Math.min(Math.max(Number(parsed.searchParams.get('limit') || 100), 1), 250);
-          const result = await listHostingerMessages(creds, { type, folder, limit });
+          const includePipeline = ['1', 'true'].includes(
+            String(parsed.searchParams.get('include_pipeline') || '').toLowerCase()
+          );
+          const result =
+            type === 'inbox' && !folder && includePipeline
+              ? await listHostingerInboxWithPipelineFolders(creds, { limit })
+              : await listHostingerMessages(creds, { type, folder, limit });
           return {
             status: 200,
-            body: { ok: true, provider: 'hostinger', mailbox: creds.email, type, folder: result.folder, emails: result.emails },
+            body: {
+              ok: true,
+              provider: 'hostinger',
+              mailbox: creds.email,
+              type,
+              folder: result.folder,
+              ...(result.foldersScanned ? { foldersScanned: result.foldersScanned } : {}),
+              emails: result.emails,
+            },
           };
         }
 
@@ -304,15 +367,20 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
 
         const { allActive, visible } = await getSpokeAccountsForCaller(cfg, caller);
 
+        // Fail closed: non-admins with no assigned email account cannot read company mail.
+        if (!caller.isAdmin && visible.length === 0) {
+          return { status: 403, body: { ok: false, error: 'Access denied.' } };
+        }
+
         let targetSet = null;
         if (requestedAccount) {
           const matchVisible = visible.find((a) => addressesForAccount(a).includes(requestedAccount));
           if (!caller.isAdmin && !matchVisible) {
-            return { status: 403, body: { ok: false, error: `You do not have access to account ${requestedAccount}.` } };
+            return { status: 403, body: { ok: false, error: 'Access denied.' } };
           }
           const matchAny = matchVisible || allActive.find((a) => addressesForAccount(a).includes(requestedAccount));
           targetSet = new Set(matchAny ? addressesForAccount(matchAny) : [requestedAccount]);
-        } else if (!caller.isAdmin && visible.length > 0) {
+        } else if (!caller.isAdmin) {
           targetSet = new Set(visible.flatMap((a) => addressesForAccount(a)));
         }
 
@@ -343,8 +411,22 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
       if (action === 'get') {
         const id = String(parsed.searchParams.get('id') || '').trim();
         if (!/^[0-9a-zA-Z-]{8,64}$/.test(id)) return { status: 400, body: { ok: false, error: 'Valid id is required.' } };
+        const { visible } = await getSpokeAccountsForCaller(cfg, caller);
+        if (!caller.isAdmin && visible.length === 0) {
+          return { status: 403, body: { ok: false, error: 'Access denied.' } };
+        }
         const m = await resend(cfg, `${base}/${encodeURIComponent(id)}`);
-        return { status: 200, body: { ok: true, provider: 'resend', email: normalize(m, direction) } };
+        const normalized = normalize(m, direction);
+        if (!caller.isAdmin) {
+          const targetSet = new Set(visible.flatMap((a) => addressesForAccount(a)));
+          const allowed = direction === 'outbound'
+            ? targetSet.has(bareEmail(normalized.from))
+            : [...(normalized.to || []), ...(normalized.cc || [])].map(bareEmail).some((addr) => targetSet.has(addr));
+          if (!allowed) {
+            return { status: 403, body: { ok: false, error: 'Access denied.' } };
+          }
+        }
+        return { status: 200, body: { ok: true, provider: 'resend', email: normalized } };
       }
 
       return { status: 400, body: { ok: false, error: `Unknown action: ${action}` } };
@@ -354,6 +436,9 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
       const action = String(input.action || '').trim().toLowerCase();
 
       if (provider === 'hostinger') {
+        if (!caller.isAdmin) {
+          return { status: 403, body: { ok: false, error: 'Access denied.' } };
+        }
         const connectorCfg = await loadHostingerConnectorConfig(env);
         const creds = resolveMailboxCredentials(env, connectorCfg, input.mailbox || '');
         const type = normalizeHostingerType(input.type);
@@ -387,6 +472,15 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
         }
 
         if (action === 'delete' || action === 'move') {
+          if (action === 'move' && input.targetFolderName) {
+            const result = await moveHostingerMessagesToNamedFolder(creds, {
+              ids: input.ids,
+              type,
+              folder,
+              targetFolderName: input.targetFolderName,
+            });
+            return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, ...result } };
+          }
           const result = await moveOrDeleteHostingerMessages(creds, {
             ids: input.ids,
             type,
@@ -412,14 +506,18 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
       if (!to.length || !rawText) return { status: 400, body: { ok: false, error: '`to` and `text` are required.' } };
 
       const { allActive, visible } = await getSpokeAccountsForCaller(cfg, caller);
+      if (!caller.isAdmin && visible.length === 0) {
+        return { status: 403, body: { ok: false, error: 'Access denied.' } };
+      }
       const requestedFromBare = input.from ? bareEmail(input.from) : '';
       if (requestedFromBare && !requestedFromBare.endsWith(`@${ALLOWED_FROM_DOMAIN}`)) {
         return { status: 400, body: { ok: false, error: `From address must use @${ALLOWED_FROM_DOMAIN}.` } };
       }
-      if (requestedFromBare && !caller.isAdmin && visible.length > 0) {
-        const allowed = visible.some((a) => addressesForAccount(a).includes(requestedFromBare));
+      if (!caller.isAdmin) {
+        const targetAddr = requestedFromBare || bareEmail(pickFrom(input.from, caller.email));
+        const allowed = visible.some((a) => addressesForAccount(a).includes(targetAddr));
         if (!allowed) {
-          return { status: 403, body: { ok: false, error: `You do not have permission to send as ${requestedFromBare}.` } };
+          return { status: 403, body: { ok: false, error: 'Access denied.' } };
         }
       }
 

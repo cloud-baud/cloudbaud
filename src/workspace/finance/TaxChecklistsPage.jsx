@@ -570,7 +570,7 @@ export default function TaxChecklistsPage() {
                         <button
                             type="button"
                             onClick={() => navigate(`${financeBasePath}/taxes/filing?year=${year}`)}
-                            className="px-2.5 py-1 rounded-md font-semibold text-cyan-300 hover:text-white hover:bg-cyan-500/20 flex items-center gap-1 transition cursor-pointer"
+                            className="px-2.5 py-1 rounded-md font-semibold text-violet-300 hover:text-white hover:bg-violet-500/20 flex items-center gap-1 transition cursor-pointer"
                         >
                             <FileSpreadsheet className="size-3" />
                             <span>Filing</span>

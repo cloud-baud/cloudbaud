@@ -17,7 +17,7 @@ import { Resend } from "https://esm.sh/resend@4.0.0"
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-webhook-token",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-webhook-token, x-synolic-view-as-role, x-synolic-view-as-workspace",
   "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
 }
 
@@ -34,7 +34,7 @@ const APP_SLUG = String(Deno.env.get("APP_SLUG") || "cloudbaud").trim().toLowerC
 const APP_DOMAIN = "cloudbaud.com"
 const COMM = "communication"
 const PROSPECT = "job_prospect"
-const ADMIN_ROLES = new Set(["sys_admin", "app_admin"])
+const ADMIN_ROLES = new Set(["sys_admin", "sysadmin", "app_admin", "app_owner"])
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 // deno-lint-ignore no-explicit-any
@@ -124,7 +124,10 @@ async function verifyHubCaller(req: Request): Promise<Caller | null> {
     if (email === `admin@${APP_DOMAIN}`) roles = ["app_admin"]
     else if (email === "admin@synolic.tech") roles = ["sys_admin"]
   }
-  return { userId: data.user.id, email, roles, isAdmin: roles.some((r) => ADMIN_ROLES.has(r)) }
+  const rawViewAsRole = String(req.headers.get("x-synolic-view-as-role") || "").trim().toLowerCase()
+  const realIsAdmin = roles.some((r) => ADMIN_ROLES.has(r))
+  const isAdmin = rawViewAsRole ? (realIsAdmin && ADMIN_ROLES.has(rawViewAsRole)) : realIsAdmin
+  return { userId: data.user.id, email, roles, isAdmin }
 }
 
 /** Append-only audit event with Synolic deterministic idempotency keys. */
@@ -408,6 +411,7 @@ serve(async (req) => {
     }
 
     if (action === "list" || action === "resend-inbox" || action === "emails") {
+      if (!caller.isAdmin) return json({ error: "Access denied." }, 403)
       const RESEND_KEY = Deno.env.get("RESEND_API_KEY")
       if (!RESEND_KEY) {
         console.error("Missing RESEND_API_KEY env")
@@ -505,6 +509,7 @@ serve(async (req) => {
     }
 
     if (action === "get") {
+      if (!caller.isAdmin) return json({ error: "Access denied." }, 403)
       const { id } = await req.json()
       const RESEND_KEY = Deno.env.get("RESEND_API_KEY")!
       try {
@@ -532,6 +537,7 @@ serve(async (req) => {
     }
 
     if (action === "delete") {
+      if (!caller.isAdmin) return json({ error: "Access denied." }, 403)
       const body = await req.json()
       const ids: string[] = Array.isArray(body.ids) ? body.ids : body.id ? [body.id] : []
       const RESEND_KEY = Deno.env.get("RESEND_API_KEY")!
@@ -564,6 +570,7 @@ serve(async (req) => {
     }
 
     if (action === "bulk-delete") {
+      if (!caller.isAdmin) return json({ error: "Access denied." }, 403)
       const { filter, olderThan, fromDomain, subjectContains, ids } = await req.json()
       const RESEND_KEY = Deno.env.get("RESEND_API_KEY")!
       let toDelete: string[] = ids || []
@@ -603,6 +610,7 @@ serve(async (req) => {
     }
 
     if (action === "send") {
+      if (!caller.isAdmin) return json({ error: "Access denied." }, 403)
       const { to, subject, html, from } = await req.json()
       const fromAddr = from || "Team Cloudbaud <team@cloudbaud.com>"
       const { data, error } = await resend.emails.send({ from: fromAddr, to, subject, html })

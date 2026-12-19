@@ -7,7 +7,6 @@ import {
   Check,
   Copy,
   Database,
-  Eye,
   GitBranch,
   Key,
   MessagesSquare,
@@ -19,15 +18,19 @@ import {
   Sun,
   Terminal,
   User,
-  X,
 } from 'lucide-react';
 import { ProfileAvatarControl, ThemeBrandingWorkspace } from 'synolic.core/blueprints';
+import { toast } from 'sonner';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { supabaseHub } from '@/shared/lib/supabase';
 import { listSpokeEntities, saveSpokeEntity, updateSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
 import CorporateEntitiesWorkspace from '@/workspace/shared/CorporateEntitiesWorkspace';
 import SettingsNavigationPage from './SettingsNavigationPage';
 import CommunicationChannelsWorkspace from './CommunicationChannelsWorkspace';
+import LoginActivityPanel from './LoginActivityPanel';
+
+const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+const PRONOUN_PRESETS = ['He/Him', 'She/Her', 'They/Them', 'He/They', 'She/They'];
 
 const BLADE_META = {
   profile: {
@@ -39,13 +42,14 @@ const BLADE_META = {
       { label: 'Account Info', slug: 'account-info' },
       { label: 'Credentials', slug: 'credentials' },
       { label: 'Session History', slug: 'session-history' },
+      { label: 'Login Activity', slug: 'login-activity', appOwnerOrAdminOnly: true },
     ],
   },
   company: {
     label: 'Company Profile',
     category: 'General',
     icon: Building2,
-    adminOnly: false,
+    adminOnly: true,
     filters: [
       { label: 'Legal Entity', slug: 'legal-entity' },
       { label: 'Tax IDs (UBI & EIN)', slug: 'tax-ids' },
@@ -57,7 +61,7 @@ const BLADE_META = {
     label: 'Theme & Branding',
     category: 'General',
     icon: Palette,
-    adminOnly: false,
+    adminOnly: true,
     filters: [
       { label: 'All Studio', slug: 'all' },
       { label: 'Brand Identity', slug: 'branding' },
@@ -70,7 +74,7 @@ const BLADE_META = {
     label: 'Navigation Builder',
     category: 'Shell',
     icon: GitBranch,
-    adminOnly: false,
+    adminOnly: true,
     filters: [
       { label: 'All Menus', slug: 'all' },
       { label: 'App Menu', slug: 'app-menu' },
@@ -129,7 +133,7 @@ const BLADE_META = {
     label: 'Storage & DB',
     category: 'Admin',
     icon: Database,
-    adminOnly: false,
+    adminOnly: true,
     filters: [
       { label: 'Buckets', slug: 'buckets' },
       { label: 'Schemas', slug: 'schemas' },
@@ -170,7 +174,7 @@ function formatTimeWithZone(isoOrDate) {
 export default function CloudBaudSettingsPage() {
   const { blade: rawBlade, filter: rawFilter } = useParams();
   const navigate = useNavigate();
-  const { user, session, viewAs, startViewAs, stopViewAs } = useAuth();
+  const { user, session, viewAs } = useAuth();
 
   const activeBlade = BLADE_META[rawBlade] ? rawBlade : 'profile';
   const meta = BLADE_META[activeBlade];
@@ -196,11 +200,16 @@ export default function CloudBaudSettingsPage() {
   const [copiedKey, setCopiedKey] = useState(null);
   const [primitivePlane, setPrimitivePlane] = useState('hub');
   const [workspaces, setWorkspaces] = useState([]);
-  const [viewAsRoleInput, setViewAsRoleInput] = useState(() => viewAs?.role || '');
-  const [viewAsWorkspaceInput, setViewAsWorkspaceInput] = useState(() => viewAs?.workspace || '');
   const [newWorkspaceName, setNewWorkspaceName] = useState('');
   const [newWorkspaceBotName, setNewWorkspaceBotName] = useState('');
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
+
+  const [profileFullName, setProfileFullName] = useState('');
+  const [profileNickname, setProfileNickname] = useState('');
+  const [profilePronounsPreset, setProfilePronounsPreset] = useState('');
+  const [profileCustomPronouns, setProfileCustomPronouns] = useState('');
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileSaveMsg, setProfileSaveMsg] = useState('');
 
   const loadWorkspaces = useCallback(async () => {
     try {
@@ -214,11 +223,6 @@ export default function CloudBaudSettingsPage() {
   useEffect(() => {
     void loadWorkspaces();
   }, [loadWorkspaces, viewAs?.role, viewAs?.workspace]);
-
-  useEffect(() => {
-    setViewAsRoleInput(viewAs?.role || '');
-    setViewAsWorkspaceInput(viewAs?.workspace || '');
-  }, [viewAs?.role, viewAs?.workspace]);
 
   const handleCreateWorkspace = async (e) => {
     e.preventDefault();
@@ -276,6 +280,129 @@ export default function CloudBaudSettingsPage() {
     void loadSettings();
   }, [loadSettings]);
 
+  const applyProfileFields = useCallback((fullNameVal, nicknameVal, pronounsVal) => {
+    const cleanFull = String(fullNameVal || '').trim();
+    const cleanNick = String(nicknameVal || '').trim();
+    const cleanPronouns = String(pronounsVal || '').trim();
+    setProfileFullName(cleanFull);
+    setProfileNickname(cleanNick);
+    if (!cleanPronouns) {
+      setProfilePronounsPreset('');
+      setProfileCustomPronouns('');
+    } else if (PRONOUN_PRESETS.includes(cleanPronouns)) {
+      setProfilePronounsPreset(cleanPronouns);
+      setProfileCustomPronouns('');
+    } else {
+      setProfilePronounsPreset('__custom__');
+      setProfileCustomPronouns(cleanPronouns);
+    }
+  }, []);
+
+  useEffect(() => {
+    const metaFull =
+      data?.user?.fullName ||
+      user?.user_metadata?.display_name ||
+      user?.user_metadata?.full_name ||
+      user?.full_name ||
+      '';
+    const metaNick = data?.user?.nickname || user?.user_metadata?.nickname || '';
+    const metaPronouns = data?.user?.pronouns || user?.user_metadata?.pronouns || '';
+    applyProfileFields(metaFull, metaNick, metaPronouns);
+
+    const uid = user?.id;
+    if (!uid) return undefined;
+    let active = true;
+    listSpokeEntities('profile', { slug: `profile-${uid}`, limit: 1 })
+      .then((rows) => {
+        if (!active || !Array.isArray(rows) || !rows[0]) return;
+        const p = rows[0];
+        applyProfileFields(
+          p.full_name || metaFull,
+          p.nickname ?? metaNick,
+          p.pronouns ?? metaPronouns
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [
+    user?.id,
+    user?.full_name,
+    user?.user_metadata?.display_name,
+    user?.user_metadata?.full_name,
+    user?.user_metadata?.nickname,
+    user?.user_metadata?.pronouns,
+    data?.user?.fullName,
+    data?.user?.nickname,
+    data?.user?.pronouns,
+    applyProfileFields,
+  ]);
+
+  const handleSaveProfile = async (e) => {
+    e.preventDefault();
+    if (!user?.id || profileSaving) return;
+    setProfileSaving(true);
+    setProfileSaveMsg('');
+    const fullName = profileFullName.trim();
+    const nickname = profileNickname.trim() || null;
+    const rawPronouns =
+      profilePronounsPreset === '__custom__' ? profileCustomPronouns : profilePronounsPreset;
+    const pronouns = String(rawPronouns || '').trim() || null;
+
+    try {
+      const { error: authErr } = await supabaseHub.auth.updateUser({
+        data: {
+          full_name: fullName,
+          display_name: fullName,
+          nickname,
+          pronouns,
+        },
+      });
+      if (authErr) throw authErr;
+
+      await saveSpokeEntity(
+        'profile',
+        {
+          user_id: user.id,
+          owner_id: user.id,
+          email: user.email || null,
+          full_name: fullName,
+          nickname,
+          pronouns,
+          updated_at: new Date().toISOString(),
+        },
+        {
+          slug: `profile-${user.id}`,
+          name: fullName || user.email || user.id,
+        }
+      );
+
+      try {
+        localStorage.setItem(`cbdc_user_${user.id}_display_name`, fullName);
+        if (nickname) localStorage.setItem(`cbdc_user_${user.id}_nickname`, nickname);
+        else localStorage.removeItem(`cbdc_user_${user.id}_nickname`);
+        if (pronouns) localStorage.setItem(`cbdc_user_${user.id}_pronouns`, pronouns);
+        else localStorage.removeItem(`cbdc_user_${user.id}_pronouns`);
+      } catch {}
+
+      window.dispatchEvent(
+        new CustomEvent('synolic:profile_updated', {
+          detail: { full_name: fullName, nickname, pronouns },
+        })
+      );
+      toast.success('Profile updated');
+      setProfileSaveMsg('Saved');
+      await loadSettings();
+    } catch (err) {
+      const msg = err?.message || 'Failed to save profile';
+      toast.error(msg);
+      setProfileSaveMsg(msg);
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
   const copyCommand = async (key, text) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -286,11 +413,19 @@ export default function CloudBaudSettingsPage() {
 
   const Icon = meta.icon;
   const isAdmin = Boolean(data?.user?.isAdmin);
-  const ownedWorkspaces = useMemo(
-    () => (isAdmin ? workspaces : workspaces.filter((w) => w.caller_access === 'owner')),
-    [isAdmin, workspaces]
+  const viewAsRoleNorm = String(viewAs?.role || '').trim().toLowerCase();
+  const effectiveRoleList = viewAsRoleNorm
+    ? [viewAsRoleNorm]
+    : (data?.user?.roles || user?.roles || []).map((r) => String(r || '').trim().toLowerCase());
+  const isAppOwnerOrAdmin =
+    !viewAsRoleNorm
+      ? Boolean(data?.user?.isAppOwnerOrAdmin) ||
+        effectiveRoleList.some((r) => r === 'app_admin' || r === 'app_owner')
+      : viewAsRoleNorm === 'app_admin' || viewAsRoleNorm === 'app_owner';
+  const visibleFilters = useMemo(
+    () => meta.filters.filter((opt) => !opt.appOwnerOrAdminOnly || isAppOwnerOrAdmin),
+    [meta.filters, isAppOwnerOrAdmin]
   );
-  const canViewAs = isAdmin || ownedWorkspaces.length > 0;
 
   const avatarProfileHub = useMemo(() => {
     if (!supabaseHub?.auth) return null;
@@ -345,6 +480,7 @@ export default function CloudBaudSettingsPage() {
               'profile',
               {
                 user_id: uid,
+                owner_id: uid,
                 email: user?.email || null,
                 full_name: displayName,
                 avatar_url: payload.avatar_url,
@@ -373,6 +509,7 @@ export default function CloudBaudSettingsPage() {
                 'profile',
                 {
                   user_id: uid,
+                  owner_id: uid,
                   email: user?.email || null,
                   full_name: displayName,
                   avatar_url: null,
@@ -394,13 +531,6 @@ export default function CloudBaudSettingsPage() {
       },
     };
   }, [user?.id, user?.email, user?.user_metadata?.display_name, user?.user_metadata?.full_name]);
-
-  const selectableRoles = useMemo(() => {
-    const allRoles = data?.rolesCatalog || [];
-    if (isAdmin) return allRoles;
-    const blocked = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
-    return allRoles.filter((r) => !blocked.has(String(r.slug || '').toLowerCase()));
-  }, [data?.rolesCatalog, isAdmin]);
 
   const navScopeFilter =
     activeFilter === 'App Menu'
@@ -487,7 +617,7 @@ export default function CloudBaudSettingsPage() {
 
         <div className="flex items-center gap-2">
           <div className="flex items-center gap-1 overflow-x-auto">
-            {meta.filters.map((opt) => {
+            {visibleFilters.map((opt) => {
               const selected = opt.label === activeFilter;
               return (
                 <button
@@ -544,154 +674,203 @@ export default function CloudBaudSettingsPage() {
         )}
 
         {/* 1. Profile & Roles */}
-        {activeBlade === 'profile' && (
+        {activeBlade === 'profile' && activeFilterObj.slug === 'login-activity' && (
+          isAppOwnerOrAdmin ? (
+            <LoginActivityPanel />
+          ) : (
+            <div
+              className="p-4 rounded border flex items-center gap-2.5"
+              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--status-warn)' }}
+            >
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>
+                Login Activity is restricted to <code className="font-mono">app_admin</code> or{' '}
+                <code className="font-mono">app_owner</code> roles.
+              </span>
+            </div>
+          )
+        )}
+
+        {activeBlade === 'profile' && activeFilterObj.slug !== 'login-activity' && (
           <div className="space-y-3">
             {activeFilterObj.slug === 'account-info' && (
-              <div
-                className="p-4 rounded-xl border space-y-3"
-                style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
-              >
-                <ProfileAvatarControl
-                  supabaseHub={avatarProfileHub}
-                  name={data?.user?.fullName || user?.user_metadata?.full_name || user?.full_name}
-                  email={data?.user?.email || user?.email}
-                  uploadEndpoint={null}
-                  cacheKeyPrefix="cbdc_user"
-                />
+              <div className="space-y-3">
+                <div
+                  className="p-4 rounded-xl border space-y-3"
+                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+                >
+                  <ProfileAvatarControl
+                    key={user?.id || 'anon'}
+                    supabaseHub={avatarProfileHub}
+                    name={data?.user?.fullName || user?.user_metadata?.full_name || user?.full_name}
+                    email={data?.user?.email || user?.email}
+                    uploadEndpoint={null}
+                    cacheKeyPrefix={user?.id ? `cbdc_user_${user.id}` : 'cbdc_user_anon'}
+                  />
+                </div>
+
+                <form
+                  onSubmit={handleSaveProfile}
+                  className="p-4 rounded-xl border space-y-3"
+                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-xs" style={{ color: 'var(--text-primary)' }}>
+                      Profile Details
+                    </span>
+                    {profileSaveMsg && (
+                      <span className="text-[11px] font-mono" style={{ color: 'var(--accent)' }}>
+                        {profileSaveMsg}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    <label className="block space-y-1">
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        Full Name
+                      </span>
+                      <input
+                        type="text"
+                        value={profileFullName}
+                        onChange={(e) => setProfileFullName(e.target.value)}
+                        placeholder="Full name"
+                        className="w-full h-8 px-2.5 rounded border text-xs"
+                        style={{
+                          background: 'var(--bg-elevated)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-primary)',
+                        }}
+                      />
+                    </label>
+
+                    <label className="block space-y-1">
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        Nickname
+                      </span>
+                      <input
+                        type="text"
+                        value={profileNickname}
+                        onChange={(e) => setProfileNickname(e.target.value)}
+                        placeholder="Preferred name / nickname (optional)"
+                        className="w-full h-8 px-2.5 rounded border text-xs"
+                        style={{
+                          background: 'var(--bg-elevated)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-primary)',
+                        }}
+                      />
+                    </label>
+
+                    <label className="block space-y-1">
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        Pronouns
+                      </span>
+                      <select
+                        value={profilePronounsPreset}
+                        onChange={(e) => setProfilePronounsPreset(e.target.value)}
+                        className="w-full h-8 px-2.5 rounded border text-xs"
+                        style={{
+                          background: 'var(--bg-elevated)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-primary)',
+                        }}
+                      >
+                        <option value="">Prefer not to say</option>
+                        {PRONOUN_PRESETS.map((p) => (
+                          <option key={p} value={p}>
+                            {p}
+                          </option>
+                        ))}
+                        <option value="__custom__">Custom...</option>
+                      </select>
+                    </label>
+                  </div>
+
+                  {profilePronounsPreset === '__custom__' && (
+                    <label className="block space-y-1 max-w-xs">
+                      <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        Custom Pronouns
+                      </span>
+                      <input
+                        type="text"
+                        value={profileCustomPronouns}
+                        onChange={(e) => setProfileCustomPronouns(e.target.value)}
+                        placeholder="e.g. Ze/Zir"
+                        className="w-full h-8 px-2.5 rounded border text-xs"
+                        style={{
+                          background: 'var(--bg-elevated)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-primary)',
+                        }}
+                      />
+                    </label>
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={profileSaving || !user?.id}
+                      className="h-8 px-3 rounded border text-xs font-semibold cursor-pointer disabled:opacity-50"
+                      style={{
+                        background: 'var(--accent)',
+                        borderColor: 'var(--accent)',
+                        color: 'var(--accent-fg, #ffffff)',
+                      }}
+                    >
+                      {profileSaving ? 'Saving...' : 'Save Profile'}
+                    </button>
+                  </div>
+                </form>
               </div>
             )}
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
                 <div style={{ color: 'var(--text-muted)' }}>Account</div>
-                <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {data?.user?.fullName || user?.user_metadata?.full_name || 'CloudBaud User'}
+                <div className="font-semibold flex items-center gap-1.5 flex-wrap" style={{ color: 'var(--text-primary)' }}>
+                  <span>{profileFullName || data?.user?.fullName || user?.user_metadata?.full_name || 'CloudBaud User'}</span>
+                  {profileNickname.trim() && (
+                    <span className="text-[11px] font-normal" style={{ color: 'var(--text-muted)' }}>
+                      “{profileNickname.trim()}”
+                    </span>
+                  )}
+                  {(profilePronounsPreset === '__custom__' ? profileCustomPronouns.trim() : profilePronounsPreset) && (
+                    <span
+                      className="px-1.5 py-0.5 rounded-full text-[10px] font-medium"
+                      style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    >
+                      {profilePronounsPreset === '__custom__' ? profileCustomPronouns.trim() : profilePronounsPreset}
+                    </span>
+                  )}
                 </div>
                 <div className="font-mono" style={{ color: 'var(--text-muted)' }}>
                   {data?.user?.email || user?.email || 'Not signed in'}
                 </div>
               </div>
-              <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
-                <div style={{ color: 'var(--text-muted)' }}>Resolved Hub Roles (udm.current_roles)</div>
-                <div className="font-mono font-semibold" style={{ color: 'var(--accent)' }}>
-                  {(data?.user?.roles || []).join(', ') || 'Pending Hub session'}
-                </div>
-                <div style={{ color: 'var(--text-muted)' }}>App: {data?.app?.domain || 'Configured via env'}</div>
-              </div>
-              <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
-                <div style={{ color: 'var(--text-muted)' }}>Hub &amp; Spoke Refs</div>
-                <div className="font-mono" style={{ color: 'var(--text-primary)' }}>
-                  Hub: {data?.app?.hubRef || 'Unconfigured'}
-                </div>
-                <div className="font-mono" style={{ color: 'var(--text-muted)' }}>
-                  Spoke: {data?.app?.spokeRef || 'Unconfigured'}
-                </div>
-              </div>
-            </div>
-
-            {canViewAs && (
-              <div className="border rounded overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
-                <div
-                  className="px-3 py-2 border-b flex items-center justify-between gap-2"
-                  style={{ borderColor: 'var(--border)' }}
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Eye className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
-                    <span className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                      View As (Audited role &amp; workspace preview)
-                    </span>
+              {isAdmin && (
+                <>
+                  <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+                    <div style={{ color: 'var(--text-muted)' }}>Resolved Hub Roles (udm.current_roles)</div>
+                    <div className="font-mono font-semibold" style={{ color: 'var(--accent)' }}>
+                      {(data?.user?.roles || []).join(', ') || 'Pending Hub session'}
+                    </div>
+                    <div style={{ color: 'var(--text-muted)' }}>App: {data?.app?.domain || 'Configured via env'}</div>
                   </div>
-                  {viewAs?.role && (
-                    <button
-                      type="button"
-                      onClick={() => stopViewAs()}
-                      className="h-6 px-2 rounded border text-xs flex items-center gap-1 cursor-pointer shrink-0"
-                      style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
-                    >
-                      <X className="w-3 h-3" />
-                      <span>Exit View As</span>
-                    </button>
-                  )}
-                </div>
-
-                <div className="p-3 space-y-3">
-                  <p style={{ color: 'var(--text-muted)' }}>
-                    {isAdmin
-                      ? 'Preview L1–L4 menus and workspace-scoped data as another role without signing out. Start/stop events are logged to saas.events.'
-                      : 'Preview L1–L4 menus and scoped data inside a workspace you own as a non-admin role. Server endpoints verify workspace ownership and log start/stop events to saas.events.'}
-                  </p>
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2 items-end">
-                    <label className="block space-y-1">
-                      <span style={{ color: 'var(--text-muted)' }}>Role (Hub udm.entities)</span>
-                      <select
-                        value={viewAsRoleInput}
-                        onChange={(e) => setViewAsRoleInput(e.target.value)}
-                        className="w-full h-8 px-2 rounded border text-xs"
-                        style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                      >
-                        <option value="">Select a role...</option>
-                        {selectableRoles.map((r) => (
-                          <option key={r.id} value={r.slug}>
-                            {r.name || r.slug} ({r.slug})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <label className="block space-y-1">
-                      <span style={{ color: 'var(--text-muted)' }}>
-                        {isAdmin ? 'Workspace (Spoke saas.entities)' : 'Owned workspace (required)'}
-                      </span>
-                      <select
-                        value={viewAsWorkspaceInput}
-                        onChange={(e) => setViewAsWorkspaceInput(e.target.value)}
-                        className="w-full h-8 px-2 rounded border text-xs"
-                        style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                      >
-                        <option value="">{isAdmin ? 'All / none scoped' : 'Select a workspace you own...'}</option>
-                        {ownedWorkspaces.map((w) => (
-                          <option key={w.id} value={w.slug}>
-                            {w.name || w.slug} ({w.slug})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={!viewAsRoleInput || (!isAdmin && !viewAsWorkspaceInput)}
-                        onClick={() => {
-                          const ws = ownedWorkspaces.find((w) => w.slug === viewAsWorkspaceInput);
-                          startViewAs({
-                            role: viewAsRoleInput,
-                            workspace: viewAsWorkspaceInput || null,
-                            workspaceName: ws?.name || null,
-                          });
-                          navigate(ws?.route || (viewAsWorkspaceInput ? `/collaboration/${viewAsWorkspaceInput}` : '/collaboration'));
-                        }}
-                        className="h-8 px-3 rounded border text-xs font-medium cursor-pointer disabled:opacity-50"
-                        style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
-                      >
-                        {viewAs?.role ? 'Update View As' : 'Start View As'}
-                      </button>
-                      {viewAs?.role && (
-                        <button
-                          type="button"
-                          onClick={() => stopViewAs()}
-                          className="h-8 px-2.5 rounded border text-xs cursor-pointer"
-                          style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-secondary)' }}
-                        >
-                          Reset
-                        </button>
-                      )}
+                  <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
+                    <div style={{ color: 'var(--text-muted)' }}>Hub &amp; Spoke Refs</div>
+                    <div className="font-mono" style={{ color: 'var(--text-primary)' }}>
+                      Hub: {data?.app?.hubRef || 'Unconfigured'}
+                    </div>
+                    <div className="font-mono" style={{ color: 'var(--text-muted)' }}>
+                      Spoke: {data?.app?.spokeRef || 'Unconfigured'}
                     </div>
                   </div>
-                </div>
-              </div>
-            )}
+                </>
+              )}
+            </div>
 
+            {isAdmin && (
             <div className="border rounded overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
               <div
                 className="px-3 py-2 border-b flex items-center justify-between gap-2"
@@ -775,7 +954,9 @@ export default function CloudBaudSettingsPage() {
                 )}
               </div>
             </div>
+            )}
 
+            {isAdmin && (
             <div className="border rounded overflow-hidden" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
               <div className="px-3 py-2 border-b font-semibold" style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}>
                 Hub Role Catalog ({(data?.rolesCatalog || []).length.toLocaleString()})
@@ -807,6 +988,7 @@ export default function CloudBaudSettingsPage() {
                 </div>
               )}
             </div>
+            )}
           </div>
         )}
 

@@ -48,7 +48,7 @@ const ResourcePlaceholderPage = ({
       </div>
 
       <div className="flex flex-col sm:flex-row gap-3">
-        <Button asChild className="bg-brand-blue hover:bg-brand-blue/80 text-black font-semibold">
+        <Button asChild className="bg-brand-blue hover:bg-brand-blue/80 text-white font-semibold">
           <Link to="/contact">
             Request Full Version
             <ArrowRight className="w-4 h-4 ml-2" />

@@ -371,7 +371,7 @@ export default function TaxRibbon({
                             onClick={() => onActiveSheetChange?.('monthly')}
                             className={`px-2 py-0.5 rounded font-semibold flex items-center gap-1 transition text-[11px] ${
                                 activeSheet === 'monthly'
-                                    ? 'bg-cyan-600 text-white shadow-sm'
+                                    ? 'bg-[#5b21b6] text-white shadow-sm'
                                     : 'text-white/60 hover:text-white hover:bg-white/5'
                             }`}
                             title="Monthly Jan–Dec ledgers (CB, CC, OC, Home Office) synced to Grid & Form 1040"
@@ -585,8 +585,8 @@ export default function TaxRibbon({
 
                         {/* Section 2: Integrated 3-Panel Trace Nodes & Breadcrumb */}
                         <div className="flex items-center gap-1.5 shrink-0">
-                            <div className="flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 font-semibold text-[11px] shrink-0">
-                                <Link2 className="size-3.5 text-cyan-400 animate-pulse" />
+                            <div className="flex items-center gap-1 px-2 py-0.5 rounded bg-violet-500/10 border border-violet-500/30 text-violet-300 font-semibold text-[11px] shrink-0">
+                                <Link2 className="size-3.5 text-violet-400 animate-pulse" />
                                 <span className="hidden sm:inline">3-Panel Trace:</span>
                                 <span className="sm:hidden">Trace:</span>
                             </div>
@@ -604,7 +604,7 @@ export default function TaxRibbon({
                                             onMouseLeave={() => setHoveredConnectedNode?.(null)}
                                             className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition flex items-center gap-1 border shadow-sm ${
                                                 isActive
-                                                    ? 'bg-cyan-500/30 border-cyan-400 text-cyan-100 font-bold ring-1 ring-cyan-400'
+                                                    ? 'bg-violet-500/30 border-violet-400 text-violet-100 font-bold ring-1 ring-violet-400'
                                                     : 'bg-slate-900/80 hover:bg-slate-800 text-white/70 hover:text-white border-white/10'
                                             }`}
                                             title={node.description}
@@ -613,7 +613,7 @@ export default function TaxRibbon({
                                                 {cellCoord}
                                             </span>
                                             <span className="truncate max-w-[90px]">{node.title.split('(')[0]}</span>
-                                            {isActive && <span className="size-1 rounded-full bg-cyan-400 animate-ping" />}
+                                            {isActive && <span className="size-1 rounded-full bg-violet-400 animate-ping" />}
                                         </button>
                                     );
                                 })}
@@ -631,11 +631,11 @@ export default function TaxRibbon({
 
                                 return (
                                     <div className="flex items-center gap-1.5 text-[10px] shrink-0">
-                                        <div className="flex items-center gap-1 text-slate-200 bg-slate-950/90 border border-cyan-500/40 rounded px-2 py-0.5 font-mono shadow-sm">
+                                        <div className="flex items-center gap-1 text-slate-200 bg-slate-950/90 border border-violet-500/40 rounded px-2 py-0.5 font-mono shadow-sm">
                                             <span className="text-amber-300 font-bold">[{cellCoord}: ${Number(entryVal).toLocaleString(undefined, { minimumFractionDigits: 2 })}]</span>
-                                            <span className="text-cyan-400 font-bold">⟷</span>
+                                            <span className="text-violet-400 font-bold">⟷</span>
                                             <span className="text-blue-300 font-semibold">Checklist [{node.checklistNum}]</span>
-                                            <span className="text-cyan-400 font-bold">⟷</span>
+                                            <span className="text-violet-400 font-bold">⟷</span>
                                             <span className="text-purple-300 font-semibold">1040 [{node.form1040LineLabel}]</span>
                                         </div>
                                         <button
@@ -694,14 +694,14 @@ export default function TaxRibbon({
                             </div>
 
                             {/* Home Office % */}
-                            <div className="flex items-center gap-1.5 bg-[#090e18] px-2 py-1 rounded border border-cyan-500/30">
-                                <span className="text-[11px] font-semibold text-cyan-300">🏠 Home Use:</span>
+                            <div className="flex items-center gap-1.5 bg-[#090e18] px-2 py-1 rounded border border-violet-500/30">
+                                <span className="text-[11px] font-semibold text-violet-300">🏠 Home Use:</span>
                                 <input
                                     type="number"
                                     step="1"
                                     value={activeYearAssumptions.homeUsePercent ?? ''}
                                     onChange={(e) => handleInlineAssumptionChange('homeUsePercent', e.target.value)}
-                                    className="w-14 bg-black/40 border border-white/15 rounded px-1.5 py-0.5 font-mono text-white text-right outline-none text-xs focus:border-cyan-400"
+                                    className="w-14 bg-black/40 border border-white/15 rounded px-1.5 py-0.5 font-mono text-white text-right outline-none text-xs focus:border-violet-400"
                                 />
                                 <span className="text-white/50">%</span>
                             </div>

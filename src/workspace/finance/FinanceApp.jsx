@@ -1,6 +1,8 @@
 import React from 'react';
 import { Routes, Route, useParams, useLocation } from 'react-router-dom';
 import { useAuth } from '@/shared/contexts/AuthContext';
+import { isFinanceAuthorized } from '@/components/auth/FinanceGuard';
+import { FINANCE_AUTHORIZED_ROLES } from '@/shared/lib/appConfig';
 import FinanceThreePane from './FinanceThreePane';
 import FinanceHomePage from './FinanceHomePage';
 import BillingDashboardPage from './BillingDashboardPage';
@@ -21,13 +23,37 @@ const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admi
 // (and at /finance/* on the standalone finance host).
 export default function FinanceApp() {
   const { workspaceSlug } = useParams();
-  const { effectiveRoles, viewAs } = useAuth();
+  const { user, effectiveRoles, viewAs } = useAuth();
   const isEffectiveAdmin = (effectiveRoles || []).some((r) =>
     ADMIN_ROLES.has(String(r || '').toLowerCase())
   );
-  const activeWorkspace = String(workspaceSlug || viewAs?.workspace || '').toLowerCase();
+  const activeWorkspace = String(workspaceSlug || viewAs?.workspace || '').trim().toLowerCase();
   const { pathname } = useLocation();
   const isScWorkspace = activeWorkspace.startsWith('sc-');
+  const viewAsRole = String(viewAs?.role || '').trim().toLowerCase();
+  const canAccessCloudBaudFinance =
+    isFinanceAuthorized(user) &&
+    (!viewAsRole || FINANCE_AUTHORIZED_ROLES.includes(viewAsRole));
+
+  // Hard isolation: SC workspaces and non-CloudBaud-finance callers must NEVER mount CloudBaud Finance routes.
+  if (isScWorkspace || (!canAccessCloudBaudFinance && activeWorkspace)) {
+    return (
+      <Routes>
+        <Route path="*" element={<WorkspaceFinanceDashboard key={activeWorkspace} workspaceSlug={activeWorkspace} />} />
+      </Routes>
+    );
+  }
+  if (!canAccessCloudBaudFinance && !activeWorkspace) {
+    return (
+      <div className="flex flex-col items-center justify-center h-[60vh] text-center p-8">
+        <h1 className="text-xl font-bold mb-2">Access Restricted</h1>
+        <p className="text-sm text-muted-foreground">
+          You are not authorized to view CloudBaud corporate Finance data.
+        </p>
+      </div>
+    );
+  }
+
   const isIndiaWorkspace = /(^|[-_])(india|bharat|in|pvt|llp)($|[-_])/i.test(activeWorkspace);
   const isSynolicInMount = pathname.includes('/synolic-in');
   const forceIndiaBooks = isIndiaWorkspace || isSynolicInMount;

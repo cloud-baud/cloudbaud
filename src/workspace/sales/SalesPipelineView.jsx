@@ -118,9 +118,9 @@ const STAGES = [
     id: 'proof',
     label: 'Proof',
     icon: ShieldCheck,
-    color: 'from-cyan-500 to-teal-500',
-    lightColor: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30',
-    accent: '#06b6d4',
+    color: 'from-violet-500 to-purple-600',
+    lightColor: 'bg-violet-500/10 text-violet-400 border-violet-500/30',
+    accent: '#7c3aed',
     shortDesc: 'Validate & handle objections',
     description:
       'Provide validated evidence — case studies, pilot programs, testimonials — to de-risk the purchase and overcome objections.',

@@ -36,7 +36,7 @@ export default function CoverLetterDocument({
       >
         <div
           className={`rounded-xl transition-all ${
-            activeSection === 'picture' ? 'ring-2 ring-cyan-400/70 bg-white/[0.04] p-2 -mx-2 mb-3' : ''
+            activeSection === 'picture' ? 'ring-2 ring-violet-400/70 bg-white/[0.04] p-2 -mx-2 mb-3' : ''
           }`}
         >
           {p.avatar_url && (
@@ -75,7 +75,7 @@ export default function CoverLetterDocument({
 
         <div
           className={`rounded-xl transition-all ${
-            activeSection === 'contacts' ? 'ring-2 ring-cyan-400/70 bg-white/[0.04] p-2.5 -mx-2.5' : ''
+            activeSection === 'contacts' ? 'ring-2 ring-violet-400/70 bg-white/[0.04] p-2.5 -mx-2.5' : ''
           }`}
         >
           <div
@@ -170,7 +170,7 @@ export default function CoverLetterDocument({
               ? 'sm:rounded-tl-[34px] px-5 sm:px-8 py-6 sm:py-7 text-[13px] leading-relaxed'
               : 'sm:rounded-tl-[40px] px-5 sm:px-10 py-6 sm:py-9 text-[13.5px] leading-[1.7]'
           } text-[#4b5563] flex flex-col transition-all ${
-            activeSection === 'body' ? 'ring-2 ring-inset ring-cyan-400/50' : ''
+            activeSection === 'body' ? 'ring-2 ring-inset ring-violet-400/50' : ''
           }`}
         >
           <div className="text-[#6b7280] text-[12px] mb-1.5">{dateLabel}</div>

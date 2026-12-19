@@ -184,5 +184,84 @@ export const assessmentConfigs = {
                 ]
             }
         ]
+    },
+    'platforms-engineering': {
+        id: 'platforms-engineering',
+        title: 'Platforms Engineering & Cloud Readiness Assessment',
+        description: 'Benchmark your Azure/AWS landing zones, Kubernetes clusters, Terraform/Bicep IaC, CI/CD pipelines, and Cloud FinOps maturity.',
+        steps: [
+            {
+                id: 'cloud_foundation',
+                title: 'Cloud & Infrastructure Footprint',
+                description: 'Assess your current cloud architecture, IaC tooling, and container orchestration.',
+                icon: 'Cloud',
+                fields: [
+                    { id: 'primary_cloud', label: 'Primary Cloud Environment', type: 'radio-group', options: ['Microsoft Azure', 'AWS', 'Google Cloud', 'Multi-Cloud / Hybrid', 'On-Premise'] },
+                    { id: 'iac_tooling', label: 'Infrastructure as Code & Automation', type: 'checkbox-group', options: ['Terraform / OpenTofu', 'Azure Bicep', 'Kubernetes (AKS / EKS)', 'GitHub Actions / Azure DevOps', 'Manual / ClickOps'] }
+                ]
+            },
+            {
+                id: 'platform_goals',
+                title: 'Reliability & FinOps Goals',
+                description: 'Identify your top platform engineering priorities.',
+                icon: 'Target',
+                fields: [
+                    { id: 'priorities', label: 'Top Platform Priorities', type: 'checkbox-group', options: ['Azure / AWS Landing Zones', 'Kubernetes & Autoscaling', 'OIDC CI/CD & GitOps', 'OpenTelemetry Observability', 'Cloud FinOps Cost Reduction'] }
+                ]
+            }
+        ]
+    },
+    'app-development': {
+        id: 'app-development',
+        title: 'App Development (Web & Mobile) Discovery',
+        description: 'Plan the architecture for your next full-stack web application, cloud API layer, and native or cross-platform mobile experience.',
+        steps: [
+            {
+                id: 'scope',
+                title: 'Web & Mobile Scope',
+                description: 'Define your target client surfaces and user base.',
+                icon: 'Code',
+                fields: [
+                    { id: 'platforms', label: 'Target Platforms', type: 'checkbox-group', options: ['Web (React / Next.js)', 'iOS Native (Swift)', 'Android Native (Kotlin)', 'Cross-Platform (React Native / Flutter / MAUI)', 'REST / GraphQL APIs'] },
+                    { id: 'user_base', label: 'Target Audience', type: 'radio-group', options: ['Internal Employees (B2E)', 'Business Clients (B2B SaaS)', 'Consumers (B2C)', 'New Product MVP'] }
+                ]
+            },
+            {
+                id: 'integrations',
+                title: 'Backend & Mobile Capabilities',
+                description: 'Align your application with existing systems and mobile workflows.',
+                icon: 'Smartphone',
+                fields: [
+                    { id: 'capabilities', label: 'Required Capabilities', type: 'checkbox-group', options: ['Entra ID / OAuth2 SSO', 'Offline-First Mobile Sync', 'Push Notifications', 'Payment / Billing Integration', 'AI Copilot / RAG Integration'] },
+                    { id: 'notes', label: 'Key Integrations or Legacy Systems', type: 'textarea', placeholder: 'e.g., Salesforce, SAP, Stripe, PostgreSQL, existing mobile apps...' }
+                ]
+            }
+        ]
+    },
+    'cybersecurity': {
+        id: 'cybersecurity',
+        title: 'Cybersecurity & Zero-Trust Posture Assessment',
+        description: 'Evaluate your identity federation, cloud security posture (CSPM), SIEM/SOC monitoring, DevSecOps pipeline, and compliance readiness.',
+        steps: [
+            {
+                id: 'security_posture',
+                title: 'Security & Identity Posture',
+                description: 'Review your current identity, network, and cloud security controls.',
+                icon: 'Shield',
+                fields: [
+                    { id: 'compliance_frameworks', label: 'Target Compliance Frameworks', type: 'checkbox-group', options: ['SOC 2 Type II', 'HIPAA', 'PCI-DSS', 'NIST CSF / CIS', 'FedRAMP / StateRAMP'] },
+                    { id: 'iam_maturity', label: 'Identity & Access Maturity', type: 'radio-group', options: ['Zero Trust (Entra ID + MFA + Conditional Access)', 'Partial SSO / Mixed Passwords', 'Legacy Active Directory / VPN', 'Starting Security Modernization'] }
+                ]
+            },
+            {
+                id: 'secops_goals',
+                title: 'Threat Detection & DevSecOps',
+                description: 'Pinpoint the security capabilities you need next.',
+                icon: 'Lock',
+                fields: [
+                    { id: 'focus_areas', label: 'Priority Initiatives', type: 'checkbox-group', options: ['Microsoft Sentinel SIEM / SOC', 'Defender for Cloud / CSPM', 'DevSecOps SAST / SBOM / Secrets Scanning', 'Zero-Trust Network & WAF', 'Automated Audit Evidence'] }
+                ]
+            }
+        ]
     }
 };

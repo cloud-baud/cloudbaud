@@ -55,7 +55,7 @@ export const SYSTEM_ROLES = [
     {
         id: 'auditor',
         name: 'Compliance Auditor',
-        badgeColor: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30',
+        badgeColor: 'bg-violet-500/10 text-violet-400 border-violet-500/30',
         description: 'Read-only access across all logs, legal patents, NDAs, and CMDB inventory for compliance.',
         level: 30,
         isSystem: false

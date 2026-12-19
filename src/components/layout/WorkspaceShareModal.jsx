@@ -29,6 +29,29 @@ const ROLE_OPTIONS = [
   { value: 'admin', label: 'Admin' },
 ];
 
+const FINANCE_ROLE_OPTIONS = [
+  { value: 'spouse_cofiler', label: 'Spouse / Co-Filer (Full Finance & Taxes: View & Edit)' },
+];
+
+const FINANCE_ROLE_VALUES = new Set(['spouse_cofiler', 'cpa_external', 'accountant', 'finance_admin', 'cfo']);
+
+function formatRoleLabel(role) {
+  const r = String(role || '').trim().toLowerCase();
+  if (r === 'spouse_cofiler') return 'Spouse / Co-Filer';
+  if (r === 'cpa_external') return 'External CPA';
+  if (r === 'finance_admin') return 'Finance Admin';
+  if (r === 'accountant') return 'Accountant';
+  if (r === 'cfo') return 'CFO';
+  if (r === 'app_admin' || r === 'app_owner') return 'App Admin';
+  if (r === 'sys_admin' || r === 'sysadmin') return 'Sys Admin';
+  if (!r) return 'Member';
+  return r
+    .split(/[_-]+/)
+    .filter(Boolean)
+    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
+    .join(' ');
+}
+
 function initialsOf(nameOrEmail) {
   const s = String(nameOrEmail || '').trim();
   if (!s) return '?';
@@ -48,11 +71,18 @@ function formatShortDateTime(iso) {
   }
 }
 
+import { useAuth } from '@/shared/contexts/AuthContext';
+
+const SHARE_APP_ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
+
 export default function WorkspaceShareModal({
   isOpen,
   onClose,
   activeWorkspaceSlug = null,
+  activeSection = null,
 }) {
+  const { user } = useAuth();
+  const isAdmin = Array.isArray(user?.roles) && user.roles.some((r) => SHARE_APP_ADMIN_ROLES.has(String(r || '').toLowerCase()));
   const [workspaces, setWorkspaces] = useState([]);
   const [selectedWs, setSelectedWs] = useState(activeWorkspaceSlug || '');
   const [loadingWorkspaces, setLoadingWorkspaces] = useState(false);
@@ -91,7 +121,9 @@ export default function WorkspaceShareModal({
 
     Promise.all([
       listSpokeEntities('workspace', { limit: 100 }).catch(() => []),
-      listSpokeEntities('job_application', { publicRead: true, limit: 50 }).catch(() => []),
+      isAdmin
+        ? listSpokeEntities('job_application', { publicRead: false, limit: 50 }).catch(() => [])
+        : Promise.resolve([]),
     ])
       .then(([wsRows, jobRows]) => {
         if (!alive) return;
@@ -115,9 +147,19 @@ export default function WorkspaceShareModal({
           });
         }
         const list = Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+        if (isAdmin) {
+          list.unshift({
+            slug: 'finance',
+            name: 'Finance (Direct L1 Access)',
+            kind: 'finance_l1',
+          });
+        }
         setWorkspaces(list);
 
-        const preferred = String(activeWorkspaceSlug || '').trim().toLowerCase();
+        const preferred =
+          activeSection === 'finance' && !activeWorkspaceSlug
+            ? 'finance'
+            : String(activeWorkspaceSlug || '').trim().toLowerCase();
         setSelectedWs((prev) => {
           if (preferred && list.some((w) => w.slug === preferred)) return preferred;
           if (prev && list.some((w) => w.slug === prev)) return prev;
@@ -131,7 +173,18 @@ export default function WorkspaceShareModal({
     return () => {
       alive = false;
     };
-  }, [isOpen, activeWorkspaceSlug]);
+  }, [isOpen, activeWorkspaceSlug, activeSection, isAdmin]);
+
+  const isFinanceDirectMode = selectedWs === 'finance';
+  const activeRoleOptions = isFinanceDirectMode ? FINANCE_ROLE_OPTIONS : ROLE_OPTIONS;
+
+  useEffect(() => {
+    if (isFinanceDirectMode) {
+      setRole((prev) => (FINANCE_ROLE_OPTIONS.some((r) => r.value === prev) ? prev : 'spouse_cofiler'));
+    } else {
+      setRole((prev) => (FINANCE_ROLE_VALUES.has(prev) ? 'member' : prev));
+    }
+  }, [isFinanceDirectMode]);
 
   const loadMembers = useCallback(
     async (wsSlug) => {
@@ -361,13 +414,18 @@ export default function WorkspaceShareModal({
           workspace_slug: selectedWs,
           invite_id: member.invite_id || undefined,
           email: member.email || undefined,
+          ...(isFinanceDirectMode && member.role ? { role: member.role } : {}),
         }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || json.ok === false) {
         throw new Error(json.error || 'Failed to revoke invitation');
       }
-      toast.success(`Invitation revoked for ${member.email || member.name}`);
+      toast.success(
+        isFinanceDirectMode && member.invite_status === 'accepted'
+          ? `Finance access revoked for ${member.email || member.name}`
+          : `Invitation revoked for ${member.email || member.name}`
+      );
       setConfirmRevokeKey('');
       await loadMembers(selectedWs);
       notifyMembersChanged(selectedWs);
@@ -418,38 +476,53 @@ export default function WorkspaceShareModal({
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-semibold truncate">Share &amp; Invite Members</h2>
               <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-                Invite collaborators and track who has accepted access
+                {isFinanceDirectMode
+                  ? 'Invite collaborators directly to Finance L1 (no separate workspace; hides Home, Engineering, Sales & Ops)'
+                  : 'Invite collaborators and track who has accepted access'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <select
-              aria-label="Select workspace"
-              value={selectedWs}
-              disabled={loadingWorkspaces || workspaces.length === 0}
-              onChange={(e) => {
-                setSelectedWs(e.target.value);
-                setCreatedBanner(null);
-                setConfirmRevokeKey('');
-              }}
-              className="h-8 max-w-[220px] rounded-lg border px-2.5 text-xs font-medium focus:outline-none cursor-pointer"
-              style={{
-                backgroundColor: 'var(--bg-primary)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              {workspaces.length === 0 ? (
-                <option value="">No workspaces found</option>
-              ) : (
-                workspaces.map((w) => (
-                  <option key={w.slug} value={w.slug}>
-                    {w.name}
-                  </option>
-                ))
-              )}
-            </select>
+            {isAdmin && workspaces.length > 1 ? (
+              <select
+                aria-label="Select workspace"
+                value={selectedWs}
+                disabled={loadingWorkspaces || workspaces.length === 0}
+                onChange={(e) => {
+                  setSelectedWs(e.target.value);
+                  setCreatedBanner(null);
+                  setConfirmRevokeKey('');
+                }}
+                className="h-8 max-w-[220px] rounded-lg border px-2.5 text-xs font-medium focus:outline-none cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--bg-primary)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                {workspaces.length === 0 ? (
+                  <option value="">No workspaces found</option>
+                ) : (
+                  workspaces.map((w) => (
+                    <option key={w.slug} value={w.slug}>
+                      {w.name}
+                    </option>
+                  ))
+                )}
+              </select>
+            ) : selectedWs ? (
+              <div
+                className="h-8 max-w-[220px] rounded-lg border px-2.5 flex items-center text-xs font-medium truncate"
+                style={{
+                  backgroundColor: 'var(--bg-primary)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text-primary)',
+                }}
+              >
+                {workspaces.find((w) => w.slug === selectedWs)?.name || selectedWs}
+              </div>
+            ) : null}
 
             <button
               type="button"
@@ -546,7 +619,7 @@ export default function WorkspaceShareModal({
                       color: 'var(--text-primary)',
                     }}
                   >
-                    {ROLE_OPTIONS.map((r) => (
+                    {activeRoleOptions.map((r) => (
                       <option key={r.value} value={r.value}>
                         {r.label}
                       </option>
@@ -812,14 +885,14 @@ export default function WorkspaceShareModal({
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-xs sm:text-sm font-semibold truncate">{member.name}</span>
                           <span
-                            className="px-1.5 py-0.5 rounded text-[10px] font-medium capitalize border"
+                            className="px-1.5 py-0.5 rounded text-[10px] font-medium border"
                             style={{
                               backgroundColor: 'var(--bg-secondary)',
                               borderColor: 'var(--border)',
                               color: 'var(--text-secondary)',
                             }}
                           >
-                            {member.role || member.access || 'member'}
+                            {formatRoleLabel(member.role || member.access || 'member')}
                           </span>
                           {statusBadge}
                         </div>
@@ -847,10 +920,10 @@ export default function WorkspaceShareModal({
                       </div>
                     </div>
 
-                    {/* Actions for pending / expired invites */}
-                    {canManage && isPendingOrExpired && (
+                    {/* Actions for pending / expired invites (and active Finance members) */}
+                    {canManage && (isPendingOrExpired || (isFinanceDirectMode && status === 'accepted')) && (
                       <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
-                        {fullInviteUrl && (
+                        {isPendingOrExpired && fullInviteUrl && (
                           <button
                             type="button"
                             onClick={() => void handleCopy(rowKey, fullInviteUrl)}
@@ -875,24 +948,26 @@ export default function WorkspaceShareModal({
                           </button>
                         )}
 
-                        <button
-                          type="button"
-                          disabled={actionBusyId === `resend:${rowKey}`}
-                          onClick={() => void handleResend(member)}
-                          className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border text-[11px] font-medium cursor-pointer hover:opacity-85 disabled:opacity-50"
-                          style={{
-                            backgroundColor: 'var(--bg-secondary)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--text-primary)',
-                          }}
-                        >
-                          {actionBusyId === `resend:${rowKey}` ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <RefreshCw className="w-3 h-3" />
-                          )}
-                          Resend
-                        </button>
+                        {isPendingOrExpired && (
+                          <button
+                            type="button"
+                            disabled={actionBusyId === `resend:${rowKey}`}
+                            onClick={() => void handleResend(member)}
+                            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-md border text-[11px] font-medium cursor-pointer hover:opacity-85 disabled:opacity-50"
+                            style={{
+                              backgroundColor: 'var(--bg-secondary)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-primary)',
+                            }}
+                          >
+                            {actionBusyId === `resend:${rowKey}` ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <RefreshCw className="w-3 h-3" />
+                            )}
+                            Resend
+                          </button>
+                        )}
 
                         {confirmingRevoke ? (
                           <div className="flex items-center gap-1">
@@ -927,7 +1002,7 @@ export default function WorkspaceShareModal({
                             onClick={() => setConfirmRevokeKey(rowKey)}
                             className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium cursor-pointer hover:opacity-85"
                             style={{ color: 'var(--status-error)' }}
-                            title="Revoke invitation"
+                            title={status === 'accepted' ? 'Revoke Finance access' : 'Revoke invitation'}
                           >
                             <Trash2 className="w-3 h-3" />
                             Revoke

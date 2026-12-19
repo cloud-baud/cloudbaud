@@ -69,7 +69,7 @@ export default function InvitePage() {
       <div className="min-h-screen flex items-center justify-center bg-[#0b0f19] text-white">
         <div className="max-w-md w-full p-8 rounded-xl border border-white/10 bg-black/50 text-center">
           <div className="animate-pulse">
-            <div className="h-2 w-24 bg-cyan-400/30 rounded mx-auto mb-6"></div>
+            <div className="h-2 w-24 bg-violet-400/30 rounded mx-auto mb-6"></div>
             <h2 className="text-xl font-bold mb-2">Validating Secure Invite...</h2>
             <p className="text-sm text-slate-400 font-mono break-all">{token?.slice(0, 16)}...</p>
           </div>
@@ -98,8 +98,8 @@ export default function InvitePage() {
     <div className="min-h-screen flex items-center justify-center bg-[#0b0f19] text-white p-6">
       <div className="max-w-lg w-full p-8 rounded-2xl border border-white/10 bg-black shadow-2xl">
         <div className="mb-6">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-400/10 border border-cyan-400/20 text-cyan-400 text-xs font-mono mb-4">
-            <span className="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span>
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-violet-500/15 border border-violet-400/30 text-violet-300 text-xs font-mono mb-4">
+            <span className="w-2 h-2 rounded-full bg-violet-400 animate-pulse"></span>
             SECURE CPA ACCESS
           </div>
           <h1 className="text-2xl font-bold">Welcome to CloudBaud Finance</h1>
@@ -116,7 +116,7 @@ export default function InvitePage() {
 
         <button
           onClick={handleContinue}
-          className="w-full mt-6 py-3 rounded-full bg-cyan-400 text-black font-bold hover:bg-cyan-300 transition"
+          className="w-full mt-6 py-3 rounded-full bg-[#6d28d9] text-white font-bold hover:bg-[#5b21b6] transition"
         >
           Continue to Taxes — 2022 →
         </button>

@@ -16,13 +16,25 @@ export function getViewAs() {
       role: parsed.role.trim().toLowerCase(),
       workspace: parsed.workspace ? String(parsed.workspace).trim().toLowerCase() : null,
       workspaceName: parsed.workspaceName ? String(parsed.workspaceName).trim() : null,
+      personId: parsed.personId ? String(parsed.personId).trim() : null,
+      personName: parsed.personName ? String(parsed.personName).trim() : null,
+      personEmail: parsed.personEmail ? String(parsed.personEmail).trim() : null,
+      personStatus: parsed.personStatus ? String(parsed.personStatus).trim().toLowerCase() : null,
     };
   } catch {
     return null;
   }
 }
 
-export function setViewAs({ role, workspace = null, workspaceName = null }) {
+export function setViewAs({
+  role,
+  workspace = null,
+  workspaceName = null,
+  personId = null,
+  personName = null,
+  personEmail = null,
+  personStatus = null,
+}) {
   if (typeof window === 'undefined') return null;
   const cleanRole = String(role || '').trim().toLowerCase();
   if (!cleanRole) return clearViewAs();
@@ -30,6 +42,10 @@ export function setViewAs({ role, workspace = null, workspaceName = null }) {
     role: cleanRole,
     workspace: workspace ? String(workspace).trim().toLowerCase() : null,
     workspaceName: workspaceName ? String(workspaceName).trim() : null,
+    personId: personId ? String(personId).trim() : null,
+    personName: personName ? String(personName).trim() : null,
+    personEmail: personEmail ? String(personEmail).trim() : null,
+    personStatus: personStatus ? String(personStatus).trim().toLowerCase() : null,
   };
   try {
     window.sessionStorage.setItem(VIEW_AS_STORAGE_KEY, JSON.stringify(next));
@@ -55,5 +71,7 @@ export function getViewAsHeaders() {
   return {
     'X-Synolic-View-As-Role': va.role,
     ...(va.workspace ? { 'X-Synolic-View-As-Workspace': va.workspace } : {}),
+    ...(va.personEmail ? { 'X-Synolic-View-As-Email': va.personEmail } : {}),
+    ...(va.personName ? { 'X-Synolic-View-As-Name': va.personName } : {}),
   };
 }

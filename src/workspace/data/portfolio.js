@@ -4,7 +4,7 @@ export const portfolioProjects = [
         id: 'finance-risk-modeling',
         title: 'Algorithmic Risk Analytics Platform',
         client: 'FinTech Demo',
-        categories: ['Data & Analytics', 'AI & Engineering', 'Finance'],
+        categories: ['Data Engineering', 'Data & Analytics', 'AI & Engineering', 'Finance'],
         tags: ['Microsoft Fabric', 'Databricks', 'PySpark', 'Power BI'],
         industry: 'Finance',
         image: '/portfolio/finance-dashboard.png',
@@ -42,7 +42,7 @@ export const portfolioProjects = [
         id: 'healthcare-data-lake',
         title: 'Secure HIPAA-Compliant Data Lake',
         client: 'HealthCare Demo',
-        categories: ['Cloud Platform', 'Security & Compliance', 'Data & Analytics', 'Healthcare'],
+        categories: ['Platforms Engineering', 'Cybersecurity', 'Data Engineering', 'Cloud Platform', 'Security & Compliance', 'Data & Analytics', 'Healthcare'],
         tags: ['Azure', 'Terraform', 'Security', 'Compliance'],
         industry: 'Healthcare',
         image: '/portfolio/healthcare-architecture.png',
@@ -80,7 +80,7 @@ export const portfolioProjects = [
         id: 'supply-chain-iot',
         title: 'Global Supply Chain Control Tower',
         client: 'Logistics Demo',
-        categories: ['App Innovation', 'Data & Analytics', 'Supply Chain'],
+        categories: ['App Development', 'Data Engineering', 'App Innovation', 'Data & Analytics', 'Supply Chain'],
         tags: ['IoT Hub', 'Stream Analytics', 'Cosmos DB', 'React'],
         industry: 'Supply Chain',
         image: '/portfolio/supply-chain-map.png',
@@ -118,7 +118,7 @@ export const portfolioProjects = [
         id: 'public-sector-transparency',
         title: 'State Budget Transparency Portal',
         client: 'GovTech Demo',
-        categories: ['Data & Analytics', 'App Innovation', 'Public Sector'],
+        categories: ['Data Engineering', 'App Development', 'Data & Analytics', 'App Innovation', 'Public Sector'],
         tags: ['Power BI', 'Fabric', 'Open Data', 'Accessibility'],
         industry: 'Public Sector',
         image: '/portfolio/gov-portal.png',
@@ -156,7 +156,7 @@ export const portfolioProjects = [
         id: 'education-lms-scale',
         title: 'Hyper-Scale LMS Infrastructure',
         client: 'EdTech Demo',
-        categories: ['Cloud Platform', 'DevOps & Automation', 'Education'],
+        categories: ['Platforms Engineering', 'Cloud Platform', 'DevOps & Automation', 'Education'],
         tags: ['Kubernetes', 'AKS', 'Redis', 'Microservices'],
         industry: 'Education',
         image: '/portfolio/edtech-infra.png',
@@ -194,9 +194,9 @@ export const portfolioProjects = [
         id: 'ecommerce-personalization',
         title: 'Real-time Personalization Engine',
         client: 'Retail Demo',
-        categories: ['AI & Engineering', 'Data & Analytics', 'E-commerce'],
-        tags: ['Databricks', 'MLflow', 'Redis', 'API'],
-        industry: 'E-commerce',
+        categories: ['Data Engineering', 'App Development', 'AI & Engineering', 'Data & Analytics', 'eCommerce'],
+        tags: ['Databricks', 'MLflow', 'Redis', 'API', 'Mobile'],
+        industry: 'eCommerce',
         image: '/portfolio/retail-rec.png',
         description: 'Machine learning API delivering sub-50ms personalized product recommendations based on user behavior.',
         challenge: 'E-commerce retailer needed to increase conversion rates by showing relevant products to users in real-time, replacing static rules-based recommendations.',
@@ -225,11 +225,86 @@ export const portfolioProjects = [
                 { name: 'train_model.py', lang: 'python', code: `with mlflow.start_run():\n    als = ALS(userCol="user", itemCol="item", ratingCol="rating")\n    model = als.fit(training_df)\n    mlflow.spark.log_model(model, "als-model")` }
             ]
         }
+    },
+    // MARKETING: Attribution & Campaign Lakehouse
+    {
+        id: 'marketing-attribution-lakehouse',
+        title: 'Omnichannel Marketing Attribution Lakehouse',
+        client: 'Growth & Martech Demo',
+        categories: ['Data Engineering', 'App Development', 'Data & Analytics', 'Marketing'],
+        tags: ['Snowflake', 'dbt', 'Kafka', 'React', 'Purview'],
+        industry: 'Marketing',
+        image: '/portfolio/finops-dashboard.png',
+        description: 'Near real-time multi-touch attribution and audience segmentation platform uniting ad-network, CRM, and web telemetry with automated PII tokenization.',
+        challenge: 'Fragmented exports across 9 ad platforms and CRM systems delayed campaign ROI visibility by 5 days and risked exposing raw customer PII.',
+        solution: 'Engineered an incremental Event Hubs + Snowflake + dbt Medallion pipeline with deterministic PII masking and a React campaign analytics portal.',
+        results: [
+            'Attribution latency reduced from 5 days to 15 minutes',
+            '100% automated PII masking across analytics sandboxes',
+            '22% lift in cross-channel ROAS visibility',
+            'Self-service executive campaign portal'
+        ],
+        technologies: ['Snowflake', 'dbt', 'Kafka / Event Hubs', 'React', 'Microsoft Purview'],
+        duration: '3 months',
+        year: '2026',
+        architecture: {
+            summary: 'Streaming event ingestion into Snowflake Medallion tables with automated PII tokenization and React telemetry.',
+            components: [
+                { name: 'Event Mesh', desc: 'Kafka / Event Hubs capturing web, mobile, and ad-webhook conversion events.' },
+                { name: 'Snowflake & dbt', desc: 'Incremental multi-touch attribution models with deterministic PII masking.' },
+                { name: 'Campaign Portal', desc: 'Role-scoped React dashboard surfacing live cohort and channel performance.' }
+            ]
+        },
+        implementation: {
+            files: [
+                { name: 'attribution_model.sql', lang: 'sql', code: `SELECT channel, SUM(attributed_revenue) AS revenue\nFROM gold.fct_touchpoints\nWHERE event_date >= CURRENT_DATE - 30\nGROUP BY 1 ORDER BY 2 DESC;` }
+            ]
+        }
+    },
+
+    // IT: Zero-Trust Cloud SOC & Operations Platform
+    {
+        id: 'it-zero-trust-soc',
+        title: 'Zero-Trust Cloud SOC & IT Operations Platform',
+        client: 'Enterprise IT Demo',
+        categories: ['Cybersecurity', 'Platforms Engineering', 'Security & Compliance', 'IT'],
+        tags: ['Entra ID', 'Microsoft Sentinel', 'Terraform', 'AKS', 'DevSecOps'],
+        industry: 'IT',
+        image: '/portfolio/finops-dashboard.png',
+        description: 'Unified Zero Trust identity federation, Sentinel SIEM/SOAR threat automation, and Terraform landing zone governance for multi-tenant SaaS operations.',
+        challenge: 'Manual cloud account provisioning and disconnected security logs slowed threat detection and delayed enterprise security reviews.',
+        solution: 'Standardized air-gapped Azure landing zones with Terraform OIDC, Microsoft Sentinel KQL analytics rules, and automated Trivy/Checkov DevSecOps gates.',
+        results: [
+            'New tenant environment provisioning cut from 2 weeks to 20 minutes',
+            '< 5 minute mean time to detect anomalous identity activity',
+            'Zero critical/high CVEs in production containers',
+            '38% reduction in monthly cloud compute spend'
+        ],
+        technologies: ['Microsoft Sentinel', 'Entra ID OIDC', 'Terraform', 'Azure AKS', 'Key Vault', 'Trivy'],
+        duration: '4 months',
+        year: '2026',
+        architecture: {
+            summary: 'Zero Trust identity and Sentinel SIEM telemetry layered across Terraform-managed Hub-Spoke landing zones.',
+            components: [
+                { name: 'Entra ID Federation', desc: 'OAuth 2.0 / PKCE SSO with Conditional Access and just-in-time PIM.' },
+                { name: 'Sentinel SIEM & SOAR', desc: 'KQL analytics rules correlating sign-in, firewall, and Kubernetes audit logs.' },
+                { name: 'DevSecOps Pipeline', desc: 'Keyless OIDC GitHub Actions enforcing Checkov IaC and Trivy container scans.' }
+            ]
+        },
+        implementation: {
+            files: [
+                { name: 'sentinel_rule.kql', lang: 'kql', code: `SigninLogs\n| where TimeGenerated > ago(1h) and RiskLevelDuringSignIn in ("high", "medium")\n| summarize Attempts = count() by UserPrincipalName, IPAddress` }
+            ]
+        }
     }
 ];
 
 export const categories = [
     'All Projects',
+    'Platforms Engineering',
+    'Data Engineering',
+    'App Development',
+    'Cybersecurity',
     'Data & Analytics',
     'AI & Engineering',
     'Cloud Platform',
@@ -239,10 +314,10 @@ export const categories = [
 ];
 
 export const industries = [
-    'Finance',
-    'Healthcare',
-    'Supply Chain',
+    'eCommerce',
     'Public Sector',
-    'Education',
-    'E-commerce'
+    'Marketing',
+    'IT',
+    'Healthcare',
+    'Finance'
 ];

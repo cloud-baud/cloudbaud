@@ -270,7 +270,7 @@ const AboutPage = () => {
           <Button
             asChild
             size="lg"
-            className="bg-brand-blue hover:bg-brand-blue/90 text-black font-semibold px-8 py-3 rounded-full shadow-lg shadow-brand-blue/20"
+            className="bg-brand-blue hover:bg-brand-blue/90 text-white font-semibold px-8 py-3 rounded-full shadow-lg shadow-brand-blue/25"
           >
             <Link to="/contact">
               Get in Touch

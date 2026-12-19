@@ -20,21 +20,43 @@ function withBusinessSlug(record) {
 
 const byName = (a, b) => String(a.name || '').localeCompare(String(b.name || ''));
 const byOrder = (a, b) => (Number(a.order_index ?? a.display_order ?? 0) - Number(b.order_index ?? b.display_order ?? 0));
+const byIndustryOrder = (a, b) => {
+  const oa = a.order_index ?? a.display_order;
+  const ob = b.order_index ?? b.display_order;
+  if (oa !== undefined && oa !== null && ob !== undefined && ob !== null && Number(oa) !== Number(ob)) {
+    return Number(oa) - Number(ob);
+  }
+  return byName(a, b);
+};
+
+const INDUSTRY_SLUG_ALIASES = {
+  technology: 'it',
+  'financial-services': 'finance',
+  retail: 'ecommerce',
+};
 
 export async function listIndustries() {
   const rows = await listSpokeEntities('industry', { publicRead: true, limit: 500 });
   return rows
     .filter((r) => r.is_active && r._raw?.data?.is_active !== false)
     .map(withBusinessSlug)
-    .sort(byName);
+    .sort(byIndustryOrder);
 }
 
 export async function getIndustryBySlug(slug) {
   if (!slug) return null;
-  let rows = await listSpokeEntities('industry', { publicRead: true, filters: { slug }, limit: 1 });
-  if (!rows.length) rows = await listSpokeEntities('industry', { publicRead: true, slug: `ind-${slug}`, limit: 1 });
-  const row = rows.find((r) => r.is_active && r._raw?.data?.is_active !== false);
-  return row ? withBusinessSlug(row) : null;
+  const normalized = String(slug).trim().toLowerCase();
+  const candidates = [normalized];
+  if (INDUSTRY_SLUG_ALIASES[normalized]) {
+    candidates.push(INDUSTRY_SLUG_ALIASES[normalized]);
+  }
+  for (const cand of candidates) {
+    let rows = await listSpokeEntities('industry', { publicRead: true, filters: { slug: cand }, limit: 1 });
+    if (!rows.length) rows = await listSpokeEntities('industry', { publicRead: true, slug: `ind-${cand}`, limit: 1 });
+    const row = rows.find((r) => r.is_active && r._raw?.data?.is_active !== false);
+    if (row) return withBusinessSlug(row);
+  }
+  return null;
 }
 
 export async function listPortalNavItems() {

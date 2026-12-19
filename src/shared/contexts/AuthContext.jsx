@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { supabaseHUB } from '@/shared/lib/supabase'
 import { APP_SLUG } from '@/shared/lib/appConfig'
 import { VIEW_AS_CHANGED_EVENT, clearViewAs, getViewAs, setViewAs } from '@/shared/lib/viewAs'
@@ -30,6 +30,44 @@ function getEnvDevUser() {
 
 const SIGNED_OUT_KEY = 'cb_has_signed_out'
 
+const LEGACY_PROFILE_CACHE_KEYS = [
+  'cbdc_user_avatar_url',
+  'cbdc_user_display_name',
+]
+
+function clearLegacyUnscopedProfileStorage() {
+  if (typeof window === 'undefined') return
+  try {
+    for (const key of LEGACY_PROFILE_CACHE_KEYS) {
+      window.localStorage.removeItem(key)
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+export function clearCachedProfileStorage() {
+  if (typeof window === 'undefined') return
+  try {
+    const keysToRemove = new Set([
+      ...LEGACY_PROFILE_CACHE_KEYS,
+      'cbdc_user_anon_avatar_url',
+      'cbdc_user_anon_display_name',
+    ])
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i)
+      if (key && /^cbdc_user_.*_(avatar_url|display_name)$/.test(key)) {
+        keysToRemove.add(key)
+      }
+    }
+    for (const key of keysToRemove) {
+      window.localStorage.removeItem(key)
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
 function normalizeRoles(rawRoles) {
   return Array.isArray(rawRoles)
     ? rawRoles.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean)
@@ -50,6 +88,7 @@ export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(null)
   const [session, setSession] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [rolesLoading, setRolesLoading] = useState(false)
   const [viewAs, setViewAsState] = useState(() => getViewAs())
   const refreshedBloatedTokenRef = useRef(false)
 
@@ -89,13 +128,31 @@ export const AuthProvider = ({ children }) => {
     }
   }
 
-  const startViewAs = ({ role, workspace = null, workspaceName = null }) => {
-    const next = setViewAs({ role, workspace, workspaceName })
+  const startViewAs = ({
+    role,
+    workspace = null,
+    workspaceName = null,
+    personId = null,
+    personName = null,
+    personEmail = null,
+    personStatus = null,
+  }) => {
+    const next = setViewAs({
+      role,
+      workspace,
+      workspaceName,
+      personId,
+      personName,
+      personEmail,
+      personStatus,
+    })
     setViewAsState(next)
     if (next) {
       void recordViewAsAudit('auth.view_as.started', {
         impersonated_role: next.role,
         impersonated_workspace: next.workspace,
+        ...(next.personEmail ? { impersonated_person_email: next.personEmail } : {}),
+        ...(next.personStatus ? { impersonated_person_status: next.personStatus } : {}),
         real_roles: user?.roles || [],
       })
     }
@@ -128,6 +185,7 @@ export const AuthProvider = ({ children }) => {
         maybeRefreshBloatedSession(nextSession)
         setSession(nextSession)
         if (nextSession?.user) {
+          clearLegacyUnscopedProfileStorage()
           setUser((prev) => withBaseRoles(nextSession.user, prev))
         } else {
           setUser(isDevAutoLoginAllowed() ? getEnvDevUser() : null)
@@ -143,11 +201,15 @@ export const AuthProvider = ({ children }) => {
 
     const {
       data: { subscription },
-    } = supabaseHUB.auth.onAuthStateChange((_event, nextSession) => {
+    } = supabaseHUB.auth.onAuthStateChange((event, nextSession) => {
       if (!active) return
       maybeRefreshBloatedSession(nextSession)
       setSession(nextSession)
+      if (event === 'SIGNED_OUT' || !nextSession?.user) {
+        clearCachedProfileStorage()
+      }
       if (nextSession?.user) {
+        clearLegacyUnscopedProfileStorage()
         localStorage.removeItem(SIGNED_OUT_KEY)
         setUser((prev) => withBaseRoles(nextSession.user, prev))
       } else {
@@ -162,10 +224,43 @@ export const AuthProvider = ({ children }) => {
     }
   }, [])
 
+  const refreshRoles = useCallback(async ({ targetUserId = null, targetEmail = null } = {}) => {
+    const uid = targetUserId || session?.user?.id
+    const emailLower = String(targetEmail || session?.user?.email || '').trim().toLowerCase()
+    if (!uid) {
+      setRolesLoading(false)
+      return []
+    }
+    setRolesLoading(true)
+    try {
+      const { data, error } = await supabaseHUB
+        .schema('udm')
+        .rpc('current_roles', { p_app_slug: APP_SLUG })
+      let resolvedRoles = !error && Array.isArray(data) ? normalizeRoles(data) : []
+      if (resolvedRoles.length === 0) {
+        if (emailLower === 'admin@cloudbaud.com' || (APP_SLUG === 'cloudbaud' && emailLower === 'jish.nath@cloudbaud.com')) {
+          resolvedRoles = ['app_admin']
+        } else if (emailLower === 'admin@synolic.tech') {
+          resolvedRoles = ['sys_admin']
+        }
+      }
+      setUser((prev) => (prev && prev.id === uid ? { ...prev, roles: resolvedRoles } : prev))
+      return resolvedRoles
+    } catch {
+      return []
+    } finally {
+      setRolesLoading(false)
+    }
+  }, [session?.user?.id, session?.user?.email])
+
   useEffect(() => {
     const userId = session?.user?.id
-    if (!userId || !session?.access_token) return
+    if (!userId || !session?.access_token) {
+      setRolesLoading(false)
+      return
+    }
     let active = true
+    setRolesLoading(true)
     const timerId = setTimeout(async () => {
       try {
         const { data, error } = await supabaseHUB
@@ -184,14 +279,22 @@ export const AuthProvider = ({ children }) => {
         setUser((prev) => (prev && prev.id === userId ? { ...prev, roles: resolvedRoles } : prev))
       } catch {
         // Graceful fallback when Hub RPC is unreachable
+      } finally {
+        if (active) setRolesLoading(false)
       }
     }, 0)
+
+    const onRolesUpdated = () => {
+      if (active) void refreshRoles({ targetUserId: userId, targetEmail: session?.user?.email })
+    }
+    window.addEventListener('synolic:auth-roles-updated', onRolesUpdated)
 
     return () => {
       active = false
       clearTimeout(timerId)
+      window.removeEventListener('synolic:auth-roles-updated', onRolesUpdated)
     }
-  }, [session?.access_token, session?.user?.id])
+  }, [session?.access_token, session?.user?.id, session?.user?.email, refreshRoles])
 
   // NEW: Helper to clear flag on any sign-in attempt
   const clearDevFlag = () => localStorage.removeItem(SIGNED_OUT_KEY)
@@ -231,6 +334,7 @@ export const AuthProvider = ({ children }) => {
     // Why 2: Immediately clear React state so UI updates
     setUser(null)
     setSession(null)
+    clearCachedProfileStorage()
     // Why 3: Force redirect to /login, otherwise ProtectedRoute in DEV would keep you on /collaboration with no user
     window.location.href = '/login'
     return { error }
@@ -239,7 +343,7 @@ export const AuthProvider = ({ children }) => {
   const effectiveRoles = viewAs?.role ? [viewAs.role] : (user?.roles || [])
 
   return (
-    <AuthContext.Provider value={{ user, session, loading, viewAs, effectiveRoles, startViewAs, stopViewAs, signInWithOtp, signUpWithEmail, signInWithPassword, signOut, supabaseHUB }}>
+    <AuthContext.Provider value={{ user, session, loading, rolesLoading, refreshRoles, viewAs, effectiveRoles, startViewAs, stopViewAs, signInWithOtp, signUpWithEmail, signInWithPassword, signOut, supabaseHUB }}>
       {children}
     </AuthContext.Provider>
   )

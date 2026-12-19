@@ -24,8 +24,13 @@ import {
   Wallet,
 } from 'lucide-react';
 import { formatTimeWithZone } from 'synolic.core/footer';
+import { MobileKpiRing, MobileSnapCarousel, MobileVisualTile } from 'synolic.core/blueprints';
 import { useAuth } from '@/shared/contexts/AuthContext';
-import { detectWorkspaceFromPath } from '@/shared/lib/synolicPrimitives';
+import {
+  detectWorkspaceFromPath,
+  notifyBacklogEpicsUpdated,
+  readAssignablePeople,
+} from '@/shared/lib/synolicPrimitives';
 import {
   listSpokeEntities,
   saveSpokeEntity,
@@ -38,6 +43,35 @@ const MILESTONE_CODES = ['M1', 'M2', 'M3', 'M4', 'M5'];
 const MARKETING_TYPES = ['Blog Post', 'Program Blurb', 'Ad Content', 'Info Session Deck', 'Employer Outreach'];
 const COMPLIANCE_CATEGORIES = ['ETPL / WIOA', 'Quarterly Class Approval', '10-Day ITA SLA', 'FERPA / Student Consent', 'Contract C6951'];
 const LOGISTICS_CATEGORIES = ['Classroom Setup', 'Hours of Operation', 'Student Support', 'Instructor Onboarding', 'Lab Cloud & Accessibility', 'Career & Post-Cert Support'];
+
+function normalizeAssigneeName(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[.,]+/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function resolveMemberOptionKey(item, members) {
+  const rawEmail = String(item?.assignee_email || '').trim().toLowerCase();
+  const rawAssignee = String(item?.assignee || '').trim();
+  const rawLower = rawAssignee.toLowerCase();
+  const normName = normalizeAssigneeName(rawAssignee);
+  if (rawEmail) {
+    const byEmail = members.find((p) => p.email && p.email === rawEmail);
+    if (byEmail) return byEmail.key;
+  }
+  if (rawAssignee) {
+    const byDirect = members.find(
+      (p) =>
+        (p.email && p.email === rawLower) ||
+        normalizeAssigneeName(p.name) === normName
+    );
+    if (byDirect) return byDirect.key;
+    return `custom:${rawAssignee}`;
+  }
+  return '';
+}
 
 function stripMoneyFromSummary(text) {
   return String(text || '')
@@ -91,6 +125,7 @@ export default function ScEducationHub({ mode = 'executive' }) {
   const [complianceItems, setComplianceItems] = useState([]);
   const [logisticsItems, setLogisticsItems] = useState([]);
   const [marketingAssets, setMarketingAssets] = useState([]);
+  const [workspaceMembers, setWorkspaceMembers] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
@@ -176,6 +211,40 @@ export default function ScEducationHub({ mode = 'executive' }) {
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    let alive = true;
+    const loadMembers = () => {
+      void readAssignablePeople({ workspaceSlug }).then((list) => {
+        if (alive) setWorkspaceMembers(Array.isArray(list) ? list : []);
+      });
+    };
+    loadMembers();
+    window.addEventListener('synolic:workspace-members-updated', loadMembers);
+    return () => {
+      alive = false;
+      window.removeEventListener('synolic:workspace-members-updated', loadMembers);
+    };
+  }, [workspaceSlug]);
+
+  const handleAssignScItem = useCallback(
+    async (entityType, item, nextValue) => {
+      let patch;
+      if (!nextValue) {
+        patch = { assignee: null, assignee_email: null };
+      } else if (nextValue.startsWith('custom:')) {
+        patch = { assignee: nextValue.slice(7).trim() || null, assignee_email: null };
+      } else {
+        const person = workspaceMembers.find((p) => p.key === nextValue);
+        if (!person) return;
+        patch = { assignee: person.name || person.email, assignee_email: person.email || null };
+      }
+      await updateSpokeEntity(item.id, entityType, patch);
+      await loadAll();
+      notifyBacklogEpicsUpdated();
+    },
+    [workspaceMembers, loadAll]
+  );
 
   const acceptedCount = useMemo(
     () => milestones.filter((m) => m.demo_accepted && m.report_submitted).length,
@@ -364,7 +433,7 @@ export default function ScEducationHub({ mode = 'executive' }) {
                 C6951
               </span>
             </div>
-            <p className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+            <p className="hidden sm:block text-xs truncate" style={{ color: 'var(--text-muted)' }}>
               Seattle Central College Continuing Education ↔ CloudBaud, LLC (UBI 604077179)
               {syncedAt ? ` · synced ${formatTimeWithZone(syncedAt)}` : ''}
             </p>
@@ -396,10 +465,10 @@ export default function ScEducationHub({ mode = 'executive' }) {
           </div>
         )}
 
-        {/* Contract C6951 Status Strip (shown across Executive & Operations) */}
+        {/* Contract C6951 Status Strip (shown across Executive & Operations; desktop on executive) */}
         {(mode === 'executive' || mode === 'operations') && (
           <div
-            className="p-3 rounded border flex flex-wrap items-center justify-between gap-3"
+            className={`${mode === 'executive' ? 'hidden md:flex' : 'flex'} p-3 rounded border flex-wrap items-center justify-between gap-3`}
             style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
           >
             <div className="flex flex-wrap items-center gap-4">
@@ -447,7 +516,165 @@ export default function ScEducationHub({ mode = 'executive' }) {
 
         {/* ── MODE 1: EXECUTIVE DASHBOARD (HOME) ───────────────────────────── */}
         {mode === 'executive' && (
-          <div className="space-y-4">
+          <>
+          {/* Visual-First Mobile SC CE Hub (< 768px) */}
+          <div className="md:hidden space-y-4">
+            {/* 1. Visual Readiness Hero Card */}
+            <div
+              className="rounded-3xl border p-4 space-y-3"
+              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="px-2.5 py-0.5 rounded-full text-[11px] font-bold font-mono"
+                    style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                  >
+                    C6951
+                  </span>
+                  <span
+                    className="px-2.5 py-0.5 rounded-full border text-[11px] font-semibold"
+                    style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  >
+                    Apr 2027
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleToggleNtp()}
+                  className="px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer"
+                  style={
+                    workspace?.notice_to_proceed_status === 'issued'
+                      ? { background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }
+                      : { background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--status-warn)' }
+                  }
+                >
+                  NTP: {workspace?.notice_to_proceed_status === 'issued' ? 'Issued' : 'Pending'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <MobileKpiRing
+                  value={milestones.filter((m) => String(m.status || '').toLowerCase() === 'done' || String(m.status || '').toLowerCase() === 'completed').length || (milestones.length > 0 ? 1 : 0)}
+                  max={Math.max(1, milestones.length || 5)}
+                  centerText={`${milestones.length || 5}`}
+                  label="Milestones"
+                  tone="accent"
+                  size={52}
+                />
+                <MobileKpiRing
+                  value={sprints.filter((s) => String(s.status || '').toLowerCase() === 'active' || String(s.status || '').toLowerCase() === 'completed').length}
+                  max={Math.max(1, sprints.length || 8)}
+                  centerText={`${sprints.length || 0}`}
+                  label="Sprints"
+                  tone="ok"
+                  size={52}
+                />
+                <MobileKpiRing
+                  value={tracks.length || 4}
+                  max={4}
+                  centerText={`${tracks.length || 4}`}
+                  label="Tracks"
+                  tone="warn"
+                  size={52}
+                />
+              </div>
+            </div>
+
+            {/* 2. 2×2 Visual Workspace Tiles */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <Link to={`/collaboration/${workspaceSlug}/home/tasks?assignee=me`} className="block">
+                <MobileVisualTile title="My Tasks" icon={CheckCircle2} badge={`${sprintItems.length}`}>
+                  <ArrowRight className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+                </MobileVisualTile>
+              </Link>
+              <Link to={`/collaboration/${workspaceSlug}/home/backlog`} className="block">
+                <MobileVisualTile title="Project Backlog" icon={Milestone} badge={`${sprints.length || 0}`}>
+                  <ArrowRight className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+                </MobileVisualTile>
+              </Link>
+              <Link to={`/collaboration/${workspaceSlug}/home/it-alignment`} className="block">
+                <MobileVisualTile title="IT Alignment" icon={ShieldCheck} badge={itBrief?.status || 'Review'}>
+                  <ArrowRight className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+                </MobileVisualTile>
+              </Link>
+              <Link to={`/collaboration/${workspaceSlug}/home/classroom-design`} className="block">
+                <MobileVisualTile title="Classroom Design" icon={BookOpen} badge={`${tracks.length || 4}`}>
+                  <ArrowRight className="w-3.5 h-3.5" style={{ color: 'var(--text-muted)' }} />
+                </MobileVisualTile>
+              </Link>
+            </div>
+
+            {/* 3. IT Alignment Visual Status Carousel */}
+            <MobileSnapCarousel
+              title="IT Alignment"
+              ariaLabel="IT alignment tracks"
+              action={
+                <Link
+                  to={`/collaboration/${workspaceSlug}/engineering/program-overview/it-alignment`}
+                  className="text-xs font-semibold inline-flex items-center gap-1"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <span>Open</span>
+                  <ArrowRight className="w-3 h-3" />
+                </Link>
+              }
+            >
+              {[
+                {
+                  key: 'federation',
+                  title: 'Entra ID SSO',
+                  badge: itBrief?.requests?.federation?.status || 'Proposed',
+                  icon: KeyRound,
+                  to: `/collaboration/${workspaceSlug}/engineering/program-overview/it-alignment/federation`,
+                },
+                {
+                  key: 'graph',
+                  title: 'M365 Graph',
+                  badge: itBrief?.requests?.graph?.status || 'Proposed',
+                  icon: Network,
+                  to: `/collaboration/${workspaceSlug}/engineering/program-overview/it-alignment/graph-api`,
+                },
+                {
+                  key: 'azure',
+                  title: 'Azure DevTest',
+                  badge: itBrief?.requests?.azure?.status || 'Proposed',
+                  icon: Cloud,
+                  to: `/collaboration/${workspaceSlug}/engineering/program-overview/it-alignment/azure-devtest`,
+                },
+              ].map((item) => (
+                <Link key={item.key} to={item.to} className="w-[74%] shrink-0 snap-center block">
+                  <MobileVisualTile title={item.title} icon={item.icon} badge={item.badge}>
+                    <ArrowRight className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                  </MobileVisualTile>
+                </Link>
+              ))}
+            </MobileSnapCarousel>
+
+            {/* 4. 4 Training Track Infographic Carousel */}
+            <MobileSnapCarousel title="Training Tracks" ariaLabel="Training tracks">
+              {[
+                { id: 'platforms', title: 'Platforms', image: '/infographic-cloud.png', badge: 'AZ-104', to: `/collaboration/${workspaceSlug}/home/classroom-design` },
+                { id: 'data', title: 'Data & AI', image: '/infographic-database.png', badge: 'DP-700', to: `/collaboration/${workspaceSlug}/home/classroom-design` },
+                { id: 'apps', title: 'Web & Mobile', image: '/infographic-custom-apps.png', badge: 'Full Stack', to: `/collaboration/${workspaceSlug}/home/classroom-design` },
+                { id: 'security', title: 'Cybersecurity', image: '/infographic-cybersecurity.svg', badge: 'SC-500', to: `/collaboration/${workspaceSlug}/home/classroom-design` },
+              ].map((track) => (
+                <Link key={track.id} to={track.to} className="w-[78%] shrink-0 snap-center block">
+                  <MobileVisualTile
+                    title={track.title}
+                    imageSrc={track.image}
+                    imageAlt={`${track.title} infographic`}
+                    badge={track.badge}
+                  >
+                    <ArrowRight className="w-3.5 h-3.5" style={{ color: 'var(--accent)' }} />
+                  </MobileVisualTile>
+                </Link>
+              ))}
+            </MobileSnapCarousel>
+          </div>
+
+          {/* Desktop Executive Dashboard (>= 768px — untouched) */}
+          <div className="hidden md:block space-y-4">
             {/* Primary Featured Section: IT Alignment Briefing */}
             <section
               className="border rounded overflow-hidden"
@@ -755,6 +982,7 @@ export default function ScEducationHub({ mode = 'executive' }) {
               </div>
             )}
           </div>
+          </>
         )}
 
         {/* ── MODE 2: CLASSROOM DESIGN & WED-TUE SPRINT BACKLOG ────────────── */}
@@ -1203,29 +1431,54 @@ export default function ScEducationHub({ mode = 'executive' }) {
                 {complianceItems.length === 0 ? (
                   <div className="px-3 py-4" style={{ color: 'var(--text-muted)' }}>No ETPL or compliance items logged yet.</div>
                 ) : (
-                  complianceItems.map((ci) => (
-                    <div key={ci.id} className="px-3 py-2 flex items-center justify-between gap-2">
+                  complianceItems.map((ci) => {
+                    const ciKey = resolveMemberOptionKey(ci, workspaceMembers);
+                    const ciCustom = ciKey.startsWith('custom:');
+                    return (
+                    <div key={ci.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
-                        <span className="px-1.5 py-0.5 rounded border" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
+                        <span className="px-1.5 py-0.5 rounded border shrink-0" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
                           {ci.category}
                         </span>
                         <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>{ci.title || ci.name}</span>
-                        <span className="font-mono" style={{ color: 'var(--text-muted)' }}>due {ci.due_date}</span>
+                        <span className="font-mono shrink-0" style={{ color: 'var(--text-muted)' }}>due {ci.due_date}</span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await updateSpokeEntity(ci.id, 'c6951_compliance_item', { status: ci.status === 'done' ? 'open' : 'done' });
-                          await loadAll();
-                        }}
-                        className="px-2 py-0.5 rounded border text-xs flex items-center gap-1 cursor-pointer"
-                        style={{ borderColor: 'var(--border)', background: 'var(--bg-elevated)', color: ci.status === 'done' ? 'var(--status-ok)' : 'var(--text-muted)' }}
-                      >
-                        <CheckCircle2 className="w-3 h-3" />
-                        <span>{ci.status === 'done' ? 'Complete' : 'Open'}</span>
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <select
+                          aria-label={`Assign ${ci.title || ci.name}`}
+                          value={ciKey}
+                          onChange={(e) => void handleAssignScItem('c6951_compliance_item', ci, e.target.value)}
+                          className="h-6 px-1.5 rounded border text-xs max-w-[165px] cursor-pointer"
+                          style={{
+                            borderColor: 'var(--border)',
+                            background: 'var(--bg-elevated)',
+                            color: ciKey ? 'var(--text-primary)' : 'var(--text-muted)',
+                          }}
+                        >
+                          <option value="">Unassigned</option>
+                          {workspaceMembers.map((p) => (
+                            <option key={p.key} value={p.key}>
+                              {p.name || p.email}
+                            </option>
+                          ))}
+                          {ciCustom && <option value={ciKey}>{ciKey.slice(7)}</option>}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await updateSpokeEntity(ci.id, 'c6951_compliance_item', { status: ci.status === 'done' ? 'open' : 'done' });
+                            await loadAll();
+                          }}
+                          className="px-2 py-0.5 rounded border text-xs flex items-center gap-1 cursor-pointer"
+                          style={{ borderColor: 'var(--border)', background: 'var(--bg-elevated)', color: ci.status === 'done' ? 'var(--status-ok)' : 'var(--text-muted)' }}
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>{ci.status === 'done' ? 'Complete' : 'Open'}</span>
+                        </button>
+                      </div>
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -1308,7 +1561,10 @@ export default function ScEducationHub({ mode = 'executive' }) {
                     No classroom setup, hours, or support items logged yet.
                   </div>
                 ) : (
-                  logisticsItems.map((li) => (
+                  logisticsItems.map((li) => {
+                    const liKey = resolveMemberOptionKey(li, workspaceMembers);
+                    const liCustom = liKey.startsWith('custom:');
+                    return (
                     <div key={li.id} className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="px-1.5 py-0.5 rounded border shrink-0" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
@@ -1319,20 +1575,42 @@ export default function ScEducationHub({ mode = 'executive' }) {
                           <span className="font-mono" style={{ color: 'var(--text-muted)' }}>· {li.schedule_or_location}</span>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await updateSpokeEntity(li.id, 'c6951_logistics_item', { status: li.status === 'ready' ? 'open' : 'ready' });
-                          await loadAll();
-                        }}
-                        className="px-2 py-0.5 rounded border text-xs flex items-center gap-1 cursor-pointer"
-                        style={{ borderColor: 'var(--border)', background: 'var(--bg-elevated)', color: li.status === 'ready' ? 'var(--status-ok)' : 'var(--text-muted)' }}
-                      >
-                        <CheckCircle2 className="w-3 h-3" />
-                        <span>{li.status === 'ready' ? 'Ready' : 'Open'}</span>
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <select
+                          aria-label={`Assign ${li.title || li.name}`}
+                          value={liKey}
+                          onChange={(e) => void handleAssignScItem('c6951_logistics_item', li, e.target.value)}
+                          className="h-6 px-1.5 rounded border text-xs max-w-[165px] cursor-pointer"
+                          style={{
+                            borderColor: 'var(--border)',
+                            background: 'var(--bg-elevated)',
+                            color: liKey ? 'var(--text-primary)' : 'var(--text-muted)',
+                          }}
+                        >
+                          <option value="">Unassigned</option>
+                          {workspaceMembers.map((p) => (
+                            <option key={p.key} value={p.key}>
+                              {p.name || p.email}
+                            </option>
+                          ))}
+                          {liCustom && <option value={liKey}>{liKey.slice(7)}</option>}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await updateSpokeEntity(li.id, 'c6951_logistics_item', { status: li.status === 'ready' ? 'open' : 'ready' });
+                            await loadAll();
+                          }}
+                          className="px-2 py-0.5 rounded border text-xs flex items-center gap-1 cursor-pointer"
+                          style={{ borderColor: 'var(--border)', background: 'var(--bg-elevated)', color: li.status === 'ready' ? 'var(--status-ok)' : 'var(--text-muted)' }}
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          <span>{li.status === 'ready' ? 'Ready' : 'Open'}</span>
+                        </button>
+                      </div>
                     </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>

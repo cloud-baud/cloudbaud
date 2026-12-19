@@ -3,7 +3,7 @@
 
 export const industryStats = {
     clientsServed: '50+',
-    industriesCovered: '6+',
+    industriesCovered: '6',
     avgROI: '250%',
     projectSuccessRate: '98%'
 };

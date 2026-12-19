@@ -1,92 +1,82 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Brain, Database, Smartphone, Code, Building, CheckCircle } from 'lucide-react';
+import { ArrowRight, Cloud, Database, Code, Shield, CheckCircle } from 'lucide-react';
 import { Button } from '@/shared/ui/button';
 
 const ServicesPage = () => {
   const services = [
     {
-      icon: Building,
-      title: 'Enterprise Architecture',
-      description: 'We design scalable, resilient system architectures that grow with your business. Our architects combine deep technical expertise with strategic business understanding to create solutions that deliver both immediate value and long-term competitive advantage.',
+      icon: Cloud,
+      title: 'Platforms Engineering',
+      description: 'Build resilient Azure and AWS landing zones, production Kubernetes (AKS/EKS) clusters, modular Terraform/Bicep IaC, OpenTelemetry observability, and Cloud FinOps cost governance.',
       features: [
-        'Microservices Architecture',
-        'Cloud-Native Design',
-        'Scalability Planning',
-        'Security Integration',
-        'Performance Optimization'
+        'Azure & AWS Enterprise Landing Zones',
+        'Kubernetes (AKS / EKS) & Serverless Containers',
+        'Terraform, OpenTofu & Bicep IaC',
+        'Keyless OIDC CI/CD & GitOps',
+        'OpenTelemetry Observability & FinOps'
       ],
-      technologies: ['AWS', 'Azure', 'Kubernetes', 'Docker', 'Terraform']
-    },
-    {
-      icon: Brain,
-      title: 'AI Solutions',
-      description: 'Transform your business with intelligent systems powered by machine learning, natural language processing, and computer vision. We develop AI solutions that automate processes, enhance decision-making, and unlock new opportunities for growth.',
-      features: [
-        'Machine Learning Models',
-        'Natural Language Processing',
-        'Computer Vision',
-        'Predictive Analytics',
-        'Process Automation'
-      ],
-      technologies: ['TensorFlow', 'PyTorch', 'OpenAI', 'Hugging Face', 'MLflow'],
-      link: '/ai-engineering'
+      technologies: ['Azure', 'AWS', 'Kubernetes', 'Terraform', 'Bicep'],
+      link: '/capabilities/platforms-engineering'
     },
     {
       icon: Database,
-      title: 'Data & Platforms Engineering',
-      description: 'Build robust data platforms that turn information into insights. Our engineering team creates scalable data pipelines, analytics platforms, and cloud infrastructure that enable data-driven decision making at enterprise scale.',
+      title: 'Data Engineering',
+      description: 'Turn fragmented operational feeds into governed, AI-ready Lakehouses using Microsoft Fabric OneLake, Azure Databricks, Snowflake, Spark Streaming, and Unity Catalog.',
       features: [
-        'Data Pipeline Engineering',
-        'Real-time Analytics',
-        'Data Warehousing',
-        'Cloud Data Platforms',
-        'Data Governance'
+        'Microsoft Fabric & OneLake Implementation',
+        'Databricks Unity Catalog Governance',
+        'Apache Spark & Structured Streaming',
+        'Snowflake, BigQuery & Cloud Warehousing',
+        'Data Quality, Lineage & PII Privacy'
       ],
-      technologies: ['Apache Spark', 'Kafka', 'Snowflake', 'dbt', 'Airflow']
+      technologies: ['Microsoft Fabric', 'Databricks', 'Snowflake', 'PySpark', 'dbt'],
+      link: '/capabilities/data-engineering'
     },
     {
       icon: Code,
-      title: 'Full Stack Development',
-      description: 'From concept to deployment, we deliver complete web applications using modern technologies. Our full stack developers create responsive, performant, and user-friendly applications that provide exceptional experiences across all devices.',
+      title: 'App Development (Web & Mobile)',
+      description: 'Deliver responsive React/Next.js web applications, Node/Python/.NET APIs, and native or cross-platform mobile apps for iOS and Android from a unified engineering core.',
       features: [
-        'Frontend Development',
-        'Backend APIs',
-        'Database Design',
-        'DevOps Integration',
-        'Performance Optimization'
+        'React, Next.js & TypeScript Web Apps',
+        'Native iOS (Swift) & Android (Kotlin) Mobile Apps',
+        'Cross-Platform React Native, Flutter & .NET MAUI',
+        'Node.js, Python FastAPI & .NET 8 APIs',
+        'Hub-Spoke Multi-Tenant SaaS & Mobile CI/CD'
       ],
-      technologies: ['React', 'Node.js', 'Python', 'PostgreSQL', 'MongoDB']
+      technologies: ['React', 'Next.js', 'React Native', 'Swift / Kotlin', 'FastAPI'],
+      link: '/capabilities/app-development'
     },
     {
-      icon: Smartphone,
-      title: 'Mobile Development',
-      description: 'Reach your customers wherever they are with native and cross-platform mobile applications. We develop iOS and Android apps that combine beautiful design with powerful functionality to engage users and drive business results.',
+      icon: Shield,
+      title: 'Cybersecurity',
+      description: 'Protect identities, cloud infrastructure, and customer data with Zero Trust Entra ID federation, Cloud Security Posture Management (CSPM), Microsoft Sentinel SIEM/SOC, and DevSecOps automation.',
       features: [
-        'Native iOS & Android',
-        'Cross-platform Development',
-        'UI/UX Design',
-        'App Store Optimization',
-        'Analytics Integration'
+        'Zero Trust IAM & Entra ID OIDC / MFA',
+        'Cloud Security Posture (Defender / AWS Security Hub)',
+        'Microsoft Sentinel SIEM & SOAR Operations',
+        'DevSecOps SAST, SBOM & Container Scanning',
+        'SOC 2, HIPAA, PCI-DSS & StateRAMP Compliance'
       ],
-      technologies: ['React Native', 'Flutter', 'Swift', 'Kotlin', 'Firebase']
+      technologies: ['Entra ID', 'Microsoft Sentinel', 'Defender for Cloud', 'Key Vault', 'Trivy'],
+      link: '/capabilities/cybersecurity'
     }
   ];
 
   return (
-    <div className="min-h-screen bg-slate-900 text-white">
+    <div className="min-h-screen bg-[#0e071a] text-white">
       {/* Hero Section */}
       <section className="py-20 px-4 sm:px-6 lg:px-8">
         <div className="max-w-7xl mx-auto text-center">
           <h1 className="text-5xl md:text-6xl font-bold mb-6">
             Our{' '}
-            <span className="bg-gradient-to-r from-brand-blue to-blue-600 bg-clip-text text-transparent">
+            <span className="bg-gradient-to-r from-brand-blue to-brand-aqua bg-clip-text text-transparent">
               Services
             </span>
           </h1>
           <p className="text-xl text-gray-400 max-w-3xl mx-auto">
-            We provide comprehensive technology solutions that drive innovation and business transformation
-            across architecture, AI, data platforms, full stack, and mobile development.
+            Four integrated engineering pillars aligned with our Corporate Trainings: Platforms Engineering,
+            Data Engineering, App Development (Web &amp; Mobile), and Cybersecurity.
           </p>
         </div>
       </section>
@@ -102,7 +92,7 @@ const ServicesPage = () => {
             >
               {/* Content */}
               <div className={index % 2 === 1 ? 'lg:col-start-2' : ''}>
-                <div className="w-16 h-16 bg-gradient-to-r from-brand-blue to-blue-800 rounded-2xl flex items-center justify-center mb-6">
+                <div className="w-16 h-16 bg-gradient-to-r from-[#5b21b6] to-[#381850] rounded-2xl flex items-center justify-center mb-6">
                   <service.icon className="h-8 w-8 text-white" />
                 </div>
 
@@ -144,7 +134,7 @@ const ServicesPage = () => {
 
                 <Button
                   asChild
-                  className="bg-gradient-to-r from-brand-blue to-blue-800 hover:from-brand-blue hover:to-blue-900 text-white"
+                  className="bg-gradient-to-r from-[#5b21b6] to-[#381850] hover:from-[#4c1d95] hover:to-[#2b1240] text-white"
                 >
                   <Link to={service.link || "/contact"}>
                     {service.link ? 'Explore Service' : 'Get Started'}
@@ -155,8 +145,8 @@ const ServicesPage = () => {
 
               {/* Visual */}
               <div className={`${index % 2 === 1 ? 'lg:col-start-1' : ''} relative`}>
-                <div className="aspect-square bg-gradient-to-br from-brand-blue/20 to-blue-800/20 rounded-3xl border border-slate-700 flex items-center justify-center">
-                  <service.icon className="h-32 w-32 text-blue-400 opacity-50" />
+                <div className="aspect-square bg-gradient-to-br from-[#5b21b6]/25 to-[#381850]/35 rounded-3xl border border-[#4c1d95]/50 flex items-center justify-center">
+                  <service.icon className="h-32 w-32 text-purple-300 opacity-80" />
                 </div>
               </div>
             </div>
@@ -169,7 +159,7 @@ const ServicesPage = () => {
         <div className="max-w-4xl mx-auto text-center">
           <h2 className="text-4xl md:text-5xl font-bold mb-6">
             Ready to{' '}
-            <span className="bg-gradient-to-r from-brand-blue to-blue-600 bg-clip-text text-transparent">
+            <span className="bg-gradient-to-r from-brand-blue to-brand-aqua bg-clip-text text-transparent">
               get started
             </span>
             ?
@@ -180,7 +170,7 @@ const ServicesPage = () => {
           <Button
             asChild
             size="lg"
-            className="bg-gradient-to-r from-brand-blue to-blue-800 hover:from-brand-blue hover:to-blue-900 text-white px-8 py-3 rounded-full"
+            className="bg-gradient-to-r from-[#5b21b6] to-[#381850] hover:from-[#4c1d95] hover:to-[#2b1240] text-white px-8 py-3 rounded-full"
           >
             <Link to="/contact">
               Schedule a Consultation

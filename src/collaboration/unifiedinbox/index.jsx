@@ -1,9 +1,14 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
-import { PenSquare, RefreshCw, Settings2 } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { Link, Navigate, useParams, useSearchParams } from 'react-router-dom';
+import { PenSquare, RefreshCw, Settings2, Sparkles } from 'lucide-react';
 import { UnifiedInbox } from './UnifiedInbox';
+import { JobAgentDrawer } from './JobAgentDrawer';
+import { useAuth } from '@/shared/contexts/AuthContext';
 import { supabaseHub } from '@/shared/lib/supabase';
 import { L4_COUNTS_EVENT } from '@/shared/lib/synolicPrimitives';
+import { getViewAsHeaders } from '@/shared/lib/viewAs';
+
+const INBOX_ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
 
 // RUNTIME CUSTOM FOLDERS: Set by cloudbaud.com at runtime, NOT by Synolic.Core.
 const PIPELINE_FOLDERS = [
@@ -37,7 +42,11 @@ const TRIAGE_TYPE = 'email_triage';
 async function authHeaders() {
   const { data: { session } } = await supabaseHub.auth.getSession();
   if (!session?.access_token) throw new Error('Not signed in - please sign in again.');
-  return { Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' };
+  return {
+    Authorization: `Bearer ${session.access_token}`,
+    'Content-Type': 'application/json',
+    ...getViewAsHeaders(),
+  };
 }
 
 async function api(path, init = {}) {
@@ -58,13 +67,32 @@ const sanitizeSlugPart = (raw) =>
     .replace(/^-+|-+$/g, '') || 'default';
 
 export default function CloudBaudInboxPage() {
+  const { user, loading: authLoading, rolesLoading, effectiveRoles, viewAs } = useAuth();
+  const { workspaceSlug } = useParams();
+  if (authLoading || rolesLoading) return null;
+  const viewAsRole = String(viewAs?.role || '').trim().toLowerCase();
+  const roleList = viewAsRole
+    ? [viewAsRole]
+    : Array.isArray(effectiveRoles)
+      ? effectiveRoles
+      : [];
+  const isAdmin = roleList.some((r) => INBOX_ADMIN_ROLES.has(String(r || '').toLowerCase()));
+  if (!user || !isAdmin) {
+    const targetWs = viewAs?.workspace || workspaceSlug || null;
+    return <Navigate to={targetWs ? `/collaboration/${targetWs}` : '/collaboration'} replace />;
+  }
+  return <CloudBaudInboxPageInner key={`${viewAs?.role || 'self'}:${viewAs?.workspace || ''}`} />;
+}
+
+function CloudBaudInboxPageInner() {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeFolderId = searchParams.get('folder') || 'all';
-  const activeProvider = searchParams.get('provider') === 'hostinger' ? 'hostinger' : 'resend';
+  const activeProvider = searchParams.get('provider') === 'resend' ? 'resend' : 'hostinger';
   const requestedMailbox = searchParams.get('mailbox') || '';
   const activeAccount = searchParams.get('account') || 'all';
 
   const [providersInfo, setProvidersInfo] = useState(null);
+  const providersInfoRef = useRef(null);
   const [inbound, setInbound] = useState([]);
   const [outbound, setOutbound] = useState([]);
   const [triage, setTriage] = useState({}); // key -> pipeline_stage
@@ -73,6 +101,7 @@ export default function CloudBaudInboxPage() {
   const [error, setError] = useState(null);
   const [lastSync, setLastSync] = useState(null);
   const [composeOpen, setComposeOpen] = useState(false);
+  const [jobAgentOpen, setJobAgentOpen] = useState(false);
 
   const updateParams = useCallback(
     (patch) => {
@@ -105,22 +134,36 @@ export default function CloudBaudInboxPage() {
   }, [activeProvider, requestedMailbox, hostingerMeta, hostingerMailboxes]);
 
   const triageKeyFor = useCallback(
+    (id, folder = 'INBOX') =>
+      activeProvider === 'hostinger'
+        ? `hostinger:${activeMailbox || 'default'}:${folder || 'INBOX'}:${id}`
+        : String(id),
+    [activeProvider, activeMailbox]
+  );
+
+  const legacyTriageKeyFor = useCallback(
     (id) => (activeProvider === 'hostinger' ? `hostinger:${activeMailbox || 'default'}:${id}` : String(id)),
     [activeProvider, activeMailbox]
   );
 
   const detailKeyFor = useCallback(
-    (id, direction = 'inbound') =>
+    (id, direction = 'inbound', folder = '') =>
       activeProvider === 'hostinger'
-        ? `hostinger:${activeMailbox || 'default'}:${direction}:${id}`
+        ? `hostinger:${activeMailbox || 'default'}:${direction}:${folder || 'INBOX'}:${id}`
         : `resend:${direction}:${id}`,
     [activeProvider, activeMailbox]
+  );
+
+  const uiIdFor = useCallback(
+    (m) => (activeProvider === 'hostinger' ? `${m?.folder || 'INBOX'}:${m?.id}` : String(m?.id)),
+    [activeProvider]
   );
 
   const loadProviders = useCallback(async () => {
     try {
       const res = await api('/api/emails?action=providers');
       if (Array.isArray(res.providers)) {
+        providersInfoRef.current = res.providers;
         setProvidersInfo(res.providers);
         return res.providers;
       }
@@ -134,7 +177,7 @@ export default function CloudBaudInboxPage() {
     setLoading(true);
     setError(null);
     try {
-      let currentProviders = providersInfo;
+      let currentProviders = providersInfoRef.current;
       if (!currentProviders) {
         currentProviders = await loadProviders();
       }
@@ -158,8 +201,11 @@ export default function CloudBaudInboxPage() {
 
         const mbQuery = `&mailbox=${encodeURIComponent(resolvedMb)}`;
         const [inboxRes, sentRes, triageRes] = await Promise.all([
-          api(`/api/emails?provider=hostinger${mbQuery}&action=list&type=inbox&limit=100`),
-          api(`/api/emails?provider=hostinger${mbQuery}&action=list&type=sent&limit=100`),
+          api(`/api/emails?provider=hostinger${mbQuery}&action=list&type=inbox&limit=200&include_pipeline=1`),
+          api(`/api/emails?provider=hostinger${mbQuery}&action=list&type=sent&limit=100`).catch((e) => {
+            console.warn('Hostinger sent load failed', e);
+            return { emails: [] };
+          }),
           api(`/api/entities?entity_type=${TRIAGE_TYPE}&limit=1000`).catch((e) => {
             console.warn('Triage load failed', e);
             return { items: [] };
@@ -169,9 +215,24 @@ export default function CloudBaudInboxPage() {
         const t = {};
         for (const row of triageRes.items || []) {
           const d = row?.data;
-          if (d?.triage_key) t[d.triage_key] = d.pipeline_stage;
-          else if (d?.provider === 'hostinger' && d?.email_id) {
-            t[`hostinger:${d.mailbox || resolvedMb}:${d.email_id}`] = d.pipeline_stage;
+          if (!d || typeof d !== 'object') continue;
+          const meta = {
+            stage: d.pipeline_stage,
+            fit_score: Number(d.fit_score || 0),
+            company: d.company || '',
+            role: d.role || '',
+            contract_type: d.contract_type || d.engagement_type || '',
+            rate: d.rate || '',
+            agent_reason: d.agent_reason || '',
+          };
+          if (d.triage_key) t[d.triage_key] = meta;
+          if (d.provider === 'hostinger' && d.email_id) {
+            const mb = d.mailbox || resolvedMb;
+            const fld = d.folder || 'INBOX';
+            t[`hostinger:${mb}:${fld}:${d.email_id}`] = meta;
+            if (fld.toUpperCase() === 'INBOX') {
+              t[`hostinger:${mb}:${d.email_id}`] = meta;
+            }
           }
         }
         setTriage(t);
@@ -195,7 +256,18 @@ export default function CloudBaudInboxPage() {
       ]);
       const t = {};
       for (const row of triageRes.items || []) {
-        if (row?.data?.email_id && !row?.data?.provider) t[row.data.email_id] = row.data.pipeline_stage;
+        const d = row?.data;
+        if (d?.email_id && !d?.provider) {
+          t[d.email_id] = {
+            stage: d.pipeline_stage,
+            fit_score: Number(d.fit_score || 0),
+            company: d.company || '',
+            role: d.role || '',
+            contract_type: d.contract_type || d.engagement_type || '',
+            rate: d.rate || '',
+            agent_reason: d.agent_reason || '',
+          };
+        }
       }
       setTriage(t);
       setInbound(inboxRes.emails || []);
@@ -207,7 +279,7 @@ export default function CloudBaudInboxPage() {
     } finally {
       setLoading(false);
     }
-  }, [activeProvider, requestedMailbox, activeAccount, providersInfo, loadProviders]);
+  }, [activeProvider, requestedMailbox, activeAccount, loadProviders]);
 
   useEffect(() => {
     void refresh();
@@ -215,12 +287,20 @@ export default function CloudBaudInboxPage() {
 
   const messages = useMemo(() => {
     const ib = inbound.map((m) => {
-      const tKey = triageKeyFor(m.id);
-      const stage = triage[tKey] || (isProspectEmail(m.subject) ? 'Prospects' : 'Inbox');
-      const d = details[detailKeyFor(m.id, 'inbound')];
+      const folder = m.folder || 'INBOX';
+      const tKey = triageKeyFor(m.id, folder);
+      const legacyKey = legacyTriageKeyFor(m.id);
+      const rawMeta = triage[tKey] || (folder.toUpperCase() === 'INBOX' ? triage[legacyKey] : null);
+      const triageMeta = typeof rawMeta === 'string' ? { stage: rawMeta } : rawMeta || null;
+      const stage =
+        triageMeta?.stage ||
+        m.pipeline_folder_stage ||
+        (isProspectEmail(m.subject) ? 'Prospects' : 'Inbox');
+      const d = details[detailKeyFor(m.id, 'inbound', folder)];
       const body = d ? d.text || htmlToText(d.html) : '';
       return {
-        id: m.id,
+        id: uiIdFor(m),
+        rawId: m.id,
         from: m.from,
         to: (m.to || []).join(', '),
         toList: m.to || [],
@@ -231,22 +311,32 @@ export default function CloudBaudInboxPage() {
         detailLoaded: !!d,
         createdAt: m.created_at,
         direction: 'inbound',
-        folder: m.folder || '',
+        folder,
         seen: m.seen,
         flagged: m.flagged,
         folderId: folderForStage(stage),
         pipeline_stage: stage,
+        fit_score: triageMeta?.fit_score || 0,
+        company: triageMeta?.company || '',
+        contract_type: triageMeta?.contract_type || '',
+        rate: triageMeta?.rate || '',
+        agent_reason: triageMeta?.agent_reason || '',
         message_id: m.message_id,
         reply_to: m.reply_to,
         attachments: m.attachments,
       };
     });
     const ob = outbound.map((m) => {
-      const tKey = triageKeyFor(m.id);
-      const d = details[detailKeyFor(m.id, 'outbound')];
+      const folder = m.folder || (activeProvider === 'hostinger' ? 'INBOX.Sent' : '');
+      const tKey = triageKeyFor(m.id, folder);
+      const legacyKey = legacyTriageKeyFor(m.id);
+      const rawMeta = triage[tKey] || (folder.toUpperCase() === 'INBOX' ? triage[legacyKey] : null);
+      const triageStage = typeof rawMeta === 'string' ? rawMeta : rawMeta?.stage;
+      const d = details[detailKeyFor(m.id, 'outbound', folder)];
       const body = d ? d.text || htmlToText(d.html) : '';
       return {
-        id: m.id,
+        id: uiIdFor(m),
+        rawId: m.id,
         from: m.from,
         to: (m.to || []).join(', '),
         subject: m.subject,
@@ -256,64 +346,78 @@ export default function CloudBaudInboxPage() {
         detailLoaded: !!d,
         createdAt: m.created_at,
         direction: 'outbound',
-        folder: m.folder || '',
+        folder,
         seen: m.seen,
         flagged: m.flagged,
-        folderId: triage[tKey] && folderForStage(triage[tKey]) === 'deleted' ? 'deleted' : 'sent',
+        folderId: triageStage && folderForStage(triageStage) === 'deleted' ? 'deleted' : 'sent',
         pipeline_stage: 'Sent',
       };
     });
     return [...ib, ...ob].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
-  }, [inbound, outbound, triage, details, triageKeyFor, detailKeyFor]);
+  }, [inbound, outbound, triage, details, triageKeyFor, legacyTriageKeyFor, detailKeyFor, uiIdFor, activeProvider]);
 
   const loadDetail = useCallback(
     async (msg) => {
       if (!msg) return;
-      const dKey = detailKeyFor(msg.id, msg.direction);
+      const rawId = msg.rawId || msg.id;
+      const folder = msg.folder || '';
+      const dKey = detailKeyFor(rawId, msg.direction, folder);
       if (details[dKey]) return;
       try {
         const type = msg.direction === 'outbound' ? 'sent' : 'inbox';
         const query =
           activeProvider === 'hostinger'
-            ? `/api/emails?provider=hostinger&mailbox=${encodeURIComponent(activeMailbox)}&action=get&type=${type}&folder=${encodeURIComponent(msg.folder || '')}&id=${encodeURIComponent(msg.id)}`
-            : `/api/emails?action=get&type=${type}&id=${encodeURIComponent(msg.id)}`;
+            ? `/api/emails?provider=hostinger&mailbox=${encodeURIComponent(activeMailbox)}&action=get&type=${type}&folder=${encodeURIComponent(folder)}&id=${encodeURIComponent(rawId)}`
+            : `/api/emails?action=get&type=${type}&id=${encodeURIComponent(rawId)}`;
         const { email } = await api(query);
         setDetails((prev) => ({ ...prev, [dKey]: { text: email.text || '', html: email.html || '' } }));
         if (activeProvider === 'hostinger' && msg.seen === false) {
           const setter = msg.direction === 'outbound' ? setOutbound : setInbound;
-          setter((prev) => prev.map((m) => (m.id === msg.id ? { ...m, seen: true } : m)));
+          setter((prev) => prev.map((m) => (uiIdFor(m) === msg.id ? { ...m, seen: true } : m)));
         }
       } catch (e) {
         setDetails((prev) => ({ ...prev, [dKey]: { text: `(Failed to load message: ${e.message})`, html: '' } }));
       }
     },
-    [details, detailKeyFor, activeProvider, activeMailbox]
+    [details, detailKeyFor, uiIdFor, activeProvider, activeMailbox]
   );
 
   const saveStage = useCallback(
     async (ids, stage) => {
       const prev = triage;
-      const updates = Object.fromEntries(ids.map((id) => [triageKeyFor(id), stage]));
-      setTriage((t) => ({ ...t, ...updates }));
+      const targets = ids.map((id) => {
+        const msg = messages.find((m) => m.id === id);
+        const rawId = msg?.rawId || id;
+        const folder = msg?.folder || 'INBOX';
+        const tKey = triageKeyFor(rawId, folder);
+        return { id, msg, rawId, folder, tKey };
+      });
+      setTriage((t) => {
+        const next = { ...t };
+        for (const item of targets) {
+          const existing = typeof next[item.tKey] === 'object' ? next[item.tKey] : {};
+          next[item.tKey] = { ...existing, stage };
+        }
+        return next;
+      });
       try {
         await Promise.all(
-          ids.map((id) => {
-            const tKey = triageKeyFor(id);
+          targets.map(({ msg, rawId, folder, tKey }) => {
             const slug =
               activeProvider === 'hostinger'
-                ? `email-hostinger-${sanitizeSlugPart(activeMailbox)}-${id}`
-                : `email-${id}`;
+                ? `email-hostinger-${sanitizeSlugPart(activeMailbox)}-${sanitizeSlugPart(folder)}-${rawId}`
+                : `email-${rawId}`;
             return api('/api/entities', {
               method: 'POST',
               body: JSON.stringify({
                 entity_type: TRIAGE_TYPE,
                 slug,
-                name: messages.find((m) => m.id === id)?.subject || id,
+                name: msg?.subject || rawId,
                 data: {
-                  email_id: id,
+                  email_id: rawId,
                   pipeline_stage: stage,
                   ...(activeProvider === 'hostinger'
-                    ? { provider: 'hostinger', mailbox: activeMailbox, triage_key: tKey }
+                    ? { provider: 'hostinger', mailbox: activeMailbox, folder, triage_key: tKey }
                     : {}),
                 },
               }),
@@ -344,7 +448,7 @@ export default function CloudBaudInboxPage() {
         const folder = m.folder || '';
         const key = `${type}|${folder}`;
         if (!groups.has(key)) groups.set(key, { type, folder, ids: [] });
-        groups.get(key).ids.push(m.id);
+        groups.get(key).ids.push(m.rawId || m.id);
       }
 
       try {
@@ -363,13 +467,13 @@ export default function CloudBaudInboxPage() {
             })
           )
         );
-        setInbound((prev) => prev.filter((m) => !targetSet.has(m.id)));
-        setOutbound((prev) => prev.filter((m) => !targetSet.has(m.id)));
+        setInbound((prev) => prev.filter((m) => !targetSet.has(uiIdFor(m))));
+        setOutbound((prev) => prev.filter((m) => !targetSet.has(uiIdFor(m))));
       } catch (e) {
         setError(`Delete failed: ${e.message}`);
       }
     },
-    [activeProvider, activeMailbox, messages, saveStage]
+    [activeProvider, activeMailbox, messages, saveStage, uiIdFor]
   );
 
   const handleToggleRead = useCallback(
@@ -387,16 +491,16 @@ export default function CloudBaudInboxPage() {
             action,
             type,
             folder: msg.folder || '',
-            ids: [msg.id],
+            ids: [msg.rawId || msg.id],
           }),
         });
         const setter = msg.direction === 'outbound' ? setOutbound : setInbound;
-        setter((prev) => prev.map((m) => (m.id === msg.id ? { ...m, seen: nextSeen } : m)));
+        setter((prev) => prev.map((m) => (uiIdFor(m) === msg.id ? { ...m, seen: nextSeen } : m)));
       } catch (e) {
         setError(`Flag update failed: ${e.message}`);
       }
     },
-    [activeProvider, activeMailbox]
+    [activeProvider, activeMailbox, uiIdFor]
   );
 
   const handleReply = async (msg, text) => {
@@ -495,21 +599,21 @@ export default function CloudBaudInboxPage() {
           <div className="inline-flex rounded border bg-background overflow-hidden text-xs">
             <button
               type="button"
-              onClick={() => updateParams({ provider: 'resend', mailbox: null })}
-              className={`px-2.5 py-1 font-medium cursor-pointer ${
-                activeProvider === 'resend' ? 'bg-primary text-primary-foreground' : 'hover:bg-muted text-muted-foreground'
-              }`}
-            >
-              Resend
-            </button>
-            <button
-              type="button"
               onClick={() => updateParams({ provider: 'hostinger', account: null })}
-              className={`px-2.5 py-1 font-medium cursor-pointer border-l ${
+              className={`px-2.5 py-1 font-medium cursor-pointer ${
                 activeProvider === 'hostinger' ? 'bg-primary text-primary-foreground' : 'hover:bg-muted text-muted-foreground'
               }`}
             >
               Hostinger
+            </button>
+            <button
+              type="button"
+              onClick={() => updateParams({ provider: 'resend', mailbox: null })}
+              className={`px-2.5 py-1 font-medium cursor-pointer border-l ${
+                activeProvider === 'resend' ? 'bg-primary text-primary-foreground' : 'hover:bg-muted text-muted-foreground'
+              }`}
+            >
+              Resend
             </button>
           </div>
 
@@ -565,6 +669,17 @@ export default function CloudBaudInboxPage() {
           >
             <PenSquare className="w-3.5 h-3.5" />
             <span>Compose</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setJobAgentOpen(true)}
+            disabled={hostingerNeedsSetup}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-primary/40 bg-primary/10 text-primary hover:bg-primary/20 disabled:opacity-50 text-xs font-medium cursor-pointer"
+            title="Run Prospector, Qualifier, Developer, Solutioner, Prover & Applicant agents"
+          >
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Pipeline Agents</span>
           </button>
 
           <span className="font-semibold text-sm">{activeFolderLabel}</span>
@@ -639,6 +754,16 @@ export default function CloudBaudInboxPage() {
         }
         composeFromOptions={composeFromOptions}
         defaultComposeFrom={defaultComposeFrom}
+      />
+
+      <JobAgentDrawer
+        open={jobAgentOpen}
+        onClose={() => setJobAgentOpen(false)}
+        provider={activeProvider}
+        mailbox={activeMailbox}
+        account={activeAccount}
+        api={api}
+        onApplied={refresh}
       />
     </div>
   );

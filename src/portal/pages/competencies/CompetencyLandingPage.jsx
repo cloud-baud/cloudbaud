@@ -146,7 +146,7 @@ const CompetencyLandingPage = () => {
                 <Button
                   size="lg"
                   onClick={handlePrimaryCTA}
-                  className="bg-brand-blue hover:bg-brand-blue/80 text-black px-8 py-6 text-lg rounded-lg shadow-lg shadow-brand-blue/20 transition-all font-bold"
+                  className="bg-brand-blue hover:bg-brand-blue/80 text-white px-8 py-6 text-lg rounded-lg shadow-lg shadow-brand-blue/25 transition-all font-bold"
                 >
                   <PlayCircle className="mr-2 h-5 w-5" />
                   {competency.primary_cta_text}
@@ -292,7 +292,7 @@ const CompetencyLandingPage = () => {
             <Button
               asChild
               size="lg"
-              className="bg-brand-blue hover:bg-brand-blue/80 text-black px-10 py-7 text-xl rounded-lg shadow-xl shadow-brand-blue/20 font-bold"
+              className="bg-brand-blue hover:bg-brand-blue/80 text-white px-10 py-7 text-xl rounded-lg shadow-xl shadow-brand-blue/25 font-bold"
             >
               <Link to="/contact" onClick={() => trackInteraction('final_cta_contact')}>
                 Schedule Consultation

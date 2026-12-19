@@ -208,6 +208,7 @@ function expandRoleAliases(callerRoles) {
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const APP_ADMIN_ROLE_SET = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
 const ADMIN_ROLE_SET = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
+const FINANCE_DOMAIN_ROLES = new Set(['spouse_cofiler', 'cpa_external', 'accountant', 'finance_admin', 'cfo']);
 
 async function resolveOwnedWorkspaces(cfg, caller) {
   if (!caller?.email && !caller?.userId) return [];
@@ -526,25 +527,51 @@ async function fetchWorkspaceConfig(cfg, workspaceSlug) {
     );
     if (!res.ok) return null;
     const rows = await res.json();
-    const data = rows?.[0]?.data;
+    let data = rows?.[0]?.data;
+    let matchedViaJobApp = false;
+    if (!data || typeof data !== 'object') {
+      const jobRes = await fetch(
+        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(APP_SLUG)}&entity_type=eq.job_application&slug=eq.${encodeURIComponent(workspaceSlug)}&is_active=eq.true&select=data&limit=1`,
+        { headers: spokeHeaders(cfg.spokeKey, false) }
+      );
+      if (jobRes.ok) {
+        const jobRows = await jobRes.json().catch(() => []);
+        if (jobRows?.[0]?.data && typeof jobRows[0].data === 'object') {
+          data = jobRows[0].data;
+          matchedViaJobApp = true;
+        }
+      }
+    }
     if (!data || typeof data !== 'object') {
       setCachedEntry(workspaceConfigCache, wsKey, null, NAV_META_CACHE_TTL_MS);
       return null;
     }
+    const workspaceKind = String(data.workspace_kind || '').trim().toLowerCase() || null;
     const explicit = String(data.target_role || data.required_role || '').trim().toLowerCase();
     let targetRole = null;
     if (explicit && SLUG_RE.test(explicit)) {
       targetRole = explicit;
-    } else if (String(data.workspace_kind || '').trim().toLowerCase() === 'job_application') {
+    } else if (workspaceKind === 'job_application' || matchedViaJobApp) {
       targetRole = 'recruiter';
     }
+    const isJobApplication = Boolean(
+      workspaceKind === 'job_application' || targetRole === 'recruiter' || matchedViaJobApp
+    );
     const rawNavMode = String(data.nav_mode || '').trim().toLowerCase();
     const navMode = rawNavMode === 'isolated' || rawNavMode === 'app_owned' ? 'isolated' : 'inherit';
     const rawTargetApp = String(data.target_app_slug || '').trim().toLowerCase();
     const targetAppSlug = rawTargetApp && SLUG_RE.test(rawTargetApp) ? rawTargetApp : null;
     const rawTargetDomain = String(data.target_domain || '').trim().toLowerCase();
     const targetDomain = rawTargetDomain || null;
-    const resolved = { targetRole, navMode, targetAppSlug, targetDomain };
+    const resolved = {
+      targetRole,
+      navMode,
+      targetAppSlug,
+      targetDomain,
+      workspaceKind,
+      isJobApplication,
+      name: String(data.name || '').trim() || null,
+    };
     setCachedEntry(workspaceConfigCache, wsKey, resolved, NAV_META_CACHE_TTL_MS);
     return resolved;
   } catch {
@@ -552,7 +579,136 @@ async function fetchWorkspaceConfig(cfg, workspaceSlug) {
   }
 }
 
-function filterRowsByRoleAndAncestors(sortedRows, callerRoles, { l1Allowlist = null, workspaceSlug = null } = {}) {
+async function resolveMemberWorkspaceSlugs(cfg, caller) {
+  if (!caller?.email && !caller?.userId) return [];
+  try {
+    const acctRes = await fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(APP_SLUG)}&entity_type=eq.account&is_active=eq.true&select=id,data`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    );
+    if (!acctRes.ok) return [];
+    const accounts = (await acctRes.json()) || [];
+    const acct = accounts.find(
+      (a) =>
+        String(a?.data?.email || '').trim().toLowerCase() === caller.email ||
+        (caller.userId && String(a?.data?.user_id || '') === String(caller.userId))
+    );
+    if (!acct?.id) return [];
+
+    const relRes = await fetch(
+      `${cfg.spokeUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(APP_SLUG)}&from_entity_id=eq.${encodeURIComponent(acct.id)}&relationship_type=in.(member_of,invited_to)&is_active=eq.true&select=to_entity_id,relationship_type,metadata`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    );
+    if (!relRes.ok) return [];
+    const rels = (await relRes.json()) || [];
+    const nowMs = Date.now();
+    const wsIds = [
+      ...new Set(
+        rels
+          .filter((r) => {
+            if (!r?.to_entity_id) return false;
+            if (r.relationship_type === 'member_of') return true;
+            const meta = r?.metadata && typeof r.metadata === 'object' ? r.metadata : {};
+            const st = String(meta.status || '').trim().toLowerCase();
+            if (st === 'revoked' || st === 'expired') return false;
+            const exp = meta.expires_at ? Date.parse(meta.expires_at) : NaN;
+            return !Number.isFinite(exp) || exp >= nowMs;
+          })
+          .map((r) => r.to_entity_id)
+      ),
+    ];
+    if (!wsIds.length) return [];
+
+    const wsRes = await fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(APP_SLUG)}&entity_type=eq.workspace&is_active=eq.true&id=in.(${wsIds.join(',')})&select=slug`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    );
+    if (!wsRes.ok) return [];
+    const workspaces = (await wsRes.json()) || [];
+    return [...new Set(workspaces.map((w) => String(w.slug || '').trim().toLowerCase()).filter(Boolean))];
+  } catch {
+    return [];
+  }
+}
+
+const WORKSPACE_MEMBER_ALLOWED_L1_KEYS = new Set([
+  'hub_home',
+  'hub_engineering',
+  'hub_finance',
+  'hub_sales',
+  'hub_operations',
+  'hub_settings',
+]);
+
+const WORKSPACE_MEMBER_DENIED_NAV_KEYS = new Set([
+  'ops_legal',
+  'ops_hr',
+  'ops_procurement',
+  'ops_supply_chain',
+  'app_taxes',
+  'app_accounting',
+  'app_investments',
+  'app_sales',
+  'app_crm',
+  'app_cloudbaud',
+  'app_infra',
+  'app_ai_agents',
+  'app_home_realwize',
+  'app_home_mergers360',
+  'app_home_nriessentials',
+  'app_home_legalbench',
+  'app_home_rb',
+  'app_home_seattle_tech',
+  'app_eng_seattle_tech',
+  'settings_blade_theme',
+  'settings_blade_company',
+  'settings_cat_admin',
+  'settings_cat_shell',
+  'l3_ops_log_shipments',
+  'l3_ops_log_warehousing',
+  'l3_ops_log_routing',
+  'l3_ops_log_carriers',
+]);
+
+function isDeniedForWorkspaceMember(navKey, slug) {
+  const candidates = [navKey, slug].filter(Boolean);
+  for (const k of candidates) {
+    if (WORKSPACE_MEMBER_DENIED_NAV_KEYS.has(k)) return true;
+    if (
+      k.startsWith('recruiter_') ||
+      k.startsWith('l3_ops_sc_') ||
+      k.startsWith('l4_ops_sc_') ||
+      k.startsWith('l3_fin_') ||
+      (k.startsWith('l4_fin_') && !k.startsWith('l4_fin_inv_') && !k.startsWith('l4_fin_sub_')) ||
+      k.startsWith('settings_blade_admin') ||
+      k.startsWith('settings_blade_shell') ||
+      k.startsWith('settings_blade_storage') ||
+      k.startsWith('settings_blade_navigation')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function sanitizeNavItemForNonAdmin(row) {
+  if (!row || typeof row !== 'object') return row;
+  const d = row.data && typeof row.data === 'object' ? { ...row.data } : {};
+  delete d.visible_in_workspaces;
+  delete d.hidden_in_workspaces;
+  delete d.workspace_labels;
+  delete d.workspace_slugs;
+  delete d.workspace_parents;
+  delete d.role_labels;
+  delete d.role_slugs;
+  return { ...row, data: d };
+}
+
+function filterRowsByRoleAndAncestors(
+  sortedRows,
+  callerRoles,
+  { l1Allowlist = null, workspaceSlug = null, workspaceMemberMode = false, workspaceName = null, financeDomainOnly = false } = {}
+) {
   const roleSet = expandRoleAliases(callerRoles);
   const byNavKey = new Map();
   const byId = new Map();
@@ -589,6 +745,19 @@ function filterRowsByRoleAndAncestors(sortedRows, callerRoles, { l1Allowlist = n
 
     // Optional Home-only nav item: only visible on CloudBaud Home (hidden inside any client/recruiter workspace)
     if (d.home_only === true && workspaceSlug) continue;
+
+    // Strict allowlist / denylist for non-admin workspace members
+    if (workspaceMemberMode) {
+      if (level === 1 && !WORKSPACE_MEMBER_ALLOWED_L1_KEYS.has(navKey) && !WORKSPACE_MEMBER_ALLOWED_L1_KEYS.has(slug)) {
+        continue;
+      }
+      if (isDeniedForWorkspaceMember(navKey, slug)) continue;
+    }
+
+    // Direct Finance-only L1 access: strictly expose hub_finance at Level 1 (hide Home, Settings, Engineering, Sales, Ops)
+    if (financeDomainOnly && level === 1) {
+      if (navKey !== 'hub_finance' && slug !== 'finance') continue;
+    }
 
     // Optional Hub role_l1_template::<role> policy gate for Level 1 items
     if (level === 1 && l1Allowlist && navKey !== 'hub_home' && navKey !== 'hub_settings') {
@@ -629,6 +798,9 @@ function filterRowsByRoleAndAncestors(sortedRows, callerRoles, { l1Allowlist = n
         }
       }
     }
+    if (workspaceMemberMode && (navKey === 'app_home_portal' || slug === 'app_home_portal')) {
+      displayLabel = workspaceName || 'Workspace Home';
+    }
 
     let displaySlug = null;
     if (workspaceSlug && wsSlugs && typeof wsSlugs[workspaceSlug] === 'string' && wsSlugs[workspaceSlug].trim()) {
@@ -668,6 +840,29 @@ function filterRowsByRoleAndAncestors(sortedRows, callerRoles, { l1Allowlist = n
       visible.push(r);
     }
   }
+
+  if (workspaceMemberMode) {
+    // Prune empty container L2/L1 rows (e.g. hub_operations if ops_logistics has no visible SC children)
+    const hasChild = new Set();
+    const visibleById = new Map(visible.map((r) => [r.id, r]));
+    const visibleByKey = new Map(visible.map((r) => [String(r.data?.nav_key || r.slug), r]));
+    for (const r of visible) {
+      const pRef = r.data?.parent_id || r.parent_id || null;
+      if (!pRef) continue;
+      const pRow = visibleByKey.get(pRef) || visibleById.get(pRef);
+      if (pRow) hasChild.add(pRow.id);
+    }
+    return visible.filter((r) => {
+      const lvl = Number(r.data?.level ?? 1);
+      if (lvl === 1) {
+        const k = String(r.data?.nav_key || r.slug || '').toLowerCase();
+        if (k === 'hub_home' || k === 'hub_settings') return hasChild.has(r.id);
+        return hasChild.has(r.id);
+      }
+      return true;
+    });
+  }
+
   return visible;
 }
 
@@ -754,17 +949,17 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
       ]);
       isolatedRoles = [...new Set([...targetAppRoles, ...(wsMembership?.roles || [])])];
       if (isolatedRoles.length === 0) {
+        const assignedList = isAdmin ? [] : await resolveMemberWorkspaceSlugs(cfg, caller);
         return {
           status: 403,
           body: {
             ok: false,
             code: 'workspace_access_denied',
-            error: `Access denied: no role granted for workspace "${activeWorkspace}" (${targetAppSlug}).`,
-            source: 'saas.entities',
-            app_slug: APP_SLUG,
-            navMode: 'isolated',
-            navAppSlug: targetAppSlug,
-            activeWorkspace,
+            error: isAdmin
+              ? `Access denied: no role granted for workspace "${activeWorkspace}" (${targetAppSlug}).`
+              : 'Access denied.',
+            ...(isAdmin ? { source: 'saas.entities', app_slug: APP_SLUG, navMode: 'isolated', navAppSlug: targetAppSlug, activeWorkspace } : {}),
+            ...(assignedList[0] ? { assignedWorkspace: assignedList[0] } : {}),
             user: { email: caller.email, roles: [], realRoles: [] },
             items: [],
           },
@@ -795,17 +990,17 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
           ]);
           isolatedRoles = [...new Set([...targetAppRoles, ...(wsMembership?.roles || [])])];
           if (isolatedRoles.length === 0) {
+            const assignedList = isAdmin ? [] : await resolveMemberWorkspaceSlugs(cfg, caller);
             return {
               status: 403,
               body: {
                 ok: false,
                 code: 'workspace_access_denied',
-                error: `Access denied: no role granted for workspace "${activeWorkspace}" (${targetAppSlug}).`,
-                source: 'saas.entities',
-                app_slug: APP_SLUG,
-                navMode: 'isolated',
-                navAppSlug: targetAppSlug,
-                activeWorkspace,
+                error: isAdmin
+                  ? `Access denied: no role granted for workspace "${activeWorkspace}" (${targetAppSlug}).`
+                  : 'Access denied.',
+                ...(isAdmin ? { source: 'saas.entities', app_slug: APP_SLUG, navMode: 'isolated', navAppSlug: targetAppSlug, activeWorkspace } : {}),
+                ...(assignedList[0] ? { assignedWorkspace: assignedList[0] } : {}),
                 user: { email: caller.email, roles: [], realRoles: [] },
                 items: [],
               },
@@ -831,6 +1026,96 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
       !includeAll && navMode === 'isolated'
         ? (workspaceConfig?.targetAppSlug || activeWorkspace)
         : APP_SLUG;
+
+    const callerHasFinanceDomainRole = [...callerRoleSet].some((r) => FINANCE_DOMAIN_ROLES.has(r));
+
+    // Fail closed: non-admins may NEVER request unscoped CloudBaud Home navigation (except direct Finance-domain L1 roles).
+    if (!includeAll && !isAdmin && !activeWorkspace && !callerHasFinanceDomainRole) {
+      const assignedList = await resolveMemberWorkspaceSlugs(cfg, caller);
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          code: 'workspace_scope_required',
+          error: 'Workspace scope required.',
+          assignedWorkspace: assignedList[0] || null,
+          user: { email: caller.email, roles: [], realRoles: caller.roles },
+          items: [],
+        },
+      };
+    }
+
+    const financeDomainOnly = Boolean(
+      !includeAll &&
+        !activeWorkspace &&
+        (viewAs?.role
+          ? FINANCE_DOMAIN_ROLES.has(viewAs.role)
+          : !isAdmin && callerHasFinanceDomainRole)
+    );
+
+    let workspaceMemberMode = false;
+    let workspaceMemberRole = 'member';
+    let memberEffectiveRoles = [];
+    const viewAsRole = viewAs?.role ? String(viewAs.role).trim().toLowerCase() : null;
+    const isViewAsWorkspaceMember = Boolean(
+      !includeAll &&
+        activeWorkspace &&
+        navMode !== 'isolated' &&
+        !workspaceConfig?.isJobApplication &&
+        viewAsRole &&
+        !APP_ADMIN_ROLE_SET.has(viewAsRole) &&
+        viewAsRole !== 'recruiter' &&
+        !FINANCE_DOMAIN_ROLES.has(viewAsRole)
+    );
+    if (!includeAll && activeWorkspace && navMode !== 'isolated' && !isAdmin) {
+      const wsMembership = await fetchWorkspaceMembership(cfg, caller, activeWorkspace);
+      if (workspaceConfig?.isJobApplication) {
+        const allowedJobCaller =
+          callerRoleSet.has('recruiter') ||
+          viewAs?.role === 'recruiter' ||
+          wsMembership.isMember;
+        if (!allowedJobCaller) {
+          const assignedList = await resolveMemberWorkspaceSlugs(cfg, caller);
+          return {
+            status: 403,
+            body: {
+              ok: false,
+              code: 'workspace_access_denied',
+              error: 'Access denied.',
+              assignedWorkspace: assignedList[0] || null,
+              user: { email: caller.email, roles: [], realRoles: caller.roles },
+              items: [],
+            },
+          };
+        }
+      } else if (!workspaceConfig || !wsMembership.isMember) {
+        const assignedList = await resolveMemberWorkspaceSlugs(cfg, caller);
+        return {
+          status: 403,
+          body: {
+            ok: false,
+            code: 'workspace_access_denied',
+            error: 'Access denied.',
+            assignedWorkspace: assignedList[0] || null,
+            user: { email: caller.email, roles: [], realRoles: caller.roles },
+            items: [],
+          },
+        };
+      } else {
+        workspaceMemberMode = true;
+        workspaceMemberRole = wsMembership.roles?.[0] || wsMembership.access || 'member';
+        memberEffectiveRoles = [
+          ...new Set(['client_admin', 'architect', 'member', 'editor', 'viewer', ...(wsMembership.roles || [])]),
+        ];
+      }
+    }
+    if (!workspaceMemberMode && isViewAsWorkspaceMember) {
+      workspaceMemberMode = true;
+      memberEffectiveRoles = [
+        ...new Set(['client_admin', 'architect', 'member', 'editor', 'viewer', viewAsRole]),
+      ];
+    }
+
     const targetDomain =
       !includeAll && navMode === 'isolated'
         ? (workspaceConfig?.targetDomain || null)
@@ -848,14 +1133,21 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
       `${cfg.spokeUrl}/rest/v1/entities?app_slug=in.(${appSlugFilter})&entity_type=eq.screen&slug=like.component-*&is_active=eq.true&select=app_slug,slug,data`,
       { headers: spokeHeaders(cfg.spokeKey, false) }
     );
-    const baseRealRoles = navMode === 'isolated' && Array.isArray(isolatedRoles) ? isolatedRoles : caller.roles;
+    const baseRealRoles =
+      navMode === 'isolated' && Array.isArray(isolatedRoles)
+        ? isolatedRoles
+        : workspaceMemberMode
+          ? memberEffectiveRoles
+          : caller.roles;
     // Even when logged in as app_owner / app_admin, viewing a workspace with a target role
     // (e.g. a recruiter workspace) must show ONLY the nav tree for that target role.
-    const effectiveRoles = viewAs?.role
-      ? [viewAs.role]
-      : workspaceTargetRole
-        ? [workspaceTargetRole]
-        : baseRealRoles;
+    const effectiveRoles = isViewAsWorkspaceMember
+      ? memberEffectiveRoles
+      : viewAs?.role
+        ? [viewAs.role]
+        : workspaceTargetRole
+          ? [workspaceTargetRole]
+          : baseRealRoles;
     const primaryRole = effectiveRoles[0] || null;
     const effectiveRoleSet = expandRoleAliases(effectiveRoles);
     const skipL1Template =
@@ -890,23 +1182,35 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
     const mobileShellScreen = screens['component-mobile-shell'] || null;
     const tier2L2Screen = screens['component-tier2-l2-bar'] || null;
     const sorted = sortNavRows(Array.isArray(rows) ? rows : []);
-    const items = includeAll
+    const rawItems = includeAll
       ? sorted
       : filterRowsByRoleAndAncestors(sorted, effectiveRoles, {
-          l1Allowlist,
+          l1Allowlist: workspaceMemberMode ? null : l1Allowlist,
           workspaceSlug: activeWorkspace,
+          workspaceMemberMode,
+          workspaceName: workspaceConfig?.name || null,
+          financeDomainOnly,
         });
+    const items = isAdmin && !isViewAsWorkspaceMember ? rawItems : rawItems.map(sanitizeNavItemForNonAdmin);
 
     return {
       status: 200,
       body: {
         ok: true,
         source: 'saas.entities',
-        app_slug: APP_SLUG,
+        app_slug: isAdmin ? APP_SLUG : undefined,
         navMode,
-        navAppSlug,
+        navAppSlug: isAdmin ? navAppSlug : undefined,
         targetDomain,
-        user: { email: caller.email, roles: effectiveRoles, realRoles: baseRealRoles },
+        user: {
+          email: caller.email,
+          roles: isViewAsWorkspaceMember
+            ? [viewAsRole]
+            : workspaceMemberMode
+              ? (caller.roles?.length ? caller.roles : [workspaceMemberRole])
+              : effectiveRoles,
+          realRoles: workspaceMemberMode ? (caller.roles || []) : baseRealRoles,
+        },
         viewAs,
         activeWorkspace,
         workspaceTargetRole,

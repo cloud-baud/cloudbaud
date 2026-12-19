@@ -163,7 +163,7 @@ export default function TaxAssumptionsModal({ isOpen, onClose, activeYear = 2022
                   </div>
                 </th>
                 <th className="p-2.5 px-3">
-                  <div className="flex items-center gap-1.5 text-cyan-300">
+                  <div className="flex items-center gap-1.5 text-violet-300">
                     <Home className="size-3" />
                     <span>Home Office %</span>
                   </div>
@@ -246,7 +246,7 @@ export default function TaxAssumptionsModal({ isOpen, onClose, activeYear = 2022
                           step="1"
                           value={data.homeUsePercent ?? ''}
                           onChange={(e) => handleCellChange(yr, 'homeUsePercent', e.target.value)}
-                          className="w-full bg-[#090f1e] border border-white/15 focus:border-cyan-400 rounded px-2 py-1 text-xs text-cyan-200 outline-none text-right font-mono"
+                          className="w-full bg-[#090f1e] border border-white/15 focus:border-violet-400 rounded px-2 py-1 text-xs text-violet-200 outline-none text-right font-mono"
                         />
                         <span className="text-white/40 text-xs">%</span>
                       </div>

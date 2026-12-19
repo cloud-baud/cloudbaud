@@ -197,7 +197,7 @@ export default function PdfExtractionModal({
                   PDF Extraction → Populate All Form 1040 Sections
                 </h2>
                 {extraction?.formType && extraction.formType !== 'UNKNOWN' && (
-                  <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-cyan-200">
+                  <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-violet-500/20 border border-violet-400/40 text-violet-200">
                     {extraction.formType}
                   </span>
                 )}
@@ -344,7 +344,7 @@ export default function PdfExtractionModal({
                       <button
                         type="button"
                         onClick={handleAddBlankW2Row}
-                        className="text-[10px] text-cyan-300 hover:text-white flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 cursor-pointer"
+                        className="text-[10px] text-violet-300 hover:text-white flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 cursor-pointer"
                       >
                         <Plus className="size-2.5" />
                         <span>Add Field</span>
@@ -372,7 +372,7 @@ export default function PdfExtractionModal({
                                 <button
                                   type="button"
                                   onClick={() => onSearchPdf(Math.round(Math.abs(Number(field.value))).toLocaleString())}
-                                  className="text-[10px] text-cyan-300 hover:text-white flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/5 hover:bg-cyan-500/20 border border-white/10 shrink-0 cursor-pointer"
+                                  className="text-[10px] text-violet-300 hover:text-white flex items-center gap-1 px-1.5 py-0.5 rounded bg-white/5 hover:bg-violet-500/20 border border-white/10 shrink-0 cursor-pointer"
                                   title="Highlight this value in the PDF viewer"
                                 >
                                   <Search className="size-2.5" />
@@ -493,7 +493,7 @@ export default function PdfExtractionModal({
                         if (items.length === 0) return null;
                         return (
                           <div key={sec.id} className="border-b border-white/10 last:border-b-0">
-                            <div className="px-3.5 py-2 bg-[#10182b] text-[11px] font-bold uppercase tracking-wider text-cyan-300 flex items-center justify-between">
+                            <div className="px-3.5 py-2 bg-[#10182b] text-[11px] font-bold uppercase tracking-wider text-violet-300 flex items-center justify-between">
                               <span>{sec.label}</span>
                               <span className="font-mono text-white/60">{items.length} line(s)</span>
                             </div>
@@ -520,7 +520,7 @@ export default function PdfExtractionModal({
                                   >
                                     <td className="py-1.5 px-3">
                                       <div className="flex items-center gap-1.5">
-                                        <span className="font-mono text-[10px] px-1 rounded bg-white/10 text-cyan-200 shrink-0">
+                                        <span className="font-mono text-[10px] px-1 rounded bg-white/10 text-violet-200 shrink-0">
                                           {row.formNumber} · {row.lineNo}
                                         </span>
                                         <span className="text-white/85 truncate max-w-[260px]" title={row.label}>

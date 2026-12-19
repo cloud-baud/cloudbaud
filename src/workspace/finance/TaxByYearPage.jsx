@@ -477,7 +477,7 @@ export default function TaxByYearPage() {
                                     `${financeBasePath}/taxes/filing?year=${primaryYearForFiling}&section=${filingSectionTarget}`
                                 )
                             }
-                            className="px-2.5 py-1 rounded-md font-semibold text-cyan-300 hover:text-white hover:bg-cyan-500/20 flex items-center gap-1 transition cursor-pointer"
+                            className="px-2.5 py-1 rounded-md font-semibold text-violet-300 hover:text-white hover:bg-violet-500/20 flex items-center gap-1 transition cursor-pointer"
                         >
                             <FileSpreadsheet className="size-3" />
                             <span>File {primaryYearForFiling}</span>
@@ -748,7 +748,7 @@ export default function TaxByYearPage() {
                                                         <div className="h-2 rounded-full bg-white/10 overflow-hidden">
                                                             <div
                                                                 className={`h-full rounded-full ${
-                                                                    draftVal < 0 ? 'bg-amber-400' : 'bg-cyan-400'
+                                                                    draftVal < 0 ? 'bg-amber-400' : 'bg-violet-400'
                                                                 }`}
                                                                 style={{ width: `${barPct}%` }}
                                                             />
@@ -870,7 +870,7 @@ export default function TaxByYearPage() {
                                                                                 `${financeBasePath}/taxes/filing?year=${yr}&section=${selectedLineDef.section}`
                                                                             )
                                                                         }
-                                                                        className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/15 text-cyan-300 border border-white/10 text-[10px] font-medium cursor-pointer"
+                                                                        className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/15 text-violet-300 border border-white/10 text-[10px] font-medium cursor-pointer"
                                                                     >
                                                                         File {yr}
                                                                     </button>
@@ -906,7 +906,7 @@ export default function TaxByYearPage() {
                                                 `${financeBasePath}/taxes/filing?year=${singleYear}&section=${filingSectionTarget}&form=${form.id}`
                                             )
                                         }
-                                        className="px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500/30 border border-cyan-500/30 text-[11px] font-semibold text-cyan-300 cursor-pointer"
+                                        className="px-2 py-0.5 rounded bg-violet-500/15 hover:bg-violet-500/30 border border-violet-500/30 text-[11px] font-semibold text-violet-300 cursor-pointer"
                                     >
                                         Open in {singleYear} Filing →
                                     </button>
@@ -951,7 +951,7 @@ export default function TaxByYearPage() {
                                                                 : ''
                                                         }`}
                                                     >
-                                                        <td className="py-2 px-3 font-mono text-[11px] text-cyan-300 align-top">
+                                                        <td className="py-2 px-3 font-mono text-[11px] text-violet-300 align-top">
                                                             {line.lineNo}
                                                         </td>
                                                         <td className="py-2 px-3 text-white/85 align-top">
@@ -1102,7 +1102,7 @@ export default function TaxByYearPage() {
                                                             `${financeBasePath}/taxes/filing?year=${yr}&section=${filingSectionTarget}`
                                                         )
                                                     }
-                                                    className="text-[10px] font-sans font-semibold text-cyan-300 hover:text-white hover:underline cursor-pointer"
+                                                    className="text-[10px] font-sans font-semibold text-violet-300 hover:text-white hover:underline cursor-pointer"
                                                 >
                                                     File {yr} →
                                                 </button>
@@ -1128,7 +1128,7 @@ export default function TaxByYearPage() {
                                                     setSelectedLineKey(row.key);
                                                     setMode('history', row.key);
                                                 }}
-                                                className="text-left hover:text-cyan-300 transition flex items-center gap-2 cursor-pointer w-full"
+                                                className="text-left hover:text-violet-300 transition flex items-center gap-2 cursor-pointer w-full"
                                                 title="Open Single Line Year-by-Year History"
                                             >
                                                 <span className="px-1.5 py-0.2 rounded bg-white/10 text-blue-200 font-mono text-[10px] shrink-0">

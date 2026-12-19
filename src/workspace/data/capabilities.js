@@ -11,16 +11,22 @@ import {
 import {
     AI_ENGINEERING_SUBCAPS,
     ENGINEERING_PILLAR_ENTRIES,
+    FULL_STACK_SUBCAPS,
 } from './engineeringCapabilities';
 
-export const technicalCapabilities = [
+const baseTechnicalCapabilities = [
     {
         id: 'data-engineering',
         slug: 'data-engineering',
         icon: Database,
         title: 'Data Engineering',
-        description: 'Databricks, Snowflake, PostgreSQL, MongoDB, SQL Server, Oracle, and cloud-native databases',
+        description: 'Microsoft Fabric, Azure Databricks, Snowflake, PostgreSQL, Spark Streaming, and governed Lakehouse pipelines',
         infographic: '/infographic-database.png',
+        bootcampTrack: {
+            name: 'Data Engineering',
+            credentials: 'Microsoft Fabric DP-700 / AI-300 + CompTIA Data+',
+            url: 'https://seattle-technical.com',
+        },
         capabilities: [
             {
                 slug: 'microsoft-fabric',
@@ -1262,6 +1268,55 @@ export const technicalCapabilities = [
     },
     ...ENGINEERING_PILLAR_ENTRIES
 ];
+
+function dedupeSubCaps(lists) {
+    const seen = new Set();
+    const out = [];
+    for (const list of lists) {
+        for (const item of list || []) {
+            const key = typeof item === 'object' ? item.slug || item.text : item;
+            if (!key || seen.has(key)) continue;
+            seen.add(key);
+            out.push(item);
+        }
+    }
+    return out;
+}
+
+const legacyCustomApps = baseTechnicalCapabilities.find((c) => c.slug === 'custom-applications')?.capabilities || [];
+const legacyMobileDev = baseTechnicalCapabilities.find((c) => c.slug === 'mobile-development')?.capabilities || [];
+
+const appDevelopmentEntry = {
+    id: 'app-development',
+    slug: 'app-development',
+    icon: Code,
+    title: 'App Development',
+    badge: 'Includes Mobile',
+    description: 'Full-stack web applications, scalable cloud APIs, and native & cross-platform mobile development (iOS, Android, React Native, Flutter, .NET MAUI)',
+    infographic: '/infographic-custom-apps.png',
+    bootcampTrack: {
+        name: 'App Development (Web & Mobile)',
+        credentials: 'Full-Stack Web, Cloud APIs & Mobile Engineering',
+        url: 'https://seattle-technical.com',
+    },
+    capabilities: dedupeSubCaps([FULL_STACK_SUBCAPS, legacyCustomApps, legacyMobileDev]),
+};
+
+export const technicalCapabilities = [
+    ...baseTechnicalCapabilities,
+    appDevelopmentEntry,
+];
+
+const PRIMARY_BOOTCAMP_SLUGS = [
+    'platforms-engineering',
+    'data-engineering',
+    'app-development',
+    'cybersecurity',
+];
+
+export const primaryBootcampCapabilities = PRIMARY_BOOTCAMP_SLUGS
+    .map((slug) => technicalCapabilities.find((cap) => cap.slug === slug))
+    .filter(Boolean);
 
 export const deliveryModels = [
     {

@@ -118,7 +118,7 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
                             {subCap.architecture.snippet && (
                                 <div className="rounded-lg border border-slate-800 bg-[#0d1117] p-4 font-mono text-xs text-slate-200 overflow-x-auto">
                                     <div className="flex items-center gap-1.5 text-[11px] text-slate-400 border-b border-slate-800 pb-2 mb-2.5">
-                                        <Code2 className="w-3.5 h-3.5 text-cyan-400" />
+                                        <Code2 className="w-3.5 h-3.5 text-violet-400" />
                                         <span>{subCap.architecture.snippetTitle || 'implementation.sql'}</span>
                                     </div>
                                     <pre className="whitespace-pre leading-relaxed text-emerald-300">{subCap.architecture.snippet}</pre>
@@ -181,8 +181,10 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
     // Helper to filter projects
     const getProjects = (tags, categories = []) => {
         return portfolioProjects.filter(p => {
-            const matchesTag = tags.some(t => p.tags.some(pt => pt.toLowerCase().includes(t.toLowerCase())));
-            const matchesCat = categories.some(c => p.category === c);
+            const matchesTag = tags.some(t => (p.tags || []).some(pt => pt.toLowerCase().includes(t.toLowerCase())));
+            const matchesCat = categories.some(c =>
+                Array.isArray(p.categories) ? p.categories.includes(c) : p.category === c
+            );
             return matchesTag || matchesCat;
         }).slice(0, 2); // Limit to 2 for preview
     };
@@ -193,7 +195,7 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
             <div className="flex justify-between items-start mb-4">
                 <div>
                     <span className="text-xs font-bold text-brand-blue mb-1 block">
-                        {project.category}
+                        {project.category || (Array.isArray(project.categories) ? project.categories[0] : project.industry)}
                     </span>
                     <h4 className="text-lg font-bold text-slate-900 dark:text-white leading-tight">
                         {project.title}
@@ -224,16 +226,58 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
         </div>
     );
 
-    // App Dev Data Preparation
-    let cloudCaps = [], mobileCaps = [], devOpsCaps = [];
-    if (slug === 'custom-applications') {
-        cloudCaps = [
-            ...capability.capabilities,
-            ...(technicalCapabilities.find(c => c.slug === 'cloud-solutions')?.capabilities || []),
-            ...(technicalCapabilities.find(c => c.slug === 'microsoft-platform')?.capabilities || [])
-        ];
-        mobileCaps = technicalCapabilities.find(c => c.slug === 'mobile-development')?.capabilities || [];
-        devOpsCaps = technicalCapabilities.find(c => c.slug === 'devops-infrastructure')?.capabilities || [];
+    const isAppDev = slug === 'app-development' || slug === 'custom-applications';
+
+    // App Dev Data Preparation (Web & Full-Stack, Mobile, Cloud & APIs)
+    let webCaps = [], mobileCaps = [], cloudApiCaps = [];
+    if (isAppDev) {
+        const allAppCaps = capability.capabilities || [];
+        const mobileSlugSet = new Set([
+            'react-native-pwa',
+            'offline-sync-mobile',
+            'maui',
+            'android',
+            'ios',
+            'ios-development',
+            'android-development',
+            'cross-platform-mobile',
+            'mobile-cicd',
+        ]);
+        const cloudApiSlugSet = new Set([
+            'microservices-architecture',
+            'api-development',
+            'node-python-fastapi',
+            'dotnet-enterprise-apis',
+            'edge-functions-webhooks',
+            'hub-spoke-tenancy',
+            'rbac-sso-auth',
+            'saas-provisioning',
+            'api-event-integration',
+            'erp-crm-integration',
+            'email-dns-automation',
+        ]);
+        const rawMobile = technicalCapabilities.find(c => c.slug === 'mobile-development')?.capabilities || [];
+        const mobileFromCaps = allAppCaps.filter(item => typeof item === 'object' && mobileSlugSet.has(item.slug));
+        const seenMobile = new Set();
+        mobileCaps = [...mobileFromCaps, ...rawMobile].filter(item => {
+            const k = typeof item === 'object' ? item.slug : item;
+            if (!k || seenMobile.has(k)) return false;
+            seenMobile.add(k);
+            return true;
+        });
+
+        cloudApiCaps = allAppCaps.filter(item => typeof item === 'object' && cloudApiSlugSet.has(item.slug));
+        if (!cloudApiCaps.length) {
+            cloudApiCaps = [
+                ...(technicalCapabilities.find(c => c.slug === 'cloud-solutions')?.capabilities || []),
+                ...(technicalCapabilities.find(c => c.slug === 'microsoft-platform')?.capabilities || []),
+            ];
+        }
+
+        webCaps = allAppCaps.filter(item => {
+            const k = typeof item === 'object' ? item.slug : item;
+            return !mobileSlugSet.has(k) && !cloudApiSlugSet.has(k);
+        });
     }
 
     return (
@@ -267,14 +311,19 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
                                 {Icon && <Icon className="h-8 w-8 text-white" />}
                             </div>
                             <h1 className="text-4xl md:text-5xl font-bold text-gray-900 dark:text-white mb-6 leading-tight">
-                                {capability.title} {slug === 'custom-applications' && '(App Dev)'}
+                                {capability.title}
                             </h1>
+                            {isAppDev && (
+                                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-brand-blue/10 border border-brand-blue/25 text-brand-blue text-xs font-semibold mb-4">
+                                    Includes Web &amp; Mobile
+                                </div>
+                            )}
                             <p className="text-xl text-gray-600 dark:text-slate-400 mb-8 leading-relaxed">
                                 {capability.description}
                             </p>
 
                             {/* Standard Competencies List (Visible ONLY for non-App Dev pages) */}
-                            {slug !== 'custom-applications' && (
+                            {!isAppDev && (
                                 <div className="space-y-4 mb-10">
                                     <h3 className="text-sm font-bold text-blue-600 dark:text-brand-blue mb-4">
                                         Key Competencies
@@ -333,23 +382,23 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
 
             {/* Content Section: Tabs (App Dev) or Grid (Standard) */}
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pb-12">
-                {slug === 'custom-applications' ? (
-                    <Tabs defaultValue="cloud" className="w-full">
+                {isAppDev ? (
+                    <Tabs defaultValue="web" className="w-full">
                         <TabsList className="grid w-full grid-cols-3 mb-8 h-auto p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
-                            <TabsTrigger value="cloud" className="py-3 text-sm md:text-base font-bold data-[state=active]:bg-white dark:data-[state=active]:bg-slate-700 data-[state=active]:text-brand-blue shadow-sm rounded-lg transition-all">
-                                Cloud & Web
+                            <TabsTrigger value="web" className="py-3 text-sm md:text-base font-bold data-[state=active]:bg-white dark:data-[state=active]:bg-slate-700 data-[state=active]:text-brand-blue shadow-sm rounded-lg transition-all">
+                                Web &amp; Full-Stack
                             </TabsTrigger>
                             <TabsTrigger value="mobile" className="py-3 text-sm md:text-base font-bold data-[state=active]:bg-white dark:data-[state=active]:bg-slate-700 data-[state=active]:text-brand-blue shadow-sm rounded-lg transition-all">
-                                Mobile
+                                Mobile (iOS, Android &amp; Cross-Platform)
                             </TabsTrigger>
-                            <TabsTrigger value="devops" className="py-3 text-sm md:text-base font-bold data-[state=active]:bg-white dark:data-[state=active]:bg-slate-700 data-[state=active]:text-brand-blue shadow-sm rounded-lg transition-all">
-                                DevOps
+                            <TabsTrigger value="cloud-apis" className="py-3 text-sm md:text-base font-bold data-[state=active]:bg-white dark:data-[state=active]:bg-slate-700 data-[state=active]:text-brand-blue shadow-sm rounded-lg transition-all">
+                                Cloud &amp; APIs
                             </TabsTrigger>
                         </TabsList>
 
-                        <TabsContent value="cloud" className="space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-500">
+                        <TabsContent value="web" className="space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-500">
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                {cloudCaps.map((item, idx) => {
+                                {webCaps.map((item, idx) => {
                                     const isLink = typeof item === 'object' && item.slug;
                                     const text = isLink ? item.text || item.title : item;
                                     const desc = isLink ? item.description : null;
@@ -359,7 +408,7 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
                                                 <CheckCircle className="w-5 h-5 text-brand-blue mt-1 shrink-0" />
                                                 <div>
                                                     {isLink ? (
-                                                        <Link to={`/capabilities/custom-applications/${item.slug}`} className="font-bold text-lg text-slate-900 dark:text-white hover:text-brand-blue transition-colors">
+                                                        <Link to={`${basePath}/capabilities/${slug}/${item.slug}`} className="font-bold text-lg text-slate-900 dark:text-white hover:text-brand-blue transition-colors">
                                                             {text}
                                                         </Link>
                                                     ) : (
@@ -372,11 +421,11 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
                                     );
                                 })}
                             </div>
-                            {/* Cloud Success Stories */}
+                            {/* Web & Full-Stack Success Stories */}
                             <div className="mt-10 border-t border-slate-200 dark:border-slate-800 pt-8">
-                                <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-6">Success Stories: Cloud & Web</h3>
+                                <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-6">Success Stories: Web &amp; Full-Stack</h3>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                    {getProjects(['Cloud', 'React', 'Web', 'Azure', 'AWS'], ['Custom Applications', 'Architecture']).map(p => (
+                                    {getProjects(['React', 'Web', 'API', 'Power BI'], ['App Development', 'App Innovation']).map(p => (
                                         <ProjectCard key={p.id} project={p} />
                                     ))}
                                 </div>
@@ -389,13 +438,16 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
                                     const isLink = typeof item === 'object' && item.slug;
                                     const text = isLink ? item.text || item.title : item;
                                     const desc = isLink ? item.description : null;
+                                    const targetSubSlug = isLink && capability.capabilities?.some(c => typeof c === 'object' && c.slug === item.slug)
+                                        ? `/capabilities/${slug}/${item.slug}`
+                                        : `/capabilities/mobile-development/${item.slug}`;
                                     return (
                                         <div key={idx} className="bg-slate-50 dark:bg-slate-900/50 p-6 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-brand-blue/50 transition-colors">
                                             <div className="flex items-start gap-3">
                                                 <CheckCircle className="w-5 h-5 text-emerald-500 mt-1 shrink-0" />
                                                 <div>
                                                     {isLink ? (
-                                                        <Link to={`/capabilities/mobile-development/${item.slug}`} className="font-bold text-lg text-slate-900 dark:text-white hover:text-brand-blue transition-colors">
+                                                        <Link to={`${basePath}${targetSubSlug}`} className="font-bold text-lg text-slate-900 dark:text-white hover:text-brand-blue transition-colors">
                                                             {text}
                                                         </Link>
                                                     ) : (
@@ -410,18 +462,18 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
                             </div>
                             {/* Mobile Success Stories */}
                             <div className="mt-10 border-t border-slate-200 dark:border-slate-800 pt-8">
-                                <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-6">Success Stories: Mobile</h3>
+                                <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-6">Success Stories: Mobile &amp; Cross-Platform</h3>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                    {getProjects(['Mobile', 'Android', 'iOS', 'Native'], ['Mobile Development']).map(p => (
+                                    {getProjects(['Mobile', 'Android', 'iOS', 'React', 'Redis'], ['App Development', 'Mobile Development', 'App Innovation']).map(p => (
                                         <ProjectCard key={p.id} project={p} />
                                     ))}
                                 </div>
                             </div>
                         </TabsContent>
 
-                        <TabsContent value="devops" className="space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-500">
+                        <TabsContent value="cloud-apis" className="space-y-8 animate-in fade-in slide-in-from-bottom-2 duration-500">
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                {devOpsCaps.map((item, idx) => {
+                                {cloudApiCaps.map((item, idx) => {
                                     const isLink = typeof item === 'object' && item.slug;
                                     const text = isLink ? item.text || item.title : item;
                                     const desc = isLink ? item.description : null;
@@ -431,7 +483,7 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
                                                 <CheckCircle className="w-5 h-5 text-brand-aqua mt-1 shrink-0" />
                                                 <div>
                                                     {isLink ? (
-                                                        <Link to={`/capabilities/devops-infrastructure/${item.slug}`} className="font-bold text-lg text-slate-900 dark:text-white hover:text-brand-blue transition-colors">
+                                                        <Link to={`${basePath}/capabilities/${slug}/${item.slug}`} className="font-bold text-lg text-slate-900 dark:text-white hover:text-brand-blue transition-colors">
                                                             {text}
                                                         </Link>
                                                     ) : (
@@ -444,11 +496,11 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
                                     );
                                 })}
                             </div>
-                            {/* DevOps Success Stories */}
+                            {/* Cloud & APIs Success Stories */}
                             <div className="mt-10 border-t border-slate-200 dark:border-slate-800 pt-8">
-                                <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-6">Success Stories: DevOps</h3>
+                                <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-6">Success Stories: Cloud &amp; APIs</h3>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                                    {getProjects(['DevOps', 'Kubernetes', 'Terraform'], ['Architecture']).map(p => (
+                                    {getProjects(['API', 'FastAPI', 'Cosmos DB', 'Azure'], ['App Development', 'App Innovation']).map(p => (
                                         <ProjectCard key={p.id} project={p} />
                                     ))}
                                 </div>
@@ -458,7 +510,7 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
                 ) : (
                     /* Standard Layout Success Stories */
                     <div className="space-y-16">
-                        {slug === 'devops-infrastructure' && (
+                        {(slug === 'platforms-engineering' || slug === 'devops-infrastructure') && (
                             <div className="mt-12 border-t border-gray-100 dark:border-slate-800 pt-12">
                                 <div className="text-center mb-10">
                                     <h2 className="text-3xl font-bold text-foreground mb-4">Operational Visibility & Insights</h2>
@@ -476,10 +528,15 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
                             </h2>
                             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-2 gap-8 max-w-5xl mx-auto">
                                 {getProjects(
-                                    [capability.title, ...capability.tags || []],
-                                    [capability.title === 'AI Engineering' ? 'AI Engineering' :
-                                        capability.title === 'Data Engineering' ? 'Database Development' :
-                                            'Architecture']
+                                    [capability.title, ...(capability.tags || [])],
+                                    [
+                                        capability.title,
+                                        slug === 'data-engineering' ? 'Data & Analytics' :
+                                        slug === 'platforms-engineering' ? 'Cloud Platform' :
+                                        slug === 'cybersecurity' ? 'Security & Compliance' :
+                                        slug === 'ai-engineering' ? 'AI & Engineering' :
+                                        'Architecture'
+                                    ]
                                 ).map(p => (
                                     <ProjectCard key={p.id} project={p} />
                                 ))}
@@ -501,7 +558,7 @@ const CapabilityDetailPage = ({ embedded = false, slugOverride = null, subSlugOv
                     <Button
                         asChild
                         size="lg"
-                        className="bg-brand-blue hover:bg-brand-blue/90 text-black px-10 py-7 text-xl rounded-lg font-bold"
+                        className="bg-brand-blue hover:bg-brand-blue/90 text-white px-10 py-7 text-xl rounded-lg font-bold"
                     >
                         <Link to="/contact">
                             Get in Touch

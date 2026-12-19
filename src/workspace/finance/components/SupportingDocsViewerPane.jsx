@@ -499,15 +499,15 @@ export default function SupportingDocsViewerPane({
               const cellCoord = activeNode.yearCoords[year] || activeNode.cellCoord2022;
 
               return (
-                <div className="bg-cyan-950/90 border-b border-cyan-400/50 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-cyan-200 shrink-0 shadow-sm animate-in fade-in">
+                <div className="bg-purple-950/90 border-b border-violet-400/50 px-3 py-1.5 flex items-center justify-between gap-2 text-xs text-violet-200 shrink-0 shadow-sm animate-in fade-in">
                   <div className="flex items-center gap-1.5">
-                    <Link2 className="size-3.5 text-cyan-400 animate-pulse" />
+                    <Link2 className="size-3.5 text-violet-400 animate-pulse" />
                     <span className="font-semibold text-white">3-Panel Live Trace:</span>
                     <span className="font-mono text-amber-300 font-bold bg-black/40 px-1 rounded">
                       Box 1 (${activeNode.amount2022.toLocaleString()})
                     </span>
                     <span>⟷</span>
-                    <span className="font-mono text-cyan-300 font-bold bg-black/40 px-1 rounded">
+                    <span className="font-mono text-violet-300 font-bold bg-black/40 px-1 rounded">
                       Worksheet [{cellCoord}]
                     </span>
                     <span>⟷</span>
@@ -515,7 +515,7 @@ export default function SupportingDocsViewerPane({
                       1040 [{activeNode.form1040LineLabel}]
                     </span>
                   </div>
-                  <span className="text-[10px] text-cyan-300/80 font-medium hidden sm:inline">Active Synchronized Field</span>
+                  <span className="text-[10px] text-violet-300/80 font-medium hidden sm:inline">Active Synchronized Field</span>
                 </div>
               );
             })()}

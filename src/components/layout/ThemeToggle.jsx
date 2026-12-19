@@ -3,7 +3,7 @@ import { useTheme } from 'next-themes';
 import { Sun, Moon } from 'lucide-react';
 import { Button } from '@/shared/ui/button';
 
-const ThemeToggle = () => {
+const ThemeToggle = ({ forceDark = false }) => {
     const { theme, setTheme } = useTheme();
     const [mounted, setMounted] = useState(false);
 
@@ -25,7 +25,11 @@ const ThemeToggle = () => {
             variant="ghost"
             size="icon"
             onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-            className="w-10 h-10 rounded-lg flex items-center justify-center hover:bg-accent/50 text-muted-foreground hover:text-foreground transition-colors"
+            className={`w-10 h-10 rounded-lg flex items-center justify-center transition-colors ${
+                forceDark
+                    ? 'text-slate-300 hover:text-white hover:bg-white/10'
+                    : 'hover:bg-accent/50 text-muted-foreground hover:text-foreground'
+            }`}
             aria-label="Toggle theme"
         >
             {theme === 'dark' ? (

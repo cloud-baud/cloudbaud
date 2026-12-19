@@ -8,6 +8,7 @@ import {
   Github,
   GripVertical,
   Linkedin,
+  ListChecks,
   Mail,
   MapPin,
   Megaphone,
@@ -64,6 +65,7 @@ export default function HomeL3Rail({
   workspaceTargetRole = null,
   canReorderNav = false,
   onReorderNavGroup,
+  onSelectL3,
   onOpenShareModal,
 }) {
   const location = useLocation();
@@ -73,6 +75,7 @@ export default function HomeL3Rail({
   const [jobApps, setJobApps] = useState([]);
   const [people, setPeople] = useState([]);
   const [workspaceMembers, setWorkspaceMembers] = useState([]);
+  const [canManageMembers, setCanManageMembers] = useState(false);
   const dragSourceIdRef = useRef(null);
   const [draggingId, setDraggingId] = useState(null);
   const [dropTarget, setDropTarget] = useState(null);
@@ -81,9 +84,9 @@ export default function HomeL3Rail({
   const effectiveRoleList = Array.isArray(effectiveRoles)
     ? effectiveRoles.map((r) => String(r || '').toLowerCase()).filter(Boolean)
     : [];
-  const isAdminReal = userRoles.some((r) => ['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin'].includes(r));
+  const isAdminReal = userRoles.some((r) => ['app_admin', 'app_owner', 'sys_admin', 'sysadmin'].includes(r));
   const resolvedTargetRole = String(
-    viewAs?.role || workspaceTargetRole || (location.pathname.startsWith('/apply') ? 'recruiter' : '')
+    viewAs?.role || workspaceTargetRole || (!user && location.pathname.startsWith('/apply') ? 'recruiter' : '')
   )
     .trim()
     .toLowerCase();
@@ -98,10 +101,10 @@ export default function HomeL3Rail({
 
   useEffect(() => {
     let active = true;
-    const canFetchPrivate = Boolean(user) && !isRecruiterView;
+    const canFetchAdminHome = Boolean(user) && isAdminReal && !viewAs?.role && !isRecruiterView;
     const isScopedWorkspace = Boolean(activeWorkspace);
     const fetchWorkspaceMembers = async () => {
-      if (!activeWorkspace) return [];
+      if (!activeWorkspace) return { items: [], canManage: false };
       try {
         const headers = {
           'X-Synolic-Workspace': activeWorkspace,
@@ -116,31 +119,35 @@ export default function HomeL3Rail({
           `/api/entities?kind=workspace_members&workspace=${encodeURIComponent(activeWorkspace)}`,
           { headers, credentials: 'omit', cache: 'no-store' }
         );
-        if (!res.ok) return [];
+        if (!res.ok) return { items: [], canManage: false };
         const json = await res.json();
-        return Array.isArray(json?.items) ? json.items : [];
+        return {
+          items: Array.isArray(json?.items) ? json.items : [],
+          canManage: Boolean(json?.canManage),
+        };
       } catch {
-        return [];
+        return { items: [], canManage: false };
       }
     };
     const loadMembersAndMeta = () => {
       Promise.all([
-        !isScopedWorkspace && canFetchPrivate
+        !isScopedWorkspace && canFetchAdminHome
           ? listSpokeEntities('workspace', { limit: 50 }).catch(() => [])
           : Promise.resolve([]),
-        !isScopedWorkspace || isRecruiterView
-          ? listSpokeEntities('job_application', { publicRead: true, limit: 20 }).catch(() => [])
+        isRecruiterView || (canFetchAdminHome && !isScopedWorkspace)
+          ? listSpokeEntities('job_application', { publicRead: !user, limit: 20 }).catch(() => [])
           : Promise.resolve([]),
-        !isScopedWorkspace && canFetchPrivate
+        !isScopedWorkspace && canFetchAdminHome
           ? listSpokeEntities('account', { limit: 8 }).catch(() => [])
           : Promise.resolve([]),
         fetchWorkspaceMembers(),
-      ]).then(([wsRows, appRows, acctRows, memberRows]) => {
+      ]).then(([wsRows, appRows, acctRows, memberPayload]) => {
         if (!active) return;
         setWorkspaces(Array.isArray(wsRows) ? wsRows : []);
         setJobApps(Array.isArray(appRows) ? appRows : []);
         setPeople(Array.isArray(acctRows) ? acctRows : []);
-        setWorkspaceMembers(Array.isArray(memberRows) ? memberRows : []);
+        setWorkspaceMembers(Array.isArray(memberPayload?.items) ? memberPayload.items : []);
+        setCanManageMembers(Boolean(memberPayload?.canManage));
       });
     };
 
@@ -148,8 +155,10 @@ export default function HomeL3Rail({
 
     const onMembersUpdated = () => {
       if (!active) return;
-      void fetchWorkspaceMembers().then((memberRows) => {
-        if (active) setWorkspaceMembers(Array.isArray(memberRows) ? memberRows : []);
+      void fetchWorkspaceMembers().then((memberPayload) => {
+        if (!active) return;
+        setWorkspaceMembers(Array.isArray(memberPayload?.items) ? memberPayload.items : []);
+        setCanManageMembers(Boolean(memberPayload?.canManage));
       });
     };
     window.addEventListener('synolic:workspace-members-updated', onMembersUpdated);
@@ -208,17 +217,21 @@ export default function HomeL3Rail({
   const overviewItems = useMemo(() => {
     const items = [
       { id: 'ov_feed', label: 'My Feed', href: base, icon: FileText },
-      { id: 'ov_inbox', label: 'Unified Inbox', href: `${base}/inbox`, icon: Mail },
-      { id: 'ov_cal', label: 'Calendar', href: `${base}/calendar`, icon: Calendar },
+      { id: 'ov_tasks', label: 'My Tasks', href: `${base}/home/tasks?assignee=me`, icon: ListChecks },
     ];
-    if (!activeWorkspace) {
+    if (isAdminReal && !viewAs?.role) {
+      items.push({ id: 'ov_inbox', label: 'Unified Inbox', href: `${base}/inbox`, icon: Mail });
+    }
+    items.push({ id: 'ov_cal', label: 'Calendar', href: `${base}/calendar`, icon: Calendar });
+    if (!activeWorkspace && isAdminReal && !viewAs?.role) {
       items.push({ id: 'ov_net', label: 'My Network', href: '/collaboration/directory', icon: Users });
     }
     return items;
-  }, [activeWorkspace, base]);
+  }, [activeWorkspace, base, isAdminReal, viewAs?.role]);
 
+  const isScCeWorkspace = activeWsLower === 'sc-cont-education';
   const workspaceFavorites = useMemo(() => {
-    if (!activeWsLower) return [];
+    if (!activeWsLower || isScCeWorkspace) return [];
     return (navItems || [])
       .filter((n) => {
         if (Number(n.level) !== 3 || !n.href || n.parent_id === 'hub_home') return false;
@@ -238,9 +251,32 @@ export default function HomeL3Rail({
         return Number(a.rank ?? 100) - Number(b.rank ?? 100);
       })
       .slice(0, 6);
-  }, [activeWsLower, navItems]);
+  }, [activeWsLower, isScCeWorkspace, navItems]);
 
   const backlogItem = navItems.find((n) => n.nav_key === 'app_backlog');
+  const favoriteItems = useMemo(() => {
+    if (!isScCeWorkspace) return [];
+    return [
+      {
+        id: 'fav_project_backlog',
+        label: 'Project Backlog',
+        href: `${base}/home/backlog`,
+        icon: FileText,
+      },
+      {
+        id: 'fav_it_alignment',
+        label: 'IT Alignment',
+        href: `${base}/home/it-alignment`,
+        icon: ShieldCheck,
+      },
+      {
+        id: 'fav_classroom_design',
+        label: 'Classroom Design',
+        href: `${base}/home/classroom-design`,
+        icon: BookOpen,
+      },
+    ];
+  }, [base, isScCeWorkspace]);
   const displayPeople = useMemo(() => {
     if (activeWorkspace) {
       if (workspaceMembers.length > 0) return workspaceMembers;
@@ -298,7 +334,7 @@ export default function HomeL3Rail({
         >
           <PanelLeftOpen className="w-4 h-4" />
         </button>
-        {!isRecruiterView && (
+        {!isRecruiterView && isAdminReal && !viewAs?.role && (
           <Link
             to="/settings/profile/account-info"
             title="Create New"
@@ -312,7 +348,7 @@ export default function HomeL3Rail({
           overviewItems.map((it) => {
             const Icon = it.icon;
             return (
-              <Link key={it.id} to={it.href} title={it.label} className="p-1.5 rounded">
+              <Link key={it.id} to={it.href} title={it.label} onClick={() => onSelectL3?.()} className="p-1.5 rounded">
                 <Icon className="w-4 h-4" />
               </Link>
             );
@@ -320,7 +356,7 @@ export default function HomeL3Rail({
         {homeL3Shortcuts.map((it) => {
           const Icon = it.icon;
           return (
-            <Link key={it.id} to={it.href} title={it.label} className="p-1.5 rounded">
+            <Link key={it.id} to={it.href} title={it.label} onClick={() => onSelectL3?.()} className="p-1.5 rounded">
               <Icon className="w-4 h-4" />
             </Link>
           );
@@ -382,7 +418,7 @@ export default function HomeL3Rail({
                 >
                   + Weekly Status Report
                 </Link>
-                {onOpenShareModal && (
+                {onOpenShareModal && canManageMembers && (
                   <button
                     type="button"
                     onClick={() => {
@@ -397,13 +433,15 @@ export default function HomeL3Rail({
               </>
             ) : (
               <>
-                <Link
-                  to="/settings/profile/account-info"
-                  onClick={() => setShowCreateMenu(false)}
-                  className="block px-2 py-1.5 rounded hover:opacity-90"
-                >
-                  + New Workspace
-                </Link>
+                {isAdminReal && !viewAs?.role && (
+                  <Link
+                    to="/settings/profile/account-info"
+                    onClick={() => setShowCreateMenu(false)}
+                    className="block px-2 py-1.5 rounded hover:opacity-90"
+                  >
+                    + New Workspace
+                  </Link>
+                )}
                 <Link
                   to={backlogItem?.href || `${base}/curriculum/backlog/sprints`}
                   onClick={() => setShowCreateMenu(false)}
@@ -411,34 +449,49 @@ export default function HomeL3Rail({
                 >
                   + New Sprint Card
                 </Link>
-                <Link
-                  to={`${base}/finance`}
-                  onClick={() => setShowCreateMenu(false)}
-                  className="block px-2 py-1.5 rounded hover:opacity-90"
-                >
-                  + Log Revenue / Expense
-                </Link>
+                {isAdminReal && !viewAs?.role && (
+                  <Link
+                    to={`${base}/finance`}
+                    onClick={() => setShowCreateMenu(false)}
+                    className="block px-2 py-1.5 rounded hover:opacity-90"
+                  >
+                    + Log Revenue / Expense
+                  </Link>
+                )}
               </>
             )}
           </div>
         )}
 
-        {/* Overview Section (hidden for external recruiter view) */}
+        {/* My Dashboard Section (hidden for external recruiter view) */}
         {!isRecruiterView && (
           <div className="space-y-1">
             <div
               className="px-1.5 pb-1 font-semibold"
               style={{ fontSize: 'var(--font-meta-size, 10px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
             >
-              Overview
+              My Dashboard
             </div>
             {overviewItems.map((it) => {
               const Icon = it.icon;
-              const active = isPathActive(it.href);
+              const active =
+                it.id === 'ov_tasks'
+                  ? (() => {
+                      const norm = location.pathname.replace(/\/+$/, '').toLowerCase();
+                      const onTasksRoute =
+                        norm.endsWith('/home/tasks') ||
+                        norm.includes('/home/tasks/') ||
+                        norm === '/collaboration/tasks';
+                      if (!onTasksRoute) return false;
+                      if (!activeWorkspace) return true;
+                      return new URLSearchParams(location.search || '').get('assignee') !== 'all';
+                    })()
+                  : isPathActive(it.href);
               return (
                 <Link
                   key={it.id}
                   to={it.href}
+                  onClick={() => onSelectL3?.()}
                   className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
                   style={
                     active
@@ -552,7 +605,9 @@ export default function HomeL3Rail({
                   onClick={(e) => {
                     if (wasRecentlyDragged()) {
                       e.preventDefault();
+                      return;
                     }
+                    onSelectL3?.();
                   }}
                   title={draggableEnabled ? 'Drag up/down to reorder' : undefined}
                   className={`group flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium transition-opacity select-none ${
@@ -594,49 +649,84 @@ export default function HomeL3Rail({
           background: 'color-mix(in srgb, currentColor 3%, transparent)',
         }}
       >
-        <div className="space-y-1">
-          <div
-            className="px-1.5 pb-1 font-semibold"
-            style={{ fontSize: 'var(--font-meta-size, 10px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
-          >
-            {isRecruiterView ? 'Workspace' : 'Favorites'}
-          </div>
-          {!isRecruiterView && (
-            <Link
-              to={backlogItem?.href || `${base}/engineering/backlog/items`}
-              className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
-              style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
-            >
-              <FileText className="w-4 h-4 shrink-0" />
-              <span className="truncate">My tasks</span>
-            </Link>
-          )}
-          {!isRecruiterView &&
-            activeWorkspace &&
-            workspaceFavorites.map((fav) => {
-              const FavIcon = iconForNavKey(fav.nav_key, fav.label);
-              const active = isPathActive(fav.href);
-              return (
-                <Link
-                  key={fav.id || fav.nav_key}
-                  to={fav.href}
-                  className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
-                  style={
-                    active
-                      ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
-                      : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
-                  }
-                >
-                  <FavIcon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{fav.label}</span>
-                </Link>
-              );
-            })}
-          {!isRecruiterView &&
-            !activeWorkspace &&
-            workspaces
-              .filter((w) => w.workspace_kind !== 'job_application')
-              .map((w) => (
+        {(() => {
+          const nonJobAppWorkspaces =
+            !isRecruiterView && !activeWorkspace
+              ? workspaces.filter((w) => w.workspace_kind !== 'job_application')
+              : [];
+          const visibleJobApps =
+            !activeWorkspace || isRecruiterView
+              ? (workspaces.filter((w) => w.workspace_kind === 'job_application').length > 0
+                  ? workspaces.filter((w) => w.workspace_kind === 'job_application')
+                  : jobApps
+                ).filter((app) => !isRecruiterView || !targetWsSlug || app.slug === targetWsSlug)
+              : [];
+          const showFavoritesSection = isRecruiterView
+            ? visibleJobApps.length > 0
+            : isScCeWorkspace
+              ? favoriteItems.length > 0
+              : (activeWorkspace && workspaceFavorites.length > 0) ||
+                nonJobAppWorkspaces.length > 0 ||
+                visibleJobApps.length > 0;
+          if (!showFavoritesSection) return null;
+          return (
+            <div className="space-y-1">
+              <div
+                className="px-1.5 pb-1 font-semibold"
+                style={{ fontSize: 'var(--font-meta-size, 10px)', color: 'color-mix(in srgb, currentColor 90%, transparent)' }}
+              >
+                {isRecruiterView ? 'Workspace' : 'Favorites'}
+              </div>
+              {!isRecruiterView &&
+                (isScCeWorkspace ? (
+                  favoriteItems.map((fav) => {
+                    const FavIcon = fav.icon;
+                    const curPath = location.pathname.replace(/\/+$/, '');
+                    const targetPath = String(fav.href || '').split('?')[0].replace(/\/+$/, '');
+                    const active =
+                      isPathActive(fav.href) ||
+                      Boolean(targetPath && curPath.startsWith(`${targetPath}/`));
+                    return (
+                      <Link
+                        key={fav.id}
+                        to={fav.href}
+                        onClick={() => onSelectL3?.()}
+                        className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
+                        style={
+                          active
+                            ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
+                            : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
+                        }
+                      >
+                        <FavIcon className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{fav.label}</span>
+                      </Link>
+                    );
+                  })
+                ) : (
+                  activeWorkspace &&
+                  workspaceFavorites.map((fav) => {
+                    const FavIcon = iconForNavKey(fav.nav_key, fav.label);
+                    const active = isPathActive(fav.href);
+                    return (
+                      <Link
+                        key={fav.id || fav.nav_key}
+                        to={fav.href}
+                        onClick={() => onSelectL3?.()}
+                        className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
+                        style={
+                          active
+                            ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
+                            : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
+                        }
+                      >
+                        <FavIcon className="w-4 h-4 shrink-0" />
+                        <span className="truncate">{fav.label}</span>
+                      </Link>
+                    );
+                  })
+                ))}
+              {nonJobAppWorkspaces.map((w) => (
                 <Link
                   key={w.id}
                   to={w.route || `/collaboration/${w.slug}`}
@@ -653,13 +743,7 @@ export default function HomeL3Rail({
                   </span>
                 </Link>
               ))}
-          {(!activeWorkspace || isRecruiterView) &&
-            (workspaces.filter((w) => w.workspace_kind === 'job_application').length > 0
-              ? workspaces.filter((w) => w.workspace_kind === 'job_application')
-              : jobApps
-            )
-              .filter((app) => !isRecruiterView || !targetWsSlug || app.slug === targetWsSlug)
-              .map((app) => {
+              {visibleJobApps.map((app) => {
                 const href = app.route || `/apply/${app.slug}`;
                 const active = location.pathname === href;
                 return (
@@ -678,7 +762,9 @@ export default function HomeL3Rail({
                   </Link>
                 );
               })}
-        </div>
+            </div>
+          );
+        })()}
 
         {isRecruiterView && (
           <div className="space-y-1.5 pt-1">
@@ -789,7 +875,7 @@ export default function HomeL3Rail({
           >
             <span>People</span>
             <div className="flex items-center gap-1">
-              {onOpenShareModal && user && !isRecruiterView && (
+              {onOpenShareModal && user && !isRecruiterView && canManageMembers && (
                 <button
                   type="button"
                   onClick={onOpenShareModal}
@@ -903,7 +989,7 @@ export default function HomeL3Rail({
                   {rowContent}
                 </div>
               ) : activeWorkspace ? (
-                onOpenShareModal && user ? (
+                onOpenShareModal && user && canManageMembers ? (
                   <button
                     key={p.id}
                     type="button"
@@ -924,7 +1010,7 @@ export default function HomeL3Rail({
                     {rowContent}
                   </div>
                 )
-              ) : (
+              ) : isAdminReal && !viewAs?.role ? (
                 <Link
                   key={p.id}
                   to="/collaboration/directory"
@@ -934,6 +1020,15 @@ export default function HomeL3Rail({
                 >
                   {rowContent}
                 </Link>
+              ) : (
+                <div
+                  key={p.id}
+                  title={memberTitle}
+                  className="flex items-center gap-2 px-2 py-1.5 rounded-md font-medium"
+                  style={{ fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }}
+                >
+                  {rowContent}
+                </div>
               );
             })
           )}

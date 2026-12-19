@@ -332,7 +332,7 @@ const AssessmentEngine = ({ config, assessmentType, ...props }) => {
                     <Button
                         type="submit"
                         disabled={isSubmitting}
-                        className="bg-brand-blue hover:bg-brand-blue/90 text-black font-bold px-8 shadow-[0_0_15px_rgba(0,210,255,0.3)]"
+                        className="bg-brand-blue hover:bg-brand-blue/90 text-white font-bold px-8 shadow-[0_0_15px_rgba(124,58,237,0.35)]"
                     >
                         {isSubmitting ? (
                             <span className="flex items-center"><LucideIcons.Loader2 className="mr-2 h-4 w-4 animate-spin" /> Processing...</span>

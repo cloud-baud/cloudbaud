@@ -622,8 +622,13 @@ export default function SynolicSectionView() {
     canonicalSubPath === '/collaboration/operations/backlog' ||
     canonicalSubPath.startsWith('/collaboration/operations/backlog/') ||
     canonicalSubPath === '/collaboration/home/tasks' ||
+    canonicalSubPath.startsWith('/collaboration/home/tasks/') ||
+    canonicalSubPath === '/collaboration/home/backlog' ||
+    canonicalSubPath.startsWith('/collaboration/home/backlog/') ||
     canonicalSubPath === '/collaboration/tasks' ||
     String(activeNode?.nav_key || '') === 'l3_home_tasks' ||
+    String(activeNode?.nav_key || '').startsWith('l4_home_tasks_') ||
+    String(activeNode?.nav_key || '') === 'l3_home_backlog' ||
     String(activeNode?.nav_key || '') === 'app_backlog' ||
     String(activeNode?.nav_key || '').startsWith('l3_backlog_') ||
     String(activeNode?.nav_key || '').startsWith('l4_backlog_');
@@ -646,6 +651,28 @@ export default function SynolicSectionView() {
     const navKey = String(activeNode?.nav_key || '').toLowerCase();
     if (urlWorkspaceSlug && (!wsPrefixMatch[2] || wsPrefixMatch[2] === '/')) {
       return <ScEducationHub mode="executive" />;
+    }
+    // Policy: shell.l3_updates_l4_and_editor_only — Home-scoped SC CE Favorites keep HomeL3Rail & update L4 + editor only
+    if (
+      canonicalSubPath === '/collaboration/home/it-alignment' ||
+      canonicalSubPath.startsWith('/collaboration/home/it-alignment/') ||
+      navKey === 'l3_home_it_alignment' ||
+      navKey.startsWith('l4_home_it_')
+    ) {
+      const sp = new URLSearchParams(location.search || '');
+      const rawTab = String(sp.get('tab') || 'overview').trim().toLowerCase();
+      const itTab = ['overview', 'deck', 'federation', 'graph-api', 'azure-devtest'].includes(rawTab)
+        ? rawTab
+        : 'overview';
+      return <ScItMeetingWorkbench key={itTab} initialTab={itTab} />;
+    }
+    if (
+      canonicalSubPath === '/collaboration/home/classroom-design' ||
+      canonicalSubPath.startsWith('/collaboration/home/classroom-design/') ||
+      navKey === 'l3_home_classroom_design' ||
+      navKey.startsWith('l4_home_classroom_')
+    ) {
+      return <ScEducationHub mode="logistics" />;
     }
     // Program Overview L3 "IT Alignment" + L4 Sub-Views (Dec 15, 2026 SC IT Meeting Prep)
     if (
@@ -816,10 +843,16 @@ export default function SynolicSectionView() {
       return <ScEducationHub mode="operations" />;
     }
     if (
-      canonicalSubPath.startsWith('/collaboration/sales-marketing/marketing') ||
       canonicalSubPath === '/collaboration/sales-marketing' ||
+      canonicalSubPath.startsWith('/collaboration/sales-marketing/') ||
       navKey === 'app_marketing' ||
-      navKey === 'hub_sales'
+      navKey === 'app_sales' ||
+      navKey === 'app_crm' ||
+      navKey === 'hub_sales' ||
+      navKey.startsWith('l3_mkt_') ||
+      navKey.startsWith('l4_mkt_') ||
+      navKey.startsWith('l3_sales_') ||
+      navKey.startsWith('l4_sales_')
     ) {
       return <ScEducationHub mode="marketing" />;
     }

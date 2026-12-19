@@ -55,7 +55,7 @@ const PortfolioPage = () => {
                                 key={category}
                                 onClick={() => setSelectedCategory(category)}
                                 className={`px-4 py-2 rounded-full font-medium transition-all duration-300 ${selectedCategory === category
-                                    ? 'bg-brand-blue text-black shadow-lg shadow-brand-blue/20'
+                                    ? 'bg-brand-blue text-white shadow-lg shadow-brand-blue/25'
                                     : 'bg-gray-100 dark:bg-slate-800 text-gray-600 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-slate-700'
                                     }`}
                             >
@@ -146,7 +146,7 @@ const PortfolioPage = () => {
                     <Button
                         asChild
                         size="lg"
-                        className="bg-brand-blue hover:bg-brand-blue/90 text-black font-semibold px-8 py-3 rounded-full shadow-lg shadow-brand-blue/20"
+                        className="bg-brand-blue hover:bg-brand-blue/90 text-white font-semibold px-8 py-3 rounded-full shadow-lg shadow-brand-blue/25"
                     >
                         <Link to="/contact">
                             Schedule a Consultation
@@ -178,7 +178,7 @@ const PortfolioDetailCard = ({ project }) => {
                         />
                          <div className="absolute inset-0 bg-gradient-to-t from-black/60 to-transparent flex items-end">
                             <div className="p-8">
-                                <Badge className="bg-brand-blue text-black mb-3 border-none">{project.industry} Case Study</Badge>
+                                <Badge className="bg-brand-blue text-white mb-3 border-none">{project.industry} Case Study</Badge>
                                 <h3 className="text-3xl font-bold text-white">{project.title}</h3>
                             </div>
                          </div>

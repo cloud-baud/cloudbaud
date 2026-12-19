@@ -2,6 +2,8 @@
 // Policies: workspace.strict_boundary_isolation
 import { getStore } from '@netlify/blobs';
 import crypto from 'crypto';
+import { loadActiveThemeConfig, resolveEmailTheme } from './_emailTheme.js';
+import { sendTransactionalHostingerEmail } from './_hostingerMailClient.js';
 
 const RESEND_API = 'https://api.resend.com/emails';
 const NOTIFY_TO = 'jish.nath@cloudbaud.com';
@@ -88,23 +90,56 @@ export default async (req) => {
 
   let emailed = false;
   const resendKey = String(process.env.RESEND_API_KEY || '').trim();
-  if (resendKey) {
-    try {
-      const subject = `[Recruiter Workspace] ${roleTitle} — ${topic} from ${name}`;
-      const html = `
+  const appSlug = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
+  const appDomain = String(process.env.APP_DOMAIN || process.env.VITE_APP_DOMAIN || 'cloudbaud.com').trim().toLowerCase();
+  const spokeUrl = String(process.env.CLOUDBAUD_SUPABASE_SPOKE_URL || '').trim().replace(/\/$/, '');
+  const spokeKey = String(process.env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY || '').trim();
+  const activeThemeConfig = await loadActiveThemeConfig({ spokeUrl, spokeKey }, appSlug);
+  const emailTheme = resolveEmailTheme(activeThemeConfig, { appDomain, appSlug });
+  const headingColor = escapeHtml(emailTheme.headingAccentHex);
+  const borderColor = escapeHtml(emailTheme.accentHex);
+
+  const subject = `[Recruiter Workspace] ${roleTitle} — ${topic} from ${name}`;
+  const html = `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; color: #0f172a; max-width: 620px;">
-          <h2 style="margin: 0 0 8px; color: #4c1d95;">New Recruiter Note — ${escapeHtml(roleTitle)}</h2>
-          <p style="margin: 0 0 16px; color: #475569; font-size: 14px;">Submitted via cloudbaud.com/apply/${escapeHtml(roleSlug)}</p>
+          <h2 style="margin: 0 0 8px; color: ${headingColor};">New Recruiter Note — ${escapeHtml(roleTitle)}</h2>
+          <p style="margin: 0 0 16px; color: #475569; font-size: 14px;">Submitted via ${escapeHtml(emailTheme.domain)}/apply/${escapeHtml(roleSlug)}</p>
           <table style="width: 100%; border-collapse: collapse; font-size: 14px; margin-bottom: 16px;">
             <tr><td style="padding: 6px 0; color: #64748b; width: 130px;"><strong>From</strong></td><td>${escapeHtml(name)} (${escapeHtml(email)})</td></tr>
             <tr><td style="padding: 6px 0; color: #64748b;"><strong>Company</strong></td><td>${escapeHtml(company)}</td></tr>
             <tr><td style="padding: 6px 0; color: #64748b;"><strong>Topic</strong></td><td>${escapeHtml(topic)}</td></tr>
             ${preferredTime ? `<tr><td style="padding: 6px 0; color: #64748b;"><strong>Preferred Time</strong></td><td>${escapeHtml(preferredTime)}</td></tr>` : ''}
           </table>
-          ${message ? `<div style="padding: 14px; background: #f8fafc; border-left: 3px solid #6d28d9; border-radius: 4px; white-space: pre-wrap; font-size: 14px;">${escapeHtml(message)}</div>` : ''}
+          ${message ? `<div style="padding: 14px; background: #f8fafc; border-left: 3px solid ${borderColor}; border-radius: 4px; white-space: pre-wrap; font-size: 14px;">${escapeHtml(message)}</div>` : ''}
         </div>
       `;
+  const text = [
+    `New Recruiter Note — ${roleTitle}`,
+    `Submitted via ${emailTheme.domain}/apply/${roleSlug}`,
+    '',
+    `From: ${name} (${email})`,
+    ...(company ? [`Company: ${company}`] : []),
+    `Topic: ${topic}`,
+    ...(preferredTime ? [`Preferred Time: ${preferredTime}`] : []),
+    ...(message ? ['', message] : []),
+  ].join('\n');
 
+  const hostingerRes = await sendTransactionalHostingerEmail(process.env, {
+    to: notifyTo,
+    replyTo: email,
+    fromName: 'CloudBaud Recruiter Workspace',
+    subject,
+    html,
+    text,
+  });
+
+  if (hostingerRes.configured) {
+    emailed = Boolean(hostingerRes.sent);
+    if (!hostingerRes.sent) {
+      console.warn('recruiter-note Hostinger SMTP error:', hostingerRes.error);
+    }
+  } else if (resendKey) {
+    try {
       const res = await fetch(RESEND_API, {
         method: 'POST',
         headers: {
@@ -117,6 +152,7 @@ export default async (req) => {
           reply_to: email,
           subject,
           html,
+          text,
         }),
       });
       emailed = res.ok;

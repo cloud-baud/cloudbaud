@@ -12,12 +12,17 @@ function formatRoleBadge(role) {
   if (r === 'client_admin') return 'Client Admin';
   if (r === 'sys_admin' || r === 'sysadmin') return 'Sys Admin';
   if (r === 'recruiter') return 'Recruiter';
+  if (r === 'spouse_cofiler') return 'Spouse / Co-Filer';
+  if (r === 'cpa_external') return 'External CPA';
+  if (r === 'finance_admin') return 'Finance Admin';
   return r
     .split(/[_-]+/)
     .filter(Boolean)
     .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
     .join(' ');
 }
+
+const FINANCE_DOMAIN_ROLES = new Set(['spouse_cofiler', 'cpa_external', 'accountant', 'finance_admin', 'cfo']);
 
 export function CloudBaudWorkspaceSwitcher({
   activeWorkspace = null,
@@ -33,7 +38,7 @@ export function CloudBaudWorkspaceSwitcher({
   const [workspaces, setWorkspaces] = useState([]);
   const [jobApps, setJobApps] = useState([]);
 
-  const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
+  const APP_ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
   const userRealRoles =
     Array.isArray(user?.roles) && user.roles.length > 0
       ? user.roles
@@ -43,7 +48,7 @@ export function CloudBaudWorkspaceSwitcher({
   const effectiveRoles = viewAs?.role
     ? [String(viewAs.role).trim().toLowerCase()]
     : userRealRoles.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean);
-  const isEffectiveAdmin = effectiveRoles.some((r) => ADMIN_ROLES.has(r));
+  const isEffectiveAdmin = effectiveRoles.some((r) => APP_ADMIN_ROLES.has(r));
   const isRecruiterView =
     effectiveRoles.includes('recruiter') || (!user && location.pathname.startsWith('/apply'));
   const scopedRoles = Array.isArray(activeRoles)
@@ -58,7 +63,9 @@ export function CloudBaudWorkspaceSwitcher({
     let alive = true;
     Promise.all([
       listSpokeEntities('workspace', { limit: 50 }).catch(() => []),
-      listSpokeEntities('job_application', { publicRead: true, limit: 50 }).catch(() => []),
+      isEffectiveAdmin || isRecruiterView
+        ? listSpokeEntities('job_application', { publicRead: !user, limit: 50 }).catch(() => [])
+        : Promise.resolve([]),
     ]).then(([wsRows, appRows]) => {
       if (!alive) return;
       setWorkspaces(Array.isArray(wsRows) ? wsRows : []);
@@ -67,7 +74,7 @@ export function CloudBaudWorkspaceSwitcher({
     return () => {
       alive = false;
     };
-  }, [user?.id, viewAs?.role, viewAs?.workspace]);
+  }, [user?.id, viewAs?.role, viewAs?.workspace, isEffectiveAdmin, isRecruiterView]);
 
   const regularWorkspaces = isRecruiterView
     ? []
@@ -146,6 +153,67 @@ export function CloudBaudWorkspaceSwitcher({
   }, [containerWorkspaces, crossAppWorkspaces, productWorkspaces, jobWorkspaces]);
 
   const activeId = activeJobApp?.slug || activeWorkspace || undefined;
+
+  const isFinanceDomainOnly =
+    !isEffectiveAdmin &&
+    !isRecruiterView &&
+    regularWorkspaces.length === 0 &&
+    jobWorkspaces.length === 0 &&
+    effectiveRoles.some((r) => FINANCE_DOMAIN_ROLES.has(r));
+
+  if (isFinanceDomainOnly) {
+    if (collapsed) return null;
+    return (
+      <div
+        className="flex items-center gap-2 px-2.5 py-1 rounded-md text-xs font-semibold truncate select-none"
+        style={{
+          color: variant === 'topbar' ? 'var(--text-topbar, #f1f5f9)' : 'var(--text-primary)',
+          backgroundColor:
+            variant === 'topbar'
+              ? 'var(--bg-topbar-elevated, rgba(255,255,255,0.06))'
+              : 'var(--bg-elevated)',
+        }}
+        title={roleBadgeLabel ? `Finance — ${roleBadgeLabel}` : 'Finance'}
+      >
+        <span className="truncate">Finance</span>
+        {roleBadgeLabel && (
+          <span
+            className="text-[10px] font-medium px-1.5 py-0.5 rounded shrink-0"
+            style={{
+              backgroundColor: 'var(--accent-soft)',
+              color: 'var(--accent)',
+            }}
+          >
+            {roleBadgeLabel}
+          </span>
+        )}
+      </div>
+    );
+  }
+
+  // Never mount synolic.core's WorkspaceSwitcher for single-workspace non-admins,
+  // because it unconditionally injects a "Home Workspace" option and dropdown trigger.
+  if (!isEffectiveAdmin && !isRecruiterView && workspaceOptions.length <= 1) {
+    const solo = workspaceOptions[0];
+    if (!solo && !activeWorkspace) return null;
+    if (collapsed) return null;
+    const label = solo?.name || activeWorkspace;
+    return (
+      <div
+        className="flex items-center gap-2 px-2.5 py-1 rounded-md text-xs font-semibold truncate select-none"
+        style={{
+          color: variant === 'topbar' ? 'var(--text-topbar, #f1f5f9)' : 'var(--text-primary)',
+          backgroundColor:
+            variant === 'topbar'
+              ? 'var(--bg-topbar-elevated, rgba(255,255,255,0.06))'
+              : 'var(--bg-elevated)',
+        }}
+        title={label}
+      >
+        <span className="truncate">{label}</span>
+      </div>
+    );
+  }
 
   return (
     <WorkspaceSwitcher

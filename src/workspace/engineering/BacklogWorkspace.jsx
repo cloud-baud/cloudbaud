@@ -15,12 +15,14 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
+import { MobileKpiRing } from 'synolic.core/blueprints';
 import {
   L4_COUNTS_EVENT,
   createEntity,
   detectWorkspaceFromPath,
   notifyBacklogEpicsUpdated,
   readAggregatedBacklog,
+  readAssignablePeople,
   readBacklogFederationStatus,
   readEntities,
   triggerSdpBacklogSync,
@@ -31,6 +33,8 @@ import {
   normalizeItemEpicSlug,
   normalizeWorkItemStatus,
 } from '@/shared/lib/backlogEpics';
+import { buildClientTaskIdentity, isTaskAssignedToUser } from '@/shared/lib/taskAssignee';
+import { useAuth } from '@/shared/contexts/AuthContext';
 import SprintKanbanBoard from './SprintKanbanBoard';
 
 const WORK_ITEM_TYPES = ['Story', 'Task', 'Bug', 'Chore'];
@@ -45,6 +49,37 @@ const TASK_ENTITY_TYPES = new Set([
   'compliance_item',
   'marketing_item',
 ]);
+
+function normalizeAssigneeName(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[.,]+/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function resolveAssigneeOptionKey(row, people) {
+  const rd = row?.data || {};
+  const rawEmail = String(rd.assignee_email || '').trim().toLowerCase();
+  const rawAssignee = String(rd.assignee || '').trim();
+  const rawLower = rawAssignee.toLowerCase();
+  const normName = normalizeAssigneeName(rawAssignee);
+
+  if (rawEmail) {
+    const byEmail = people.find((p) => p.email && p.email === rawEmail);
+    if (byEmail) return byEmail.key;
+  }
+  if (rawAssignee) {
+    const byDirect = people.find(
+      (p) =>
+        (p.email && p.email === rawLower) ||
+        normalizeAssigneeName(p.name) === normName
+    );
+    if (byDirect) return byDirect.key;
+    return `custom:${rawAssignee}`;
+  }
+  return '';
+}
 
 function buildStatusPatch(item, nextStatus) {
   const patch = { item_status: nextStatus };
@@ -131,7 +166,7 @@ function resolveBacklogRoute(pathname, activeNode) {
 
   const seg = path.split('/').filter(Boolean).pop() || 'all';
   let filter = 'all';
-  if (['ready', 'in-progress', 'blocked', 'done', 'active', 'upcoming', 'completed', 'open', 'critical', 'resolved'].includes(seg)) {
+  if (['ready', 'in-progress', 'blocked', 'done', 'active', 'upcoming', 'completed', 'open', 'critical', 'resolved', 'assigned'].includes(seg)) {
     filter = seg;
   } else if (section === 'bugs') {
     filter = 'open';
@@ -210,6 +245,16 @@ function DetailRow({ label, value }) {
 }
 
 export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug = null }) {
+  const { user, viewAs } = useAuth();
+  const realRoles = Array.isArray(user?.roles)
+    ? user.roles.map((r) => String(r || '').trim().toLowerCase())
+    : [];
+  const isEffectiveAdmin = viewAs?.role
+    ? ['app_admin', 'app_owner', 'sys_admin', 'sysadmin'].includes(String(viewAs.role).trim().toLowerCase())
+    : realRoles.some((r) => ['app_admin', 'app_owner', 'sys_admin', 'sysadmin'].includes(r));
+  const effectivePersonLabel = String(viewAs?.personName || viewAs?.personEmail || '').trim() || null;
+  const effectiveUserEmail = String(viewAs?.personEmail || user?.email || '').trim().toLowerCase();
+  const currentUserEmail = effectiveUserEmail;
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const effectiveWorkspaceSlug = useMemo(
@@ -223,21 +268,42 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   );
 
   const selectedEpicSlug = String(searchParams.get('epic') || '').trim().toLowerCase();
+  const assigneeParam = String(searchParams.get('assignee') || '').trim().toLowerCase();
+  const lowerPath = String(pathname || '').toLowerCase().replace(/\/+$/, '');
+  const isHomeTasksRoute = lowerPath.includes('/home/tasks') || lowerPath === '/collaboration/tasks';
+  const isHomeCumulativeMyTasks = isHomeTasksRoute && !effectiveWorkspaceSlug;
+  const assignedToMeOnly =
+    section === 'items' &&
+    (isHomeCumulativeMyTasks || assigneeParam === 'me' || (isHomeTasksRoute && assigneeParam !== 'all'));
+
+  const wsParam = String(searchParams.get('ws') || '').trim().toLowerCase();
+  const productParam = String(searchParams.get('product') || searchParams.get('app') || '').trim().toLowerCase();
+
+  const handleToggleAssigneeFilter = useCallback(
+    (nextMode) => {
+      const nextParams = new URLSearchParams(searchParams);
+      if (nextMode === 'me') nextParams.set('assignee', 'me');
+      else nextParams.set('assignee', 'all');
+      setSearchParams(nextParams);
+    },
+    [searchParams, setSearchParams]
+  );
 
   const activeStatusFilter = useMemo(() => {
     if (section !== 'items') return 'all';
     const q = searchParams.get('status');
     if (q) {
       const norm = String(q).trim().toLowerCase().replace(/-/g, '_');
-      if (['ready', 'in_progress', 'blocked', 'done'].includes(norm)) return norm;
+      if (['ready', 'in_progress', 'blocked', 'done', 'open'].includes(norm)) return norm;
       return 'all';
     }
     if (filter === 'ready') return 'ready';
     if (filter === 'in-progress') return 'in_progress';
     if (filter === 'blocked') return 'blocked';
-    if (filter === 'done') return 'done';
+    if (filter === 'done' || filter === 'completed') return 'done';
+    if (filter === 'open' && isHomeTasksRoute) return 'open';
     return 'all';
-  }, [section, searchParams, filter]);
+  }, [section, searchParams, filter, isHomeTasksRoute]);
 
   const handleStatusFilterChange = useCallback(
     (nextStatus) => {
@@ -245,7 +311,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       const nextParams = new URLSearchParams(searchParams);
       if (clean === 'all') nextParams.delete('status');
       else nextParams.set('status', clean);
-      const basePath = String(pathname || '').replace(/\/(ready|in-progress|blocked|done)\/?$/i, '');
+      const basePath = String(pathname || '').replace(/\/(ready|in-progress|blocked|done|completed|open|assigned)\/?$/i, '');
       if (basePath !== String(pathname || '')) {
         const qs = nextParams.toString();
         navigate(qs ? `${basePath}?${qs}` : basePath);
@@ -262,16 +328,59 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   const [c6951Milestones, setC6951Milestones] = useState([]);
   const [milestones, setMilestones] = useState([]);
   const [workspaces, setWorkspaces] = useState([]);
-  const [aggSummary, setAggSummary] = useState(null);
+  const [products, setProducts] = useState([]);
+  const [callerIdentity, setCallerIdentity] = useState(null);
   const [federationStatus, setFederationStatus] = useState(null);
   const [syncingSdp, setSyncingSdp] = useState(false);
   const [originFilter, setOriginFilter] = useState('all');
-  const [appFilter, setAppFilter] = useState('all');
-  const [wsFilter, setWsFilter] = useState('all');
+  const [appFilter, setAppFilter] = useState(() => productParam || 'all');
+  const [wsFilter, setWsFilter] = useState(() => wsParam || 'all');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [selectedId, setSelectedId] = useState(null);
   const [openSprintId, setOpenSprintId] = useState(null);
+
+  useEffect(() => {
+    setAppFilter(productParam || 'all');
+  }, [productParam]);
+
+  useEffect(() => {
+    setWsFilter(wsParam || 'all');
+  }, [wsParam]);
+
+  const handleAppFilterChange = useCallback(
+    (nextVal) => {
+      const clean = String(nextVal || 'all').trim().toLowerCase();
+      setAppFilter(clean);
+      const nextParams = new URLSearchParams(searchParams);
+      if (clean === 'all') {
+        nextParams.delete('product');
+        nextParams.delete('app');
+      } else {
+        nextParams.set('product', clean);
+        nextParams.delete('app');
+      }
+      setSearchParams(nextParams);
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const handleWsFilterChange = useCallback(
+    (nextVal) => {
+      const clean = String(nextVal || 'all').trim().toLowerCase();
+      setWsFilter(clean);
+      const nextParams = new URLSearchParams(searchParams);
+      if (clean === 'all') nextParams.delete('ws');
+      else nextParams.set('ws', clean);
+      setSearchParams(nextParams);
+    },
+    [searchParams, setSearchParams]
+  );
+
+  const effectiveIdentity = useMemo(
+    () => buildClientTaskIdentity(user, callerIdentity, viewAs),
+    [user, callerIdentity, viewAs]
+  );
 
   const [showCreateForm, setShowCreateForm] = useState(false);
 
@@ -290,6 +399,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     );
     const res = await updateEntity(item.id, {
       entity_type: item.entity_type || 'work_item',
+      app_slug: item.app_slug && item.app_slug !== 'cloudbaud' ? item.app_slug : undefined,
       name: item.name,
       data: patch,
     });
@@ -330,6 +440,73 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [savedBanner, setSavedBanner] = useState('');
+  const [assigneeDraft, setAssigneeDraft] = useState('');
+  const [showCustomAssignee, setShowCustomAssignee] = useState(false);
+  const [assignablePeople, setAssignablePeople] = useState([]);
+
+  useEffect(() => {
+    if (!user?.id) {
+      setAssignablePeople([]);
+      return undefined;
+    }
+    let alive = true;
+    const loadPeople = () => {
+      void readAssignablePeople({
+        workspaceSlug: effectiveWorkspaceSlug || null,
+        isAdmin: isEffectiveAdmin,
+      }).then((list) => {
+        if (alive) setAssignablePeople(Array.isArray(list) ? list : []);
+      });
+    };
+    loadPeople();
+    const onUpdated = () => loadPeople();
+    window.addEventListener('synolic:workspace-members-updated', onUpdated);
+    return () => {
+      alive = false;
+      window.removeEventListener('synolic:workspace-members-updated', onUpdated);
+    };
+  }, [effectiveWorkspaceSlug, isEffectiveAdmin, user?.id, viewAs?.role, viewAs?.workspace]);
+
+  const mergedAssignablePeople = useMemo(() => {
+    const map = new Map();
+    const upsert = (entry) => {
+      if (!entry) return;
+      const email = String(entry.email || '').trim().toLowerCase() || null;
+      const name = String(entry.name || email || '').trim();
+      if (!name && !email) return;
+      const key = email ? `email:${email}` : `name:${name.toLowerCase()}`;
+      if (map.has(key)) return;
+      map.set(key, {
+        key,
+        name: name || email,
+        email,
+        role: entry.role || '',
+        status: entry.status || '',
+        label:
+          name && email && name.toLowerCase() !== email.toLowerCase()
+            ? `${name} (${email})`
+            : name || email,
+      });
+    };
+    for (const p of assignablePeople) upsert(p);
+    if (viewAs?.personEmail || viewAs?.personName) {
+      upsert({
+        name: viewAs.personName || viewAs.personEmail,
+        email: viewAs.personEmail || null,
+        role: viewAs.role || '',
+        status: viewAs.personStatus || '',
+      });
+    }
+    if (user?.email) {
+      upsert({
+        name: user.user_metadata?.full_name || user.user_metadata?.name || user.email,
+        email: user.email,
+      });
+    }
+    return [...map.values()].sort((a, b) =>
+      String(a.name || a.email).localeCompare(String(b.name || b.email))
+    );
+  }, [assignablePeople, viewAs?.personEmail, viewAs?.personName, viewAs?.role, viewAs?.personStatus, user?.email, user?.user_metadata?.full_name, user?.user_metadata?.name]);
 
   const [itemForm, setItemForm] = useState({
     title: '',
@@ -339,11 +516,17 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     sprint_slug: '',
     epic_slug: '',
     story_points: '',
-    assignee: 'jish.nath@cloudbaud.com',
+    assignee: currentUserEmail || 'jish.nath@cloudbaud.com',
+    assignee_email: currentUserEmail || '',
     workspace_slug: effectiveWorkspaceSlug || '',
     app_owner: 'cbdc',
     description: '',
   });
+
+  useEffect(() => {
+    if (!currentUserEmail) return;
+    setItemForm((f) => ({ ...f, assignee: currentUserEmail, assignee_email: currentUserEmail }));
+  }, [currentUserEmail]);
 
   useEffect(() => {
     const prefill =
@@ -369,32 +552,45 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   const [epicForm, setEpicForm] = useState({
     title: '',
     epic_status: 'active',
-    owner: 'jish.nath@cloudbaud.com',
+    owner: currentUserEmail || 'jish.nath@cloudbaud.com',
     target_date: '',
     description: '',
   });
+
+  useEffect(() => {
+    if (!currentUserEmail) return;
+    setEpicForm((f) =>
+      !f.owner || f.owner === 'jish.nath@cloudbaud.com'
+        ? { ...f, owner: currentUserEmail }
+        : f
+    );
+  }, [currentUserEmail]);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     setLoadError('');
     try {
       const [aggRes, sRes, eRes, cRes, mRes, fedRes] = await Promise.all([
-        readAggregatedBacklog({ workspaceSlug: effectiveWorkspaceSlug }),
+        readAggregatedBacklog({
+          workspaceSlug: effectiveWorkspaceSlug,
+          assignee: isHomeCumulativeMyTasks ? 'me' : null,
+        }),
         readEntities('sprint', { workspaceSlug: effectiveWorkspaceSlug }),
-        readEntities('epic'),
-        readEntities('c6951_milestone'),
-        readEntities('milestone'),
-        effectiveWorkspaceSlug ? Promise.resolve(null) : readBacklogFederationStatus(),
+        readEntities('epic', { workspaceSlug: effectiveWorkspaceSlug }),
+        readEntities('c6951_milestone', { workspaceSlug: effectiveWorkspaceSlug }),
+        isEffectiveAdmin ? readEntities('milestone') : Promise.resolve({ ok: true, items: [] }),
+        effectiveWorkspaceSlug || !isEffectiveAdmin ? Promise.resolve(null) : readBacklogFederationStatus(),
       ]);
       const errs = [];
       if (!aggRes.ok) errs.push(`aggregated_backlog: ${aggRes.error}`);
       if (!sRes.ok) errs.push(`sprint: ${sRes.error}`);
       if (!eRes.ok) errs.push(`epic: ${eRes.error}`);
-      if (!mRes.ok) errs.push(`milestone: ${mRes.error}`);
+      if (isEffectiveAdmin && !mRes.ok) errs.push(`milestone: ${mRes.error}`);
       if (errs.length > 0) setLoadError(errs.join(' | '));
       setWorkItems(aggRes.items || []);
       setWorkspaces(aggRes.workspaces || []);
-      setAggSummary(aggRes.summary || null);
+      setProducts(aggRes.products || []);
+      setCallerIdentity(aggRes.callerIdentity || null);
       setSprints(sRes.items || []);
       setEpics(eRes.items || []);
       setC6951Milestones(cRes?.ok ? cRes.items || [] : []);
@@ -403,7 +599,15 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     } finally {
       setLoading(false);
     }
-  }, [effectiveWorkspaceSlug]);
+  }, [
+    effectiveWorkspaceSlug,
+    isHomeCumulativeMyTasks,
+    isEffectiveAdmin,
+    viewAs?.role,
+    viewAs?.workspace,
+    viewAs?.personEmail,
+    viewAs?.personName,
+  ]);
 
   useEffect(() => {
     void loadAll();
@@ -422,14 +626,18 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
 
   const availableApps = useMemo(() => {
     const map = new Map();
+    for (const p of products) {
+      const slug = String(p?.slug || '').trim().toLowerCase();
+      if (slug && !map.has(slug)) map.set(slug, p.name || slug);
+    }
     for (const w of workItems) {
-      const slug = String(w.data?.source_app_slug || 'cloudbaud').toLowerCase();
+      const slug = String(w.data?.source_app_slug || w.app_slug || 'cloudbaud').trim().toLowerCase();
       if (!map.has(slug)) {
         map.set(slug, w.data?.source_app_name || slug);
       }
     }
     return [...map.entries()].map(([slug, name]) => ({ slug, name }));
-  }, [workItems]);
+  }, [products, workItems]);
 
   const availableWorkspaces = useMemo(() => {
     const map = new Map();
@@ -445,17 +653,41 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     return [...map.entries()].map(([slug, name]) => ({ slug, name }));
   }, [workspaces, workItems]);
 
+  const assignedToEffectiveUserItems = useMemo(() => {
+    if (section !== 'items') return workItems;
+    return workItems.filter((w) => isTaskAssignedToUser(w, effectiveIdentity));
+  }, [section, workItems, effectiveIdentity]);
+
+  const assigneeScopedBaseItems = useMemo(() => {
+    if (section !== 'items' || !assignedToMeOnly) return workItems;
+    return assignedToEffectiveUserItems;
+  }, [section, assignedToMeOnly, assignedToEffectiveUserItems, workItems]);
+
+  const originSummaryCounts = useMemo(() => {
+    const base = isHomeCumulativeMyTasks ? assigneeScopedBaseItems : workItems;
+    const out = { all: base.length, local: 0, workspace: 0, product: 0, sdp_disclosed: 0 };
+    for (const w of base) {
+      const origin = w.data?.origin_layer || 'local';
+      if (origin === 'sdp_disclosed') out.sdp_disclosed += 1;
+      else if (origin === 'product') out.product += 1;
+      else if (origin === 'workspace') out.workspace += 1;
+      else out.local += 1;
+    }
+    return out;
+  }, [isHomeCumulativeMyTasks, assigneeScopedBaseItems, workItems]);
+
   const federationFilteredWorkItems = useMemo(() => {
-    if (effectiveWorkspaceSlug) return workItems;
-    return workItems.filter((w) => {
+    const base = section === 'items' && assignedToMeOnly ? assigneeScopedBaseItems : workItems;
+    if (effectiveWorkspaceSlug) return base;
+    return base.filter((w) => {
       const d = w.data || {};
       const origin = d.origin_layer || 'local';
       if (originFilter !== 'all' && origin !== originFilter) return false;
-      if (appFilter !== 'all' && String(d.source_app_slug || 'cloudbaud').toLowerCase() !== appFilter) return false;
-      if (wsFilter !== 'all' && String(d.source_workspace_slug || '') !== wsFilter) return false;
+      if (appFilter !== 'all' && String(d.source_app_slug || w.app_slug || 'cloudbaud').trim().toLowerCase() !== appFilter) return false;
+      if (wsFilter !== 'all' && String(d.source_workspace_slug || '').trim().toLowerCase() !== wsFilter) return false;
       return true;
     });
-  }, [workItems, effectiveWorkspaceSlug, originFilter, appFilter, wsFilter]);
+  }, [section, assignedToMeOnly, assigneeScopedBaseItems, workItems, effectiveWorkspaceSlug, originFilter, appFilter, wsFilter]);
 
   const epicCatalog = useMemo(
     () =>
@@ -480,6 +712,37 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
 
   useEffect(() => {
     if (section !== 'items') return;
+    if (isHomeTasksRoute) {
+      const statusMap = { ready: 0, in_progress: 0, blocked: 0, done: 0 };
+      const counts = {
+        l4_home_tasks_mine: assignedToEffectiveUserItems.length,
+        l4_home_tasks_all: workItems.length,
+        l4_home_tasks_ready: 0,
+        l4_home_tasks_in_progress: 0,
+        l4_home_tasks_blocked: 0,
+        l4_home_tasks_done: 0,
+      };
+      for (const w of assignedToEffectiveUserItems) {
+        const norm = normalizeWorkItemStatus(w.data?.item_status || w.status);
+        statusMap[norm] = (statusMap[norm] || 0) + 1;
+        const wsSlug = String(w.data?.source_workspace_slug || '').trim().toLowerCase();
+        if (wsSlug) {
+          const k = `l4_home_tasks_ws_${wsSlug}`;
+          counts[k] = (counts[k] || 0) + 1;
+        }
+        const prodSlug = String(w.data?.source_app_slug || w.app_slug || '').trim().toLowerCase();
+        if (prodSlug && prodSlug !== 'cloudbaud') {
+          const pk = `l4_home_tasks_prod_${prodSlug}`;
+          counts[pk] = (counts[pk] || 0) + 1;
+        }
+      }
+      counts.l4_home_tasks_ready = statusMap.ready;
+      counts.l4_home_tasks_in_progress = statusMap.in_progress;
+      counts.l4_home_tasks_blocked = statusMap.blocked;
+      counts.l4_home_tasks_done = statusMap.done;
+      window.dispatchEvent(new CustomEvent(L4_COUNTS_EVENT, { detail: { counts } }));
+      return;
+    }
     const counts = {
       l4_backlog_items_all: epicCatalog.totalCount,
       l4_backlog_epic_unassigned: epicCatalog.unassignedCount,
@@ -489,22 +752,24 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       counts[`l4_backlog_epic_${s}`] = epicCatalog.countsBySlug[s] || 0;
     }
     window.dispatchEvent(new CustomEvent(L4_COUNTS_EVENT, { detail: { counts } }));
-  }, [section, epicCatalog]);
+  }, [section, isHomeTasksRoute, assignedToEffectiveUserItems, workItems.length, epicCatalog]);
 
   const epicScopedItems = useMemo(() => {
     if (section !== 'items') return [];
-    if (!selectedEpicSlug || selectedEpicSlug === 'all') return federationFilteredWorkItems;
+    const rows = federationFilteredWorkItems;
+    if (!selectedEpicSlug || selectedEpicSlug === 'all') return rows;
     if (selectedEpicSlug === 'unassigned') {
-      return federationFilteredWorkItems.filter((w) => !normalizeItemEpicSlug(w));
+      return rows.filter((w) => !normalizeItemEpicSlug(w));
     }
-    return federationFilteredWorkItems.filter((w) => normalizeItemEpicSlug(w) === selectedEpicSlug);
+    return rows.filter((w) => normalizeItemEpicSlug(w) === selectedEpicSlug);
   }, [section, selectedEpicSlug, federationFilteredWorkItems]);
 
   const statusCounts = useMemo(() => {
-    const counts = { all: epicScopedItems.length, ready: 0, in_progress: 0, blocked: 0, done: 0 };
+    const counts = { all: epicScopedItems.length, open: 0, ready: 0, in_progress: 0, blocked: 0, done: 0 };
     for (const w of epicScopedItems) {
       const norm = normalizeWorkItemStatus(w.data?.item_status || w.status);
       counts[norm] += 1;
+      if (norm !== 'done') counts.open += 1;
     }
     return counts;
   }, [epicScopedItems]);
@@ -512,6 +777,11 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   const visibleRows = useMemo(() => {
     if (section === 'items') {
       if (activeStatusFilter === 'all') return epicScopedItems;
+      if (activeStatusFilter === 'open') {
+        return epicScopedItems.filter(
+          (w) => normalizeWorkItemStatus(w.data?.item_status || w.status) !== 'done'
+        );
+      }
       return epicScopedItems.filter(
         (w) => normalizeWorkItemStatus(w.data?.item_status || w.status) === activeStatusFilter
       );
@@ -600,6 +870,65 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     [visibleRows, selectedId]
   );
 
+  useEffect(() => {
+    const raw = String(selectedRow?.data?.assignee || '');
+    setAssigneeDraft(raw);
+    if (!selectedRow) {
+      setShowCustomAssignee(false);
+      return;
+    }
+    const key = resolveAssigneeOptionKey(selectedRow, mergedAssignablePeople);
+    setShowCustomAssignee(key.startsWith('custom:'));
+  }, [selectedRow, mergedAssignablePeople]);
+
+  const handleAssignItem = useCallback(
+    async (row, nextValue) => {
+      if (!row?.id) return;
+      let dataPatch;
+      if (!nextValue) {
+        dataPatch = { assignee: null, assignee_email: null, assignee_id: null };
+      } else if (nextValue.startsWith('custom:')) {
+        const customName = nextValue.slice(7).trim() || null;
+        dataPatch = { assignee: customName, assignee_email: null };
+      } else {
+        const person = mergedAssignablePeople.find((p) => p.key === nextValue);
+        if (!person) return;
+        dataPatch = {
+          assignee: person.name || person.email,
+          assignee_email: person.email || null,
+        };
+      }
+
+      setWorkItems((prev) =>
+        prev.map((w) =>
+          w.id === row.id ? { ...w, data: { ...(w.data || {}), ...dataPatch } } : w
+        )
+      );
+      setSaving(true);
+      setSaveError('');
+      setSavedBanner('');
+      try {
+        const res = await updateEntity(row.id, {
+          entity_type: row.entity_type,
+          app_slug: row.app_slug && row.app_slug !== 'cloudbaud' ? row.app_slug : undefined,
+          name: row.name,
+          data: dataPatch,
+        });
+        if (!res.ok) {
+          setSaveError(res.error || 'Failed to update assignee.');
+          await loadAll();
+          return;
+        }
+        await loadAll();
+        notifyBacklogEpicsUpdated();
+        setSavedBanner(dataPatch.assignee ? `Assigned to ${dataPatch.assignee}` : 'Unassigned');
+      } finally {
+        setSaving(false);
+      }
+    },
+    [mergedAssignablePeople, loadAll]
+  );
+
   const handleCreate = async (e) => {
     e.preventDefault();
     setSaving(true);
@@ -629,6 +958,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
             epic_slug: itemForm.epic_slug || null,
             story_points: itemForm.story_points ? Number(itemForm.story_points) : null,
             assignee: String(itemForm.assignee || '').trim() || null,
+            ...(itemForm.assignee_email ? { assignee_email: String(itemForm.assignee_email).trim().toLowerCase() } : {}),
             description: String(itemForm.description || '').trim() || null,
             source_app_slug: 'cloudbaud',
             app_owner: targetAppOwner,
@@ -735,6 +1065,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     try {
       const res = await updateEntity(row.id, {
         entity_type: row.entity_type,
+        app_slug: row.app_slug && row.app_slug !== 'cloudbaud' ? row.app_slug : undefined,
         name: row.name,
         data: dataPatch,
       });
@@ -785,8 +1116,25 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                Backlog · {sectionMeta.label}
+                {isHomeCumulativeMyTasks ? 'My Tasks' : `Backlog · ${sectionMeta.label}`}
               </h1>
+              {section === 'items' && assignedToMeOnly && (
+                <span
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium shrink-0"
+                  style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                >
+                  <span>{effectivePersonLabel ? `Assigned to ${effectivePersonLabel}` : 'Assigned to me'}</span>
+                  {!isHomeCumulativeMyTasks && (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleAssigneeFilter('all')}
+                      className="underline hover:opacity-80 cursor-pointer"
+                    >
+                      Show all
+                    </button>
+                  )}
+                </span>
+              )}
               {section === 'items' && selectedEpicSlug && selectedEpicSlug !== 'all' && (
                 <span
                   className="px-2 py-0.5 rounded-full text-xs font-medium truncate max-w-[260px]"
@@ -808,7 +1156,9 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
               )}
             </div>
             <p className="text-xs font-mono truncate" style={{ color: 'var(--text-muted)' }}>
-              {pathname || '/collaboration/engineering/backlog'} · source: saas.entities ({sectionMeta.entityLabel})
+              {isHomeCumulativeMyTasks
+                ? `${pathname || '/collaboration/home/tasks'} · Cumulative tasks assigned to ${effectivePersonLabel || 'me'} across all workspaces & products`
+                : `${pathname || '/collaboration/engineering/backlog'} · source: saas.entities (${sectionMeta.entityLabel})`}
             </p>
           </div>
         </div>
@@ -817,14 +1167,14 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
             <div
               className="px-2.5 py-0.5 rounded-full border inline-flex items-center gap-1.5 text-xs font-medium"
               style={{
-                background: STATUS_META[activeStatusFilter].bg,
-                borderColor: STATUS_META[activeStatusFilter].border,
-                color: STATUS_META[activeStatusFilter].color,
+                background: (STATUS_META[activeStatusFilter] || STATUS_META.all).bg,
+                borderColor: (STATUS_META[activeStatusFilter] || STATUS_META.all).border,
+                color: (STATUS_META[activeStatusFilter] || STATUS_META.all).color,
               }}
             >
               <span
                 className="w-1.5 h-1.5 rounded-full shrink-0"
-                style={{ background: STATUS_META[activeStatusFilter].dot }}
+                style={{ background: (STATUS_META[activeStatusFilter] || STATUS_META.all).dot }}
               />
               <select
                 aria-label="Filter by status"
@@ -836,6 +1186,11 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                 <option value="all" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
                   Status: All ({statusCounts.all})
                 </option>
+                {activeStatusFilter === 'open' && (
+                  <option value="open" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
+                    Status: Open ({statusCounts.open})
+                  </option>
+                )}
                 <option value="ready" style={{ background: 'var(--bg-surface)', color: 'var(--text-primary)' }}>
                   Status: Ready ({statusCounts.ready})
                 </option>
@@ -907,10 +1262,10 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
         </div>
       </div>
 
-      {/* Aggregation & SDP Federation Bar */}
+      {/* Aggregation & SDP Federation Bar (Desktop) */}
       {(section === 'items' || section === 'bugs') && (
         <div
-          className="px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
+          className="hidden md:flex px-4 py-2 border-b flex-wrap items-center justify-between gap-2 text-xs shrink-0"
           style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
         >
           <div className="flex flex-wrap items-center gap-1.5">
@@ -922,17 +1277,22 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
               <span>
                 {effectiveWorkspaceSlug
                   ? `Workspace Scope: ${effectiveWorkspaceSlug} · Auto-bubbles to SDP`
-                  : 'CloudBaud Parent Backlog · All Workspaces, Sites & SDP (app_owner: cbdc)'}
+                  : isHomeCumulativeMyTasks
+                    ? `Home Workspace · Cumulative Tasks Assigned to ${effectivePersonLabel || 'Me'} (All Workspaces & Products)`
+                    : 'CloudBaud Parent Backlog · All Workspaces, Products & SDP (app_owner: cbdc)'}
               </span>
             </span>
 
             {!effectiveWorkspaceSlug && (
               <>
                 {[
-                  { key: 'all', label: `All (${aggSummary?.total ?? workItems.length})` },
-                  { key: 'local', label: `Root (${aggSummary?.local ?? 0})` },
-                  { key: 'workspace', label: `Workspaces & Sites (${aggSummary?.workspace ?? 0})` },
-                  { key: 'sdp_disclosed', label: `SDP Disclosed (${aggSummary?.sdpDisclosed ?? 0})` },
+                  { key: 'all', label: `All (${originSummaryCounts.all})` },
+                  { key: 'workspace', label: `Workspaces (${originSummaryCounts.workspace})` },
+                  { key: 'product', label: `Products (${originSummaryCounts.product})` },
+                  { key: 'local', label: `Root (${originSummaryCounts.local})` },
+                  ...(!isHomeCumulativeMyTasks || originSummaryCounts.sdp_disclosed > 0 || originFilter === 'sdp_disclosed'
+                    ? [{ key: 'sdp_disclosed', label: `SDP Disclosed (${originSummaryCounts.sdp_disclosed})` }]
+                    : []),
                 ].map((tab) => {
                   const active = originFilter === tab.key;
                   return (
@@ -959,34 +1319,86 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={appFilter}
-                onChange={(e) => setAppFilter(e.target.value)}
-                aria-label="Filter by source app"
+                onChange={(e) => handleAppFilterChange(e.target.value)}
+                aria-label="Filter by product"
                 className="px-2 py-0.5 rounded border text-xs"
                 style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               >
-                <option value="all">All Apps</option>
+                <option value="all">All Products</option>
                 {availableApps.map((a) => (
                   <option key={a.slug} value={a.slug}>
-                    App: {a.name}
+                    Product: {a.name}
                   </option>
                 ))}
               </select>
               <select
                 value={wsFilter}
-                onChange={(e) => setWsFilter(e.target.value)}
-                aria-label="Filter by workspace or site"
+                onChange={(e) => handleWsFilterChange(e.target.value)}
+                aria-label="Filter by workspace"
                 className="px-2 py-0.5 rounded border text-xs"
                 style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
               >
-                <option value="all">All Workspaces / Sites</option>
+                <option value="all">All Workspaces</option>
                 {availableWorkspaces.map((w) => (
                   <option key={w.slug} value={w.slug}>
-                    WS: {w.name}
+                    Workspace: {w.name}
                   </option>
                 ))}
               </select>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Compact Visual Summary Strip (Mobile < 768px) */}
+      {(section === 'items' || section === 'bugs') && (
+        <div
+          className="md:hidden px-3 py-2 border-b flex items-center gap-3 shrink-0"
+          style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
+        >
+          <div className="shrink-0 w-[92px]">
+            <MobileKpiRing
+              value={statusCounts.done}
+              max={Math.max(1, statusCounts.all)}
+              centerText={`${Math.round((statusCounts.done / Math.max(1, statusCounts.all)) * 100)}%`}
+              label="Done"
+              tone="ok"
+              size={44}
+              className="!p-1.5"
+            />
+          </div>
+          <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1">
+            {[
+              { key: 'all', label: 'All', count: statusCounts.all },
+              { key: 'ready', label: 'Ready', count: statusCounts.ready },
+              { key: 'in_progress', label: 'In Progress', count: statusCounts.in_progress },
+              { key: 'blocked', label: 'Blocked', count: statusCounts.blocked },
+              { key: 'done', label: 'Done', count: statusCounts.done },
+            ].map((st) => {
+              const active = activeStatusFilter === st.key;
+              const meta = STATUS_META[st.key] || STATUS_META.ready;
+              return (
+                <button
+                  key={st.key}
+                  type="button"
+                  onClick={() => handleStatusFilterChange(st.key)}
+                  className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border text-[11px] font-semibold cursor-pointer"
+                  style={{
+                    borderColor: active ? meta.border : 'var(--border)',
+                    background: active ? meta.bg : 'var(--bg-surface)',
+                    color: active ? meta.color : 'var(--text-primary)',
+                  }}
+                >
+                  <span
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ background: meta.dot }}
+                  />
+                  <span>{st.label}</span>
+                  <span className="font-mono opacity-80">{st.count}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -1174,13 +1586,52 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                 <span className="block" style={{ color: 'var(--text-muted)' }}>
                   Assignee
                 </span>
-                <input
-                  type="text"
-                  value={itemForm.assignee}
-                  onChange={(e) => setItemForm((f) => ({ ...f, assignee: e.target.value }))}
-                  className="w-full px-2 py-1 rounded border text-xs"
-                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                />
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                  <select
+                    aria-label="Select assignee"
+                    value={
+                      mergedAssignablePeople.find(
+                        (p) =>
+                          (itemForm.assignee_email && p.email === String(itemForm.assignee_email).toLowerCase()) ||
+                          (itemForm.assignee && normalizeAssigneeName(p.name) === normalizeAssigneeName(itemForm.assignee))
+                      )?.key || ''
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (!val) {
+                        setItemForm((f) => ({ ...f, assignee: '', assignee_email: '' }));
+                        return;
+                      }
+                      const person = mergedAssignablePeople.find((p) => p.key === val);
+                      if (person) {
+                        setItemForm((f) => ({
+                          ...f,
+                          assignee: person.name || person.email,
+                          assignee_email: person.email || '',
+                        }));
+                      }
+                    }}
+                    className="sm:w-56 w-full px-2 py-1 rounded border text-xs shrink-0"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  >
+                    <option value="">Unassigned / Custom</option>
+                    {mergedAssignablePeople.map((p) => (
+                      <option key={p.key} value={p.key}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={itemForm.assignee}
+                    onChange={(e) =>
+                      setItemForm((f) => ({ ...f, assignee: e.target.value, assignee_email: '' }))
+                    }
+                    placeholder="Or type name / email"
+                    className="w-full min-w-0 px-2 py-1 rounded border text-xs"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  />
+                </div>
               </label>
               <label className="space-y-1 md:col-span-2">
                 <span className="block" style={{ color: 'var(--text-muted)' }}>
@@ -1387,30 +1838,54 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
           onBack={handleCloseSprintBoard}
           onMoveItem={handleKanbanMoveItem}
           onCreateItem={handleKanbanCreateItem}
+          assignablePeople={mergedAssignablePeople}
+          onAssignItem={handleAssignItem}
         />
       ) : (
       /* Main Split View */
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        <div className="flex-1 min-w-0 overflow-auto">
+        <div className={`${selectedRow ? 'hidden md:block' : 'block'} flex-1 min-w-0 overflow-auto`}>
           {loading && visibleRows.length === 0 ? (
             <div className="p-4 text-xs" style={{ color: 'var(--text-muted)' }}>
               Loading {sectionMeta.label} from Spoke saas.entities...
             </div>
           ) : visibleRows.length === 0 ? (
             <div className="p-4 text-xs space-y-2" style={{ color: 'var(--text-muted)' }}>
-              <div>
-                No {sectionMeta.label.toLowerCase()} matching filter <span className="font-mono">{filter}</span> in{' '}
-                <span className="font-mono">saas.entities</span>.
+              {assignedToMeOnly ? (
+                <div>
+                  No tasks assigned to <span className="font-medium" style={{ color: 'var(--text-primary)' }}>{effectivePersonLabel || 'you'}</span>
+                  {activeStatusFilter !== 'all' ? (
+                    <> with status <span className="font-mono">{activeStatusFilter}</span></>
+                  ) : null}{' '}
+                  in <span className="font-mono">saas.entities</span>.
+                </div>
+              ) : (
+                <div>
+                  No {sectionMeta.label.toLowerCase()} matching filter <span className="font-mono">{filter}</span> in{' '}
+                  <span className="font-mono">saas.entities</span>.
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {assignedToMeOnly && !isHomeCumulativeMyTasks && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleAssigneeFilter('all')}
+                    className="px-2.5 py-1 rounded border text-xs inline-flex items-center gap-1 cursor-pointer"
+                    style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)', color: 'var(--text-primary)' }}
+                  >
+                    <span>Show all team tasks</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowCreateForm(true)}
+                  className="px-2.5 py-1 rounded border text-xs inline-flex items-center gap-1 cursor-pointer"
+                  style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)', color: 'var(--accent)' }}
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>{sectionMeta.cta}</span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowCreateForm(true)}
-                className="px-2.5 py-1 rounded border text-xs inline-flex items-center gap-1 cursor-pointer"
-                style={{ borderColor: 'var(--border)', background: 'var(--bg-surface)', color: 'var(--accent)' }}
-              >
-                <Plus className="w-3 h-3" />
-                <span>{sectionMeta.cta}</span>
-              </button>
             </div>
           ) : (
             <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
@@ -1444,29 +1919,159 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                         ? rd.epic_status || row.status
                         : row.status;
                 const isTaskRow = TASK_ENTITY_TYPES.has(row.entity_type);
+                const sourceAppSlugLower = String(rd.source_app_slug || row.app_slug || 'cloudbaud').trim().toLowerCase();
+                const showProductBadge =
+                  isTaskRow &&
+                  (rd.origin_layer === 'product' || (sourceAppSlugLower && sourceAppSlugLower !== 'cloudbaud'));
+                const productBadge = showProductBadge
+                  ? rd.source_app_name || sourceAppSlugLower
+                  : null;
+                const workspaceBadge =
+                  isTaskRow && rd.source_workspace_slug
+                    ? rd.source_workspace_name || rd.source_workspace_slug
+                    : null;
                 const originBadge =
                   isTaskRow && rd.origin_layer === 'sdp_disclosed'
                     ? `SDP · ${rd.source_app_slug || 'child'}`
-                    : isTaskRow && rd.source_workspace_slug
-                      ? `ws: ${rd.source_workspace_name || rd.source_workspace_slug}`
-                      : null;
+                    : null;
+
+                const rowAssigneeKey = isTaskRow ? resolveAssigneeOptionKey(row, mergedAssignablePeople) : '';
+                const rowHasCustomAssignee = rowAssigneeKey.startsWith('custom:');
 
                 return (
-                  <button
+                  <div
                     key={row.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => {
                       setSelectedId(row.id);
                       if (row.entity_type === 'sprint') {
                         setOpenSprintId(row.id);
                       }
                     }}
-                    className="w-full text-left px-4 py-2.5 flex items-center justify-between gap-3 text-xs cursor-pointer transition-colors"
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedId(row.id);
+                        if (row.entity_type === 'sprint') {
+                          setOpenSprintId(row.id);
+                        }
+                      }
+                    }}
+                    className="w-full text-left cursor-pointer transition-colors"
                     style={{
                       background: isSel ? 'var(--accent-soft)' : 'var(--bg-surface)',
                       color: 'var(--text-primary)',
                     }}
                   >
+                    {/* Mobile Visual Card (< 768px) */}
+                    {(() => {
+                      const normSt = isTaskRow ? normalizeWorkItemStatus(statusText) : 'ready';
+                      const stMeta = STATUS_META[normSt] || STATUS_META.ready;
+                      return (
+                        <div className="md:hidden relative px-3.5 py-3 flex items-center gap-3">
+                          <span
+                            className="w-1 self-stretch rounded-full shrink-0"
+                            style={{ background: isTaskRow ? stMeta.dot : 'var(--accent)' }}
+                          />
+                          <div className="flex-1 min-w-0 space-y-1">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className="px-1.5 py-0.5 rounded font-mono text-[10px] font-semibold shrink-0"
+                                style={{ background: 'var(--bg-secondary)', color: 'var(--accent)' }}
+                              >
+                                {rd.priority || badgeLeft}
+                              </span>
+                              <span className="text-[13px] font-semibold truncate">
+                                {row.name || row.slug}
+                              </span>
+                            </div>
+                            {(productBadge || workspaceBadge || originBadge || isTaskRow) && (
+                              <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-mono">
+                                {productBadge && (
+                                  <span
+                                    className="px-1.5 py-0.5 rounded truncate max-w-[140px]"
+                                    style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                                  >
+                                    {productBadge}
+                                  </span>
+                                )}
+                                {workspaceBadge && (
+                                  <span
+                                    className="px-1.5 py-0.5 rounded truncate max-w-[160px]"
+                                    style={{ background: 'var(--bg-secondary)', color: 'var(--text-muted)' }}
+                                  >
+                                    {workspaceBadge}
+                                  </span>
+                                )}
+                                {originBadge && (
+                                  <span
+                                    className="px-1.5 py-0.5 rounded truncate max-w-[140px]"
+                                    style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                                  >
+                                    {originBadge}
+                                  </span>
+                                )}
+                                {isTaskRow && (
+                                  <select
+                                    aria-label={`Assign ${row.name || row.slug}`}
+                                    value={rowAssigneeKey}
+                                    disabled={saving}
+                                    onClick={(e) => e.stopPropagation()}
+                                    onKeyDown={(e) => e.stopPropagation()}
+                                    onChange={(e) => void handleAssignItem(row, e.target.value)}
+                                    className="px-1.5 py-0.5 rounded border text-[10px] font-sans max-w-[155px] cursor-pointer"
+                                    style={{
+                                      background: 'var(--bg-secondary)',
+                                      borderColor: 'var(--border)',
+                                      color: rowAssigneeKey ? 'var(--text-primary)' : 'var(--text-muted)',
+                                    }}
+                                  >
+                                    <option value="">Unassigned</option>
+                                    {mergedAssignablePeople.map((p) => (
+                                      <option key={p.key} value={p.key}>
+                                        {p.name || p.email}
+                                      </option>
+                                    ))}
+                                    {rowHasCustomAssignee && (
+                                      <option value={rowAssigneeKey}>{rowAssigneeKey.slice(7)}</option>
+                                    )}
+                                  </select>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <span
+                            className="px-2 py-0.5 rounded-full border inline-flex items-center gap-1 text-[10px] font-semibold shrink-0"
+                            style={
+                              isTaskRow
+                                ? {
+                                    background: stMeta.bg,
+                                    borderColor: stMeta.border,
+                                    color: stMeta.color,
+                                  }
+                                : {
+                                    background: 'var(--bg-secondary)',
+                                    borderColor: 'var(--border)',
+                                    color: 'var(--text-muted)',
+                                  }
+                            }
+                          >
+                            {isTaskRow && (
+                              <span
+                                className="w-1.5 h-1.5 rounded-full shrink-0"
+                                style={{ background: stMeta.dot }}
+                              />
+                            )}
+                            <span>{isTaskRow ? stMeta.label : statusText}</span>
+                          </span>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Desktop Row (>= 768px — untouched) */}
+                    <div className="hidden md:flex px-4 py-2.5 items-center justify-between gap-3 text-xs">
                     <div className="min-w-0 flex items-center gap-2.5">
                       <span
                         className="px-1.5 py-0.5 rounded font-mono shrink-0"
@@ -1482,6 +2087,22 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                       </div>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
+                      {productBadge && (
+                        <span
+                          className="px-1.5 py-0.5 rounded font-mono"
+                          style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                        >
+                          Product: {productBadge}
+                        </span>
+                      )}
+                      {workspaceBadge && (
+                        <span
+                          className="px-1.5 py-0.5 rounded font-mono"
+                          style={{ background: 'var(--bg-secondary)', color: 'var(--text-primary)' }}
+                        >
+                          ws: {workspaceBadge}
+                        </span>
+                      )}
                       {originBadge && (
                         <span
                           className="px-1.5 py-0.5 rounded font-mono"
@@ -1489,6 +2110,33 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                         >
                           {originBadge}
                         </span>
+                      )}
+                      {isTaskRow && (
+                        <select
+                          aria-label={`Assign ${row.name || row.slug}`}
+                          value={rowAssigneeKey}
+                          disabled={saving}
+                          onClick={(e) => e.stopPropagation()}
+                          onKeyDown={(e) => e.stopPropagation()}
+                          onChange={(e) => void handleAssignItem(row, e.target.value)}
+                          className="h-6 px-1.5 rounded border text-[11px] max-w-[165px] cursor-pointer"
+                          style={{
+                            background: 'var(--bg-secondary)',
+                            borderColor: 'var(--border)',
+                            color: rowAssigneeKey ? 'var(--text-primary)' : 'var(--text-muted)',
+                          }}
+                          title="Assign or reassign task"
+                        >
+                          <option value="">Unassigned</option>
+                          {mergedAssignablePeople.map((p) => (
+                            <option key={p.key} value={p.key}>
+                              {p.name || p.email}
+                            </option>
+                          ))}
+                          {rowHasCustomAssignee && (
+                            <option value={rowAssigneeKey}>{rowAssigneeKey.slice(7)}</option>
+                          )}
+                        </select>
                       )}
                       {isTaskRow && (
                         <span
@@ -1534,7 +2182,8 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                         );
                       })()}
                     </div>
-                  </button>
+                    </div>
+                  </div>
                 );
               })}
             </div>
@@ -1544,7 +2193,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
         {/* Inline Inspector */}
         {selectedRow && (
           <div
-            className="w-96 shrink-0 border-l flex flex-col overflow-hidden"
+            className="w-full md:w-96 shrink-0 md:border-l flex flex-col overflow-hidden"
             style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
           >
             <div
@@ -1624,7 +2273,86 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                       }
                     />
                     <DetailRow label="Story Points" value={selectedRow.data?.story_points} />
-                    <DetailRow label="Assignee" value={selectedRow.data?.assignee} />
+                    <div
+                      className="py-1.5 space-y-1.5 text-xs border-b"
+                      style={{ borderColor: 'var(--border)' }}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="backlog-inspector-assignee-select" className="shrink-0" style={{ color: 'var(--text-muted)' }}>
+                          Assignee
+                        </label>
+                        <select
+                          id="backlog-inspector-assignee-select"
+                          value={
+                            showCustomAssignee
+                              ? '__custom__'
+                              : resolveAssigneeOptionKey(selectedRow, mergedAssignablePeople).startsWith('custom:')
+                                ? '__custom__'
+                                : resolveAssigneeOptionKey(selectedRow, mergedAssignablePeople)
+                          }
+                          disabled={saving}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === '__custom__') {
+                              setShowCustomAssignee(true);
+                              return;
+                            }
+                            setShowCustomAssignee(false);
+                            void handleAssignItem(selectedRow, val);
+                          }}
+                          className="min-w-0 flex-1 max-w-[230px] px-2 py-1 rounded border text-xs cursor-pointer"
+                          style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                        >
+                          <option value="">Unassigned</option>
+                          {mergedAssignablePeople.map((p) => (
+                            <option key={p.key} value={p.key}>
+                              {p.label}
+                            </option>
+                          ))}
+                          <option value="__custom__">Custom name / team…</option>
+                        </select>
+                      </div>
+                      {(showCustomAssignee ||
+                        resolveAssigneeOptionKey(selectedRow, mergedAssignablePeople).startsWith('custom:')) && (
+                        <form
+                          className="flex items-center gap-1 pl-16"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const trimmed = assigneeDraft.trim();
+                            const matched = mergedAssignablePeople.find(
+                              (p) =>
+                                (p.email && p.email === trimmed.toLowerCase()) ||
+                                normalizeAssigneeName(p.name) === normalizeAssigneeName(trimmed)
+                            );
+                            void handleQuickPatch(selectedRow, {
+                              assignee: trimmed || null,
+                              assignee_email: matched?.email || null,
+                            });
+                          }}
+                        >
+                          <input
+                            id="backlog-inspector-assignee"
+                            type="text"
+                            value={assigneeDraft}
+                            disabled={saving}
+                            onChange={(e) => setAssigneeDraft(e.target.value)}
+                            placeholder="Custom name, team, or email"
+                            className="w-full min-w-0 px-2 py-0.5 rounded border text-xs"
+                            style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                          />
+                          {assigneeDraft.trim() !== String(selectedRow.data?.assignee || '').trim() && (
+                            <button
+                              type="submit"
+                              disabled={saving}
+                              className="px-2 py-0.5 rounded border text-xs font-medium cursor-pointer shrink-0"
+                              style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
+                            >
+                              Save
+                            </button>
+                          )}
+                        </form>
+                      )}
+                    </div>
                     <DetailRow label="Description" value={selectedRow.data?.description} />
                     <DetailRow
                       label="Source App"

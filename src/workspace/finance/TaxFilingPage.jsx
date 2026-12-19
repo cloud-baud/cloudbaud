@@ -926,7 +926,7 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
                                             onClick={() => setActiveSectionParam('all')}
                                             className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition cursor-pointer ${
                                                 activeSection === 'all'
-                                                    ? 'bg-cyan-400 text-black border-cyan-200'
+                                                    ? 'bg-[#5b21b6] text-white border-[#6d28d9]'
                                                     : 'bg-white/10 hover:bg-white/20 border-white/20 text-white'
                                             }`}
                                         >
@@ -947,9 +947,9 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
                         )}
 
                         {activeDocUrl && !isSpreadsheetDoc && !loading && amounts.totalIncome === 0 && !lastPopulatedSummary && (
-                            <div className="px-3 py-2 rounded-lg border border-cyan-500/35 bg-cyan-950/30 text-cyan-100 text-xs flex items-center justify-between gap-2 flex-wrap">
+                            <div className="px-3 py-2 rounded-lg border border-violet-500/35 bg-purple-950/30 text-violet-100 text-xs flex items-center justify-between gap-2 flex-wrap">
                                 <div className="flex items-center gap-2 min-w-0">
-                                    <Sparkles className="size-3.5 text-cyan-300 shrink-0" />
+                                    <Sparkles className="size-3.5 text-violet-300 shrink-0" />
                                     <span className="truncate">
                                         {isAutoExtracting
                                             ? `Extracting fields from ${selectedDoc?.name || 'PDF'}…`
@@ -1020,7 +1020,7 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
                                                                 : ''
                                                         }`}
                                                     >
-                                                        <td className="py-2 px-3 font-mono text-[11px] text-cyan-300 align-top">
+                                                        <td className="py-2 px-3 font-mono text-[11px] text-violet-300 align-top">
                                                             {line.lineNo}
                                                         </td>
                                                         <td className="py-2 px-3 text-white/85 align-top">
@@ -1106,7 +1106,7 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
                     <div className="px-3 py-2 border-b border-white/10 bg-[#0b1120] shrink-0 space-y-2">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                             <div className="flex items-center gap-2 min-w-0 flex-1">
-                                <FileText className="size-4 text-cyan-400 shrink-0" />
+                                <FileText className="size-4 text-violet-400 shrink-0" />
                                 <select
                                     value={selectedDocId}
                                     onChange={(e) => setSelectedDocId(e.target.value)}
@@ -1255,7 +1255,7 @@ export default function TaxFilingPage({ defaultSection = 'income' }) {
                                                 </button>
                                             )}
                                             {pdfSearchTerm && (
-                                                <span className="text-[10px] font-mono text-cyan-300">
+                                                <span className="text-[10px] font-mono text-violet-300">
                                                     {pdfState.matchCount}
                                                 </span>
                                             )}

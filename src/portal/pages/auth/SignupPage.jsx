@@ -94,7 +94,7 @@ const SignupPage = () => {
                             </p>
                             <div className="space-y-2">
                                 <Button asChild className="w-full">
-                                    <Link to="/login">Go to Login - Enter Code</Link>
+                                    <Link to="/login">Go to sign in — enter code</Link>
                                 </Button>
                                 <Button asChild variant="outline" className="w-full">
                                     <Link to="/">Return to Home</Link>
