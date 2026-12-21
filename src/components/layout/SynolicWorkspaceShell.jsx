@@ -1455,22 +1455,14 @@ export default function SynolicWorkspaceShell() {
         href: activeWorkspaceSlug ? `/collaboration/${activeWorkspaceSlug}` : '/collaboration',
         icon: Home,
       },
-      primaryAction:
-        !isRecruiterWorkspace && !isScWorkspace && (isIndiaWorkspace || isFinancePath)
-          ? {
-              id: 'synolic-in',
-              label: 'Synolic.in',
-              href: synolicInHref,
-              icon: IndianRupee,
-              isPrimary: true,
-            }
-          : {
-              id: 'assistant',
-              label: activeBotName || 'Assistant',
-              icon: Bot,
-              isPrimary: true,
-              onClick: () => setRightOpen(true),
-            },
+      primaryAction: {
+        id: 'assistant',
+        label: activeBotName || resolveDefaultBotName('cloudbaud', { domain: 'cloudbaud.com' }),
+        icon: Bot,
+        isPrimary: true,
+        isBot: true,
+        onClick: () => setRightOpen((prev) => !prev),
+      },
       iconMap: {
         finance: isScWorkspace ? DollarSign : IndianRupee,
         accounting: IndianRupee,

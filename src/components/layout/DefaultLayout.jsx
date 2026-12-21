@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Building2, Home, Layers, LayoutDashboard, LogIn } from 'lucide-react';
-import { MobileBottomActionBar } from 'synolic.core/blueprints';
+import { Building2, Home, Layers, LayoutDashboard, LogIn, Sparkles } from 'lucide-react';
+import { MobileBottomActionBar, resolveDefaultBotName } from 'synolic.core/blueprints';
 import Header from '@/components/layout/Header';
 import Footer from '@/components/layout/Footer';
 import { useAuth } from '@/shared/contexts/AuthContext';
@@ -10,22 +10,36 @@ const DefaultLayout = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const botName = useMemo(
+    () => resolveDefaultBotName('cloudbaud', { domain: 'cloudbaud.com' }),
+    []
+  );
 
   const mobileBottomItems = useMemo(
     () => [
       { id: 'home', label: 'Home', href: '/', icon: Home },
       { id: 'capabilities', label: 'Capabilities', href: '/capabilities', icon: Layers },
       {
-        id: 'primary-portal-cta',
-        label: user ? 'Workspace' : 'Sign in',
+        id: 'bot',
+        label: botName,
         href: user ? '/collaboration' : '/login',
-        icon: user ? LayoutDashboard : LogIn,
+        icon: Sparkles,
         isPrimary: true,
+        isBot: true,
+        onClick: user
+          ? () => {
+              if (typeof window !== 'undefined') {
+                setTimeout(() => window.dispatchEvent(new CustomEvent('synolic:toggle_bot_pane')), 150);
+              }
+            }
+          : undefined,
       },
-      { id: 'industries', label: 'Industries', href: '/industries', icon: Building2 },
+      user
+        ? { id: 'workspace', label: 'Workspace', href: '/collaboration', icon: LayoutDashboard }
+        : { id: 'signin', label: 'Sign in', href: '/login', icon: LogIn },
       { id: 'more', label: 'More', isMore: true },
     ],
-    [user]
+    [user, botName]
   );
 
   return (
