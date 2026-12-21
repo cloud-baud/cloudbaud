@@ -4519,8 +4519,6 @@ export default function SynolicWorkspaceShell() {
                   .toLowerCase() === 'right';
               const leftInternalL2 = visibleInternalL2.filter((l2) => !isRightAlignedL2(l2));
               const rightInternalL2 = visibleInternalL2.filter(isRightAlignedL2);
-              const showExternalDivider =
-                leftInternalL2.length > 0 || (isApplyRoute && Boolean(applyWorkspaceSlug));
               const l2ParentId = activeL1?.nav_key || activeL1?.id || null;
               const canDragInternalL2 =
                 canReorderL2 &&
@@ -4635,99 +4633,126 @@ export default function SynolicWorkspaceShell() {
                   </Link>
                 );
               };
+              const hasLeftContent =
+                leftInternalL2.length > 0 || (isApplyRoute && Boolean(applyWorkspaceSlug));
+              const alignExternalRight = tier2L2Spec.externalPortalsAlign !== 'left';
+              const renderExternalSiteLinks = () =>
+                externalL2Portals.map((portal) => {
+                  const baseTitle = portal.data?.portal_role
+                    ? `${portal.label} — ${portal.data.portal_role}`
+                    : portal.href;
+                  const portalRoute =
+                    buildEmbeddedAppRoute({
+                      url: portal.href,
+                      title: portal.label,
+                      navKey: portal.nav_key || portal.slug,
+                      workspaceSlug: activeWorkspaceSlug,
+                    }) || portal.href;
+                  const isPortalActive = isExternalItemActiveInPane(portal);
+                  const isPointerDragging = l2PointerDrag?.itemId === String(portal.id);
+                  return (
+                    <Link
+                      key={portal.id}
+                      ref={registerL2TabRef(portal.id)}
+                      to={portalRoute}
+                      draggable={canDragExternalL2 ? false : undefined}
+                      onDragStart={canDragExternalL2 ? (e) => e.preventDefault() : undefined}
+                      onPointerDown={
+                        canDragExternalL2
+                          ? (e) =>
+                              startL2PointerDrag(e, {
+                                item: portal,
+                                label: portal.label,
+                                kind: 'external',
+                                sourceZone: 'ext',
+                              })
+                          : undefined
+                      }
+                      onClick={(e) => {
+                        if (shouldSuppressL2Click()) e.preventDefault();
+                      }}
+                      title={
+                        canDragExternalL2 && tier2L2Spec.reorderTooltip
+                          ? `${baseTitle} · ${tier2L2Spec.reorderTooltip}`
+                          : baseTitle
+                      }
+                      className={`group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-all whitespace-nowrap shrink-0 hover:opacity-85 select-none ${
+                        isPointerDragging ? 'opacity-35' : ''
+                      } ${canDragExternalL2 ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                      style={
+                        isPortalActive
+                          ? {
+                              fontSize: 'var(--font-l3-size, 13px)',
+                              fontWeight: 600,
+                              background: 'var(--accent-soft)',
+                              borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
+                              color: 'var(--accent)',
+                            }
+                          : {
+                              fontSize: 'var(--font-l3-size, 13px)',
+                              background: 'var(--bg-elevated)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text-primary)',
+                            }
+                      }
+                    >
+                      {canDragExternalL2 && tier2L2Spec.showGripHandle && (
+                        <GripVertical className="w-3 h-3 shrink-0 opacity-30 group-hover:opacity-75 transition-opacity" />
+                      )}
+                      <span>{portal.label}</span>
+                      <ExternalLink className="w-3 h-3 shrink-0 opacity-70" />
+                    </Link>
+                  );
+                });
+              const hasRightGroup =
+                rightInternalL2.length > 0 || (alignExternalRight && externalL2Portals.length > 0);
               return (
                 <>
                   {leftInternalL2.map((l2) => renderInternalL2Tab(l2, 'left'))}
-                  {externalL2Portals.length > 0 && (
+                  {!alignExternalRight && externalL2Portals.length > 0 && (
                     <>
-                      {showExternalDivider && (
+                      {hasLeftContent && (
                         <span
                           className="h-4 w-px mx-1.5 shrink-0"
                           style={{ background: 'var(--border)' }}
                           aria-hidden="true"
                         />
                       )}
-                      {externalL2Portals.map((portal) => {
-                        const baseTitle = portal.data?.portal_role
-                          ? `${portal.label} — ${portal.data.portal_role}`
-                          : portal.href;
-                        const portalRoute =
-                          buildEmbeddedAppRoute({
-                            url: portal.href,
-                            title: portal.label,
-                            navKey: portal.nav_key || portal.slug,
-                            workspaceSlug: activeWorkspaceSlug,
-                          }) || portal.href;
-                        const isPortalActive = isExternalItemActiveInPane(portal);
-                        const isPointerDragging = l2PointerDrag?.itemId === String(portal.id);
-                        return (
-                          <Link
-                            key={portal.id}
-                            ref={registerL2TabRef(portal.id)}
-                            to={portalRoute}
-                            draggable={canDragExternalL2 ? false : undefined}
-                            onDragStart={canDragExternalL2 ? (e) => e.preventDefault() : undefined}
-                            onPointerDown={
-                              canDragExternalL2
-                                ? (e) =>
-                                    startL2PointerDrag(e, {
-                                      item: portal,
-                                      label: portal.label,
-                                      kind: 'external',
-                                      sourceZone: 'ext',
-                                    })
-                                : undefined
-                            }
-                            onClick={(e) => {
-                              if (shouldSuppressL2Click()) e.preventDefault();
-                            }}
-                            title={
-                              canDragExternalL2 && tier2L2Spec.reorderTooltip
-                                ? `${baseTitle} · ${tier2L2Spec.reorderTooltip}`
-                                : baseTitle
-                            }
-                            className={`group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-all whitespace-nowrap shrink-0 hover:opacity-85 select-none ${
-                              isPointerDragging ? 'opacity-35' : ''
-                            } ${canDragExternalL2 ? 'cursor-grab active:cursor-grabbing' : ''}`}
-                            style={
-                              isPortalActive
-                                ? {
-                                    fontSize: 'var(--font-l3-size, 13px)',
-                                    fontWeight: 600,
-                                    background: 'var(--accent-soft)',
-                                    borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
-                                    color: 'var(--accent)',
-                                  }
-                                : {
-                                    fontSize: 'var(--font-l3-size, 13px)',
-                                    background: 'var(--bg-elevated)',
-                                    borderColor: 'var(--border)',
-                                    color: 'var(--text-primary)',
-                                  }
-                            }
-                          >
-                            {canDragExternalL2 && tier2L2Spec.showGripHandle && (
-                              <GripVertical className="w-3 h-3 shrink-0 opacity-30 group-hover:opacity-75 transition-opacity" />
-                            )}
-                            <span>{portal.label}</span>
-                            <ExternalLink className="w-3 h-3 shrink-0 opacity-70" />
-                          </Link>
-                        );
-                      })}
+                      <div className="flex items-center gap-1 shrink-0" data-l2-zone="site-links">
+                        {renderExternalSiteLinks()}
+                      </div>
                     </>
                   )}
-                  {rightInternalL2.length > 0 && (
-                    <div ref={l2RightZoneRef} className="ml-auto pl-2 flex items-center gap-1 shrink-0">
-                      {(leftInternalL2.length > 0 ||
-                        externalL2Portals.length > 0 ||
-                        (isApplyRoute && Boolean(applyWorkspaceSlug))) && (
-                        <span
-                          className="h-4 w-px mr-1 shrink-0"
-                          style={{ background: 'var(--border)' }}
-                          aria-hidden="true"
-                        />
+                  {hasRightGroup && (
+                    <div className="ml-auto pl-2 flex items-center gap-1 shrink-0">
+                      {rightInternalL2.length > 0 && (
+                        <>
+                          {hasLeftContent && (
+                            <span
+                              className="h-4 w-px mr-1 shrink-0"
+                              style={{ background: 'var(--border)' }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <div ref={l2RightZoneRef} className="flex items-center gap-1 shrink-0">
+                            {rightInternalL2.map((l2) => renderInternalL2Tab(l2, 'right'))}
+                          </div>
+                        </>
                       )}
-                      {rightInternalL2.map((l2) => renderInternalL2Tab(l2, 'right'))}
+                      {alignExternalRight && externalL2Portals.length > 0 && (
+                        <>
+                          {(hasLeftContent || rightInternalL2.length > 0) && (
+                            <span
+                              className="h-4 w-px mx-1 shrink-0"
+                              style={{ background: 'var(--border)' }}
+                              aria-hidden="true"
+                            />
+                          )}
+                          <div className="flex items-center gap-1 shrink-0" data-l2-zone="site-links">
+                            {renderExternalSiteLinks()}
+                          </div>
+                        </>
+                      )}
                     </div>
                   )}
                 </>

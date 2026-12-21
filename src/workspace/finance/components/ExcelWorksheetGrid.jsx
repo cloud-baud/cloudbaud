@@ -44,20 +44,8 @@ import { SUMMARY_TAB_NAMED_ROWS, SUMMARY_TAB_NAMED_RANGES, GOOGLE_SHEET_YEAR_COL
 import { EXTRACTED_SHEET_THREADS } from '../data/extractedTaxSheetComments';
 import { ASSEMBLED_SCHEDULES_BY_YEAR } from '../data/assembledWorksheetData';
 import { DEFAULT_TAX_YEARS } from '../api/taxYearsService';
-import { TAX_SHEET_URL } from '@/shared/lib/appConfig';
 import { Link2 } from 'lucide-react';
-
-export const DEFAULT_GOOGLE_SHEET_URL = TAX_SHEET_URL;
-
-export function formatGoogleSheetEmbedUrl(rawUrl) {
-  if (!rawUrl) return '';
-  const cleanUrl = rawUrl.trim();
-  if (cleanUrl.includes('htmlembed') || cleanUrl.includes('pubhtml')) {
-    return cleanUrl;
-  }
-  const baseUrl = cleanUrl.split('?')[0].replace(/\/edit.*$/, '');
-  return `${baseUrl}/edit?usp=sharing`;
-}
+import { formatGoogleSheetEmbedUrl } from './excelWorksheetUtils';
 
 export default function ExcelWorksheetGrid({
   year = 2022,

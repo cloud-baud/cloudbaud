@@ -46,6 +46,7 @@ const EMPTY_TIER2_L2_BAR_SPEC = Object.freeze({
   allowedRoles: [],
   allowCrossAlign: false,
   allowExternalPortals: false,
+  externalPortalsAlign: 'right',
   allowIsolatedWorkspaces: false,
   allowCompactDesktop: false,
   allowSettingsL2: false,
@@ -90,6 +91,10 @@ export function extractTier2L2BarSpec(screen) {
   const heightPx = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : null;
   const rawMode = merged.mode ?? merged.reorderMode;
   const mode = typeof rawMode === 'string' && rawMode.trim() ? rawMode.trim().toLowerCase() : null;
+  const rawExtAlign = String(merged.externalPortalsAlign ?? merged.external_portals_align ?? 'right')
+    .trim()
+    .toLowerCase();
+  const externalPortalsAlign = rawExtAlign === 'left' ? 'left' : 'right';
   const allowedRoles = Array.isArray(merged.allowedRoles)
     ? [...new Set(merged.allowedRoles.map((r) => String(r || '').trim().toLowerCase()).filter(Boolean))]
     : [];
@@ -102,6 +107,7 @@ export function extractTier2L2BarSpec(screen) {
     allowedRoles,
     allowCrossAlign: Boolean(merged.allowCrossAlign),
     allowExternalPortals: Boolean(merged.allowExternalPortals),
+    externalPortalsAlign,
     allowIsolatedWorkspaces: Boolean(merged.allowIsolatedWorkspaces),
     allowCompactDesktop: Boolean(merged.allowCompactDesktop),
     allowSettingsL2: Boolean(merged.allowSettingsL2),

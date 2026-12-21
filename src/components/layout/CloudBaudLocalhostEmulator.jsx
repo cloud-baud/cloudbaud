@@ -8,6 +8,13 @@ import { useAuth } from '@/shared/contexts/AuthContext';
 import { detectWorkspaceFromPath } from '@/shared/lib/synolicPrimitives';
 import { useCloudBaudViewAsCatalog } from '@/shared/hooks/useCloudBaudViewAsCatalog';
 
+const QUICK_MOBILE_SCREENS = [
+  { id: 'portal', label: 'Portal Home', path: '/' },
+  { id: 'sc-ce', label: 'SC CE Hub', path: '/collaboration/sc-cont-education' },
+  { id: 'tasks', label: 'My Tasks', path: '/collaboration/home/tasks?assignee=me' },
+  { id: 'capabilities', label: 'Capabilities', path: '/capabilities' },
+];
+
 function resolveRouteWorkspaceSlug(pathname, viewAsWorkspace) {
   const clean = String(pathname || '').replace(/\/+$/, '');
   const applyMatch = clean.match(/^\/apply\/([^/]+)/i);
@@ -85,6 +92,7 @@ export default function CloudBaudLocalhostEmulator() {
       isAuthenticated={Boolean(user)}
       onGuestSignOut={handleGuestSignOut}
       currentPath={`${location.pathname}${location.search}` || '/'}
+      quickScreens={QUICK_MOBILE_SCREENS}
       onOpenChange={handleOpenChange}
     />
   );

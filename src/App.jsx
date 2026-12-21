@@ -34,7 +34,6 @@ import InvitePage from './workspace/finance/pages/InvitePage';
 import WorkspaceInviteAcceptPage from './pages/WorkspaceInviteAcceptPage';
 import AuthRedirector from './components/auth/AuthRedirector';
 import CloudBaudLocalhostEmulator from './components/layout/CloudBaudLocalhostEmulator';
-import LocalhostDevToolbar from './components/layout/LocalhostDevToolbar';
 import { Toaster } from './shared/ui/sonner';
 import TeamsAuthorizationDashboard from './workspace/teams/TeamsAuthorizationDashboard';
 import CloudBaudSettingsPage from './workspace/settings/CloudBaudSettingsPage';
@@ -227,7 +226,6 @@ function App() {
                   <Toaster />
                   <AuthRedirector />
                   <CloudBaudLocalhostEmulator />
-                  <LocalhostDevToolbar />
               <Routes>
                <Route path="/login" element={<LoginPage />} />
                <Route path="/auth/confirm" element={<AuthConfirmPage />} />

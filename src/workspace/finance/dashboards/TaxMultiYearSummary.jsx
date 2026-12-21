@@ -12,7 +12,8 @@ import { Button } from '@/shared/ui/button';
 import { Separator } from '@/shared/ui/separator';
 
 import { Ribbon, RibbonButton, RibbonSeparator, RibbonGroup } from 'synolic.core/blueprints';
-import TaxRibbon, { YEAR_DOCUMENTS, DOC_BASE } from '../components/TaxRibbon';
+import TaxRibbon from '../components/TaxRibbon';
+import { YEAR_DOCUMENTS, DOC_BASE } from '../components/taxRibbonDocs';
 import WorkspaceChat from '../../workspace/WorkspaceChat';
 import OllamaChatPanel from '../../workspace/OllamaChatPanel';
 import { 

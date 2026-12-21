@@ -61,18 +61,30 @@ export function CloudBaudWorkspaceSwitcher({
 
   useEffect(() => {
     let alive = true;
-    Promise.all([
-      listSpokeEntities('workspace', { limit: 50 }).catch(() => []),
-      isEffectiveAdmin || isRecruiterView
-        ? listSpokeEntities('job_application', { publicRead: !user, limit: 50 }).catch(() => [])
-        : Promise.resolve([]),
-    ]).then(([wsRows, appRows]) => {
-      if (!alive) return;
-      setWorkspaces(Array.isArray(wsRows) ? wsRows : []);
-      setJobApps(Array.isArray(appRows) ? appRows : []);
-    });
+    const refreshWorkspaces = () => {
+      Promise.all([
+        listSpokeEntities('workspace', { limit: 50 }).catch(() => []),
+        isEffectiveAdmin || isRecruiterView
+          ? listSpokeEntities('job_application', { publicRead: !user, limit: 50 }).catch(() => [])
+          : Promise.resolve([]),
+      ]).then(([wsRows, appRows]) => {
+        if (!alive) return;
+        setWorkspaces(Array.isArray(wsRows) ? wsRows : []);
+        setJobApps(Array.isArray(appRows) ? appRows : []);
+      });
+    };
+    refreshWorkspaces();
+    if (typeof window === 'undefined') {
+      return () => {
+        alive = false;
+      };
+    }
+    window.addEventListener('synolic:workspaces-updated', refreshWorkspaces);
+    window.addEventListener('synolic:primitives-updated', refreshWorkspaces);
     return () => {
       alive = false;
+      window.removeEventListener('synolic:workspaces-updated', refreshWorkspaces);
+      window.removeEventListener('synolic:primitives-updated', refreshWorkspaces);
     };
   }, [user?.id, viewAs?.role, viewAs?.workspace, isEffectiveAdmin, isRecruiterView]);
 

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
+  ArrowUpRight,
   Bot,
   Boxes,
   Building2,
@@ -31,6 +32,16 @@ import LoginActivityPanel from './LoginActivityPanel';
 
 const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
 const PRONOUN_PRESETS = ['He/Him', 'She/Her', 'They/Them', 'He/They', 'She/They'];
+
+function resolveWorkspaceHref(w) {
+  if (!w) return '/collaboration';
+  const route = String(w.route || w.href || w.landing_page || '').trim();
+  if (route.startsWith('/')) return route;
+  if (String(w.workspace_kind || '').trim().toLowerCase() === 'job_application') {
+    return `/apply/${w.slug}`;
+  }
+  return `/collaboration/${w.slug}`;
+}
 
 const BLADE_META = {
   profile: {
@@ -244,6 +255,18 @@ export default function CloudBaudSettingsPage() {
       setNewWorkspaceName('');
       setNewWorkspaceBotName('');
       await loadWorkspaces();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('synolic:workspaces-updated', { detail: { slug, name: trimmed } })
+        );
+      }
+      const wsHref = resolveWorkspaceHref({ slug });
+      toast.success(`Workspace "${trimmed}" created`, {
+        action: {
+          label: 'Open',
+          onClick: () => navigate(wsHref),
+        },
+      });
     } catch (err) {
       setError(err?.message || 'Failed to create workspace');
     } finally {
@@ -916,40 +939,54 @@ export default function CloudBaudSettingsPage() {
                   <div style={{ color: 'var(--text-muted)' }}>No workspaces yet. Create one above to start scoping projects and collaborators.</div>
                 ) : (
                   <div className="divide-y border rounded" style={{ borderColor: 'var(--border)' }}>
-                    {workspaces.map((w) => (
-                      <div key={w.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-2 min-w-0">
-                          <span className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                            {w.name || w.slug}
-                          </span>
-                          <span className="font-mono" style={{ color: 'var(--text-muted)' }}>
-                            {w.slug}
-                          </span>
-                        </span>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <input
-                            type="text"
-                            defaultValue={w.bot_name || ''}
-                            placeholder="Bot: Vidur (default)"
-                            onBlur={async (e) => {
-                              const next = e.target.value.trim();
-                              if (next === String(w.bot_name || '')) return;
-                              await updateSpokeEntity(w.id, 'workspace', { bot_name: next || null });
-                              await loadWorkspaces();
-                            }}
-                            className="h-6 px-2 rounded border text-xs w-40"
-                            style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                            title="Optional workspace bot alias (ai.workspace_bot_alias)"
-                          />
-                          <span
-                            className="px-1.5 py-0.5 rounded border shrink-0"
-                            style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                    {workspaces.map((w) => {
+                      const wsHref = resolveWorkspaceHref(w);
+                      return (
+                        <div key={w.id} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                          <Link
+                            to={wsHref}
+                            title={`Open ${w.name || w.slug} (${wsHref})`}
+                            className="group flex items-center gap-2 min-w-0 rounded hover:opacity-90"
                           >
-                            {w.status || 'active'}
-                          </span>
+                            <span
+                              className="font-medium truncate group-hover:underline"
+                              style={{ color: 'var(--accent)' }}
+                            >
+                              {w.name || w.slug}
+                            </span>
+                            <span className="font-mono truncate" style={{ color: 'var(--text-muted)' }}>
+                              {w.slug}
+                            </span>
+                            <ArrowUpRight
+                              className="w-3.5 h-3.5 shrink-0 opacity-70 group-hover:opacity-100 transition-opacity"
+                              style={{ color: 'var(--accent)' }}
+                            />
+                          </Link>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <input
+                              type="text"
+                              defaultValue={w.bot_name || ''}
+                              placeholder="Bot: Vidur (default)"
+                              onBlur={async (e) => {
+                                const next = e.target.value.trim();
+                                if (next === String(w.bot_name || '')) return;
+                                await updateSpokeEntity(w.id, 'workspace', { bot_name: next || null });
+                                await loadWorkspaces();
+                              }}
+                              className="h-6 px-2 rounded border text-xs w-40"
+                              style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                              title="Optional workspace bot alias (ai.workspace_bot_alias)"
+                            />
+                            <span
+                              className="px-1.5 py-0.5 rounded border shrink-0"
+                              style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                            >
+                              {w.status || 'active'}
+                            </span>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
