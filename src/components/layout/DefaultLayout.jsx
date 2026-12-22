@@ -1,7 +1,7 @@
 import React, { useMemo } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Building2, Home, Layers, LayoutDashboard, LogIn, Sparkles } from 'lucide-react';
-import { MobileBottomActionBar, resolveDefaultBotName } from 'synolic.core/blueprints';
+import { Building2, Home, Layers, LayoutDashboard, Sparkles } from 'lucide-react';
+import { MobileBottomActionBar } from 'synolic.core/blueprints';
 import Header from '@/components/layout/Header';
 import Footer from '@/components/layout/Footer';
 import { useAuth } from '@/shared/contexts/AuthContext';
@@ -10,10 +10,6 @@ const DefaultLayout = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const botName = useMemo(
-    () => resolveDefaultBotName('cloudbaud', { domain: 'cloudbaud.com' }),
-    []
-  );
 
   const mobileBottomItems = useMemo(
     () => [
@@ -21,7 +17,7 @@ const DefaultLayout = () => {
       { id: 'capabilities', label: 'Capabilities', href: '/capabilities', icon: Layers },
       {
         id: 'bot',
-        label: botName,
+        label: 'Advisor',
         href: user ? '/collaboration' : '/login',
         icon: Sparkles,
         isPrimary: true,
@@ -36,10 +32,10 @@ const DefaultLayout = () => {
       },
       user
         ? { id: 'workspace', label: 'Workspace', href: '/collaboration', icon: LayoutDashboard }
-        : { id: 'signin', label: 'Sign in', href: '/login', icon: LogIn },
+        : { id: 'industries', label: 'Industries', href: '/industries', icon: Building2 },
       { id: 'more', label: 'More', isMore: true },
     ],
-    [user, botName]
+    [user]
   );
 
   return (
