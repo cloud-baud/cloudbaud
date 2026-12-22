@@ -1,4 +1,4 @@
-/* global process */
+/* global process, Buffer */
 // Server-side Hostinger Business Email (IMAP / SMTP) client helper for CloudBaud.
 // Underscore-prefixed so Netlify Functions does not expose it as a public endpoint.
 // Secrets stay strictly in server environment variables and are never returned to callers.
@@ -146,6 +146,7 @@ export function listConfiguredHostingerMailboxes(env = process.env, connectorCon
   };
 
   pushEmail(primary);
+  for (const m of parseMailboxList(env.HOSTINGER_EMAIL_USERS)) pushEmail(m);
   for (const m of cfg.mailboxes || []) pushEmail(m);
   for (const k of Object.keys(credMap)) pushEmail(k);
 
@@ -429,15 +430,102 @@ export async function getHostingerMessage(creds, { uid, type = 'inbox', folder =
         html: typeof parsed.html === 'string' ? parsed.html : '',
         attachments: (parsed.attachments || []).map((a, idx) => ({
           id: a.cid || String(idx + 1),
+          index: idx,
           filename: a.filename || `attachment-${idx + 1}`,
           content_type: a.contentType || 'application/octet-stream',
-          size: Number(a.size || 0),
+          size: Number(a.size || (a.content ? a.content.length : 0)),
         })),
       };
     } finally {
       lock.release();
     }
   });
+}
+
+const MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024;
+
+export async function getHostingerAttachment(
+  creds,
+  { uid, type = 'inbox', folder = '', index, attachmentId = '' } = {}
+) {
+  const numUid = Number(uid);
+  if (!Number.isInteger(numUid) || numUid <= 0) {
+    throw makeError('Valid numeric UID is required.', 400);
+  }
+
+  return withImapClient(creds, async (client) => {
+    const folderPath = await resolveFolderPath(client, type, folder);
+    const lock = await client.getMailboxLock(folderPath);
+    try {
+      const dl = await client.download(String(numUid), undefined, { uid: true });
+      if (!dl?.content) {
+        throw makeError(`Message UID ${numUid} not found in ${folderPath}.`, 404);
+      }
+
+      const parsed = await simpleParser(dl.content);
+      const list = parsed.attachments || [];
+      let matchedIdx = -1;
+      const parsedIdx = index !== undefined && index !== null && index !== '' ? Number(index) : NaN;
+      if (Number.isInteger(parsedIdx) && parsedIdx >= 0 && parsedIdx < list.length) {
+        matchedIdx = parsedIdx;
+      } else if (attachmentId) {
+        const needle = String(attachmentId).trim();
+        matchedIdx = list.findIndex(
+          (a, i) =>
+            String(a.cid || '') === needle ||
+            String(i + 1) === needle ||
+            String(a.filename || '') === needle
+        );
+      }
+
+      if (matchedIdx < 0 || !list[matchedIdx]) {
+        throw makeError('Attachment not found on message.', 404);
+      }
+
+      const att = list[matchedIdx];
+      const buf = Buffer.isBuffer(att.content) ? att.content : Buffer.from(att.content || []);
+      if (buf.length > MAX_ATTACHMENT_BYTES) {
+        throw makeError('Attachment exceeds the 15 MB inline download limit.', 413);
+      }
+
+      return {
+        id: att.cid || String(matchedIdx + 1),
+        index: matchedIdx,
+        filename: att.filename || `attachment-${matchedIdx + 1}`,
+        content_type: att.contentType || 'application/octet-stream',
+        size: buf.length,
+        content_base64: buf.toString('base64'),
+      };
+    } finally {
+      lock.release();
+    }
+  });
+}
+
+export function normalizeNodemailerAttachments(attachments) {
+  if (!Array.isArray(attachments)) return [];
+  const out = [];
+  for (const a of attachments) {
+    if (!a || typeof a !== 'object') continue;
+    const filename = String(a.filename || 'attachment').trim() || 'attachment';
+    let content = a.content;
+    if (content === undefined || content === null || content === '') continue;
+    if (!Buffer.isBuffer(content)) {
+      if (typeof content === 'string' && a.encoding !== 'utf8') {
+        const cleaned = content.replace(/^data:[^;]+;base64,/, '');
+        content = Buffer.from(cleaned, 'base64');
+      }
+    }
+    const contentType = String(a.contentType || a.content_type || 'application/octet-stream').trim();
+    const cid = a.cid || a.content_id;
+    const entry = { filename, content, contentType };
+    if (cid) {
+      entry.cid = String(cid);
+      entry.contentDisposition = 'inline';
+    }
+    out.push(entry);
+  }
+  return out;
 }
 
 export async function sendHostingerMessage(creds, { to, cc, bcc, replyTo, fromName, subject, text, html, inReplyTo, attachments, mirrorToSent = true } = {}) {
@@ -451,6 +539,7 @@ export async function sendHostingerMessage(creds, { to, cc, bcc, replyTo, fromNa
 
   const resolvedFromName = String(fromName ?? creds.fromName ?? '').trim();
   const fromHeader = resolvedFromName ? `"${resolvedFromName.replace(/"/g, '')}" <${creds.email}>` : creds.email;
+  const normalizedAttachments = normalizeNodemailerAttachments(attachments);
   const mailOptions = {
     from: fromHeader,
     to: toList,
@@ -461,7 +550,7 @@ export async function sendHostingerMessage(creds, { to, cc, bcc, replyTo, fromNa
     text: String(text || ''),
     ...(html ? { html: String(html) } : {}),
     ...(inReplyTo ? { inReplyTo: String(inReplyTo).trim(), references: String(inReplyTo).trim() } : {}),
-    ...(Array.isArray(attachments) && attachments.length ? { attachments } : {}),
+    ...(normalizedAttachments.length ? { attachments: normalizedAttachments } : {}),
   };
 
   const transporter = createSmtpTransporter(creds);
@@ -1079,4 +1168,93 @@ export async function testHostingerImapSmtp(creds) {
     folderCount,
     error: errors.length ? errors.join(' | ') : null,
   };
+}
+
+/**
+ * Fast, read-only IMAP envelope search across INBOX for up to 3 search terms.
+ * Never marks messages seen; returns [] on timeout or connection error.
+ */
+export async function searchHostingerEnvelopesByTerms(
+  creds,
+  { terms = [], limit = 20, timeoutMs = 4500 } = {}
+) {
+  const cleanTerms = [...new Set(
+    (Array.isArray(terms) ? terms : [])
+      .map((t) => String(t || '').trim())
+      .filter((t) => t.length >= 3)
+  )].slice(0, 3);
+  if (!creds?.email || !creds?.password || cleanTerms.length === 0) return [];
+
+  const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 40);
+  let timerId = null;
+
+  const runSearch = async () => {
+    const client = new ImapFlow({
+      host: creds.imapHost || 'imap.hostinger.com',
+      port: Number(creds.imapPort || 993),
+      secure: true,
+      auth: { user: creds.email, pass: creds.password },
+      logger: false,
+    });
+    await client.connect();
+    try {
+      const lock = await client.getMailboxLock('INBOX', { readOnly: true });
+      try {
+        const uidSet = new Set();
+        for (const term of cleanTerms) {
+          try {
+            const matched = await client.search({ text: term }, { uid: true });
+            if (Array.isArray(matched)) {
+              for (const uid of matched) uidSet.add(uid);
+            }
+          } catch {
+            // Skip failing term
+          }
+        }
+        const sortedUids = [...uidSet].sort((a, b) => Number(a) - Number(b)).slice(-safeLimit);
+        if (sortedUids.length === 0) return [];
+
+        const out = [];
+        for await (const msg of client.fetch(
+          sortedUids,
+          { uid: true, envelope: true, internalDate: true },
+          { uid: true }
+        )) {
+          const env = msg.envelope || {};
+          const rawDate = msg.internalDate || env.date || null;
+          const dateIso =
+            rawDate && !Number.isNaN(new Date(rawDate).getTime())
+              ? new Date(rawDate).toISOString()
+              : null;
+          out.push({
+            uid: msg.uid,
+            mailbox: creds.email,
+            subject: String(env.subject || '').trim(),
+            date: dateIso,
+            from: (env.from || []).map((a) => ({ name: String(a.name || '').trim(), address: String(a.address || '').trim().toLowerCase() })).filter((a) => a.address),
+            to: (env.to || []).map((a) => ({ name: String(a.name || '').trim(), address: String(a.address || '').trim().toLowerCase() })).filter((a) => a.address),
+            cc: (env.cc || []).map((a) => ({ name: String(a.name || '').trim(), address: String(a.address || '').trim().toLowerCase() })).filter((a) => a.address),
+          });
+        }
+        return out;
+      } finally {
+        lock.release();
+      }
+    } finally {
+      await client.logout().catch(() => {});
+    }
+  };
+
+  try {
+    return await Promise.race([
+      runSearch(),
+      new Promise((resolve) => {
+        timerId = setTimeout(() => resolve([]), timeoutMs);
+      }),
+    ]);
+  } catch {
+    return [];
+  } finally {
+    if (timerId) clearTimeout(timerId);
+  }
 }

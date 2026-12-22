@@ -37,6 +37,7 @@ import { useAuth } from '@/shared/contexts/AuthContext';
 import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 import { readAggregatedBacklog } from '@/shared/lib/synolicPrimitives';
 import ScEducationHub from '@/workspace/education/ScEducationHub';
+import WorkspaceDocumentsHub from './WorkspaceDocumentsHub';
 
 
 const QuickAction = ({ icon, label, sublabel, onClick }) => {
@@ -634,6 +635,9 @@ const WorkspaceDashboardEntry = () => {
     const activeWs = String(viewAs?.workspace || '').toLowerCase();
     if (activeWs.startsWith('sc-')) {
         return <ScEducationHub mode="executive" />;
+    }
+    if (activeWs && !activeWs.startsWith('sc-')) {
+        return <WorkspaceDocumentsHub key={activeWs} workspaceSlug={activeWs} />;
     }
     return <PortalDashboard />;
 };

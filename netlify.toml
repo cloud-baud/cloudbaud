@@ -78,6 +78,12 @@
   force = true
 
 [[redirects]]
+  from = "/api/finance/realwize-feed"
+  to = "/.netlify/functions/realwize-feed"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/api/finance/*"
   to = "/.netlify/functions/finance/:splat"
   status = 200

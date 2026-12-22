@@ -28,9 +28,11 @@ import CorporateEntitiesWorkspace from '@/workspace/shared/CorporateEntitiesWork
 import BacklogWorkspace from '@/workspace/engineering/BacklogWorkspace';
 import WeeklyStatusReportWorkbench from '@/workspace/engineering/WeeklyStatusReportWorkbench';
 import ScEducationHub from '@/workspace/education/ScEducationHub';
+import BootcampTrackWorkbench from '@/workspace/education/BootcampTrackWorkbench';
 import ProgramDocsWorkbench from '@/workspace/education/ProgramDocsWorkbench';
 import ScItMeetingWorkbench from '@/workspace/education/ScItMeetingWorkbench';
 import EmbeddedAppFrame from './EmbeddedAppFrame';
+import WorkspaceDocumentsHub from './WorkspaceDocumentsHub';
 import { buildEmbeddedAppRoute, resolveEmbeddedAppForNavNode } from '@/shared/lib/embeddedApps';
 import { useAuth } from '@/shared/contexts/AuthContext';
 
@@ -811,14 +813,28 @@ export default function SynolicSectionView() {
     ) {
       return <ProgramDocsWorkbench section="contract" />;
     }
+    const trackRouteMatch = canonicalSubPath.match(
+      /^\/collaboration\/engineering\/(platforms-engineering|cloud-infrastructure|ai-data|full-stack|cybersecurity)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/i
+    );
+    if (trackRouteMatch) {
+      const rawTrack = trackRouteMatch[1].toLowerCase();
+      const trackSlug = rawTrack === 'cloud-infrastructure' ? 'platforms-engineering' : rawTrack;
+      const sectionKey = (trackRouteMatch[2] || 'overview').toLowerCase();
+      const itemSlug = (trackRouteMatch[3] || '').toLowerCase();
+      return (
+        <BootcampTrackWorkbench
+          key={`${trackSlug}:${sectionKey}:${itemSlug}`}
+          trackRouteSlug={trackSlug}
+          sectionKey={sectionKey}
+          itemSlug={itemSlug}
+          activeNode={activeNode}
+        />
+      );
+    }
+
     if (
       canonicalSubPath.startsWith('/collaboration/engineering/cloudbaud') ||
       canonicalSubPath.startsWith('/collaboration/engineering/classroom') ||
-      canonicalSubPath.startsWith('/collaboration/engineering/cloud-infrastructure') ||
-      canonicalSubPath.startsWith('/collaboration/engineering/platforms-engineering') ||
-      canonicalSubPath.startsWith('/collaboration/engineering/ai-data') ||
-      canonicalSubPath.startsWith('/collaboration/engineering/full-stack') ||
-      canonicalSubPath.startsWith('/collaboration/engineering/cybersecurity') ||
       canonicalSubPath.startsWith('/collaboration/engineering/program-overview') ||
       canonicalSubPath === '/collaboration/engineering' ||
       navKey === 'app_cloudbaud' ||
@@ -866,6 +882,26 @@ export default function SynolicSectionView() {
         subtitle={embeddedApp.subtitle}
       />
     );
+  }
+
+  // Reusable Documents & Knowledge Hub for custom workspaces (non-SC, e.g. great-learning)
+  const isCustomWorkspaceDocsRoute =
+    Boolean(urlWorkspaceSlug) &&
+    !urlWorkspaceSlug.startsWith('sc-') &&
+    !entityConfig &&
+    (subPath === '/collaboration' ||
+      subPath === '/collaboration/' ||
+      subPath === '/collaboration/home' ||
+      subPath === '/collaboration/home/overview' ||
+      subPath.startsWith('/collaboration/documents') ||
+      subPath.startsWith('/collaboration/home/documents') ||
+      subPath.startsWith('/collaboration/attachments') ||
+      subPath.startsWith('/collaboration/home/attachments') ||
+      subPath.startsWith('/collaboration/knowledge') ||
+      activeNode?.data?.view === 'workspace_documents');
+
+  if (isCustomWorkspaceDocsRoute) {
+    return <WorkspaceDocumentsHub key={urlWorkspaceSlug} workspaceSlug={urlWorkspaceSlug} />;
   }
 
   const HeaderIcon = entityConfig?.icon || Layers;

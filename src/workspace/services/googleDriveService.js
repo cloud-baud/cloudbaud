@@ -76,6 +76,10 @@ class GoogleDriveService {
                         console.error('[GoogleDrive] Token error:', tokenResponse);
                         this._accessToken = null;
                         this._notifyListeners('disconnected');
+                        if (this._pendingTokenWaiters?.length) {
+                            const waiters = this._pendingTokenWaiters.splice(0);
+                            waiters.forEach((w) => w.reject(new Error(tokenResponse.error_description || tokenResponse.error || 'Google Drive authorization failed.')));
+                        }
                         return;
                     }
                     this._accessToken = tokenResponse.access_token;
@@ -84,6 +88,16 @@ class GoogleDriveService {
                     localStorage.setItem('google_drive_connected', 'true');
                     localStorage.setItem('google_drive_email', 'jish.nath@cloudbaud.com');
                     this._notifyListeners('connected');
+                    if (this._pendingTokenWaiters?.length) {
+                        const waiters = this._pendingTokenWaiters.splice(0);
+                        waiters.forEach((w) => w.resolve(this._accessToken));
+                    }
+                },
+                error_callback: (err) => {
+                    if (this._pendingTokenWaiters?.length) {
+                        const waiters = this._pendingTokenWaiters.splice(0);
+                        waiters.forEach((w) => w.reject(new Error(err?.message || 'Google Drive sign-in was cancelled or blocked.')));
+                    }
                 },
             });
             resolve();
@@ -112,6 +126,43 @@ class GoogleDriveService {
 
     isSignedIn() {
         return !!this._accessToken && Date.now() < (this._tokenExpiry ?? 0);
+    }
+
+    /** Ensures a valid Google Drive OAuth access token, prompting the popup if needed. */
+    async ensureSignedIn() {
+        if (this.isSignedIn()) return this._accessToken;
+        if (!this._tokenClient) {
+            await this.init();
+        }
+        return new Promise((resolve, reject) => {
+            if (!this._pendingTokenWaiters) this._pendingTokenWaiters = [];
+            this._pendingTokenWaiters.push({ resolve, reject });
+            try {
+                this._tokenClient.requestAccessToken({ prompt: '' });
+            } catch (err) {
+                this._pendingTokenWaiters = this._pendingTokenWaiters.filter((w) => w.resolve !== resolve);
+                reject(err);
+            }
+        });
+    }
+
+    /** Returns an existing subfolder inside parentId by name, or creates it. */
+    async ensureSubfolder(parentId, folderName) {
+        const safeName = String(folderName || '').trim();
+        if (!safeName) throw new Error('Folder name is required.');
+        const escaped = safeName.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+        const q = `name='${escaped}' and '${parentId}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false`;
+        const existing = await this._fetch(`${DRIVE_API}/files?q=${encodeURIComponent(q)}&fields=files(id,name)`);
+        if (existing.files?.length > 0) return existing.files[0];
+
+        return await this._fetch(`${DRIVE_API}/files`, {
+            method: 'POST',
+            body: JSON.stringify({
+                name: safeName,
+                mimeType: 'application/vnd.google-apps.folder',
+                parents: [parentId],
+            }),
+        });
     }
 
     /** Subscribe to auth status changes: 'connected' | 'disconnected' */

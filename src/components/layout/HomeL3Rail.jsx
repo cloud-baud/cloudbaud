@@ -39,6 +39,16 @@ function iconForNavKey(navKey, label) {
   const k = String(navKey || '').toLowerCase();
   const l = String(label || '').toLowerCase();
   if (k.includes('cover_letter') || l.includes('cover letter')) return FileText;
+  if (
+    k.includes('doc') ||
+    k.includes('attach') ||
+    k.includes('file') ||
+    k.includes('knowledge') ||
+    l.includes('doc') ||
+    l.includes('attach') ||
+    l.includes('knowledge')
+  ) return FileText;
+  if (k.includes('qa') || k.includes('demo') || l.includes('q&a') || l.includes('demo')) return BookOpen;
   if (k.includes('inbox') || l.includes('inbox')) return MessageSquare;
   if (k.includes('finance') || k.includes('billing') || l.includes('finance')) return PieChart;
   if (k.includes('marketing') || l.includes('marketing')) return Megaphone;

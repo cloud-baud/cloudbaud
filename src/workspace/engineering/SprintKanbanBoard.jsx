@@ -315,7 +315,7 @@ export default function SprintKanbanBoard({
         />
         <datalist id="kanban-assignable-people">
           {assignablePeople.map((p) => (
-            <option key={p.key} value={p.name || p.email}>
+            <option key={p.key} value={p.shortLabel || p.name || p.email}>
               {p.label}
             </option>
           ))}
@@ -459,7 +459,7 @@ export default function SprintKanbanBoard({
                                     <option value="">Unassigned</option>
                                     {assignablePeople.map((p) => (
                                       <option key={p.key} value={p.key}>
-                                        {p.name || p.email}
+                                        {p.shortLabel || p.name || p.email}
                                       </option>
                                     ))}
                                     {hasCustom && <option value={cardKey}>{cardKey.slice(7)}</option>}

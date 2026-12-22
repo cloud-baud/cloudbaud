@@ -47,6 +47,7 @@ function cloudbaudNavApiPlugin(env, mode = 'development') {
           }
           const result = await handleThemeRequest({
             method: req.method,
+            url: `/api/theme${req.url === '/' ? '' : req.url}`,
             headers: req.headers,
             body,
             env,
@@ -96,7 +97,7 @@ function cloudbaudNavApiPlugin(env, mode = 'development') {
             method: req.method,
             headers: req.headers,
             body,
-            env,
+            env: readFreshEnv(),
           });
           res.statusCode = result.status;
           res.setHeader('Content-Type', 'application/json');
@@ -425,6 +426,64 @@ function cloudbaudNavApiPlugin(env, mode = 'development') {
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ ok: false, message: err?.message || 'Bank feeds API middleware error' }));
+        }
+      });
+
+      server.middlewares.use('/api/finance/realwize-feed', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          let body = null;
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            if (raw.trim()) body = JSON.parse(raw);
+          }
+          const mod = await server.ssrLoadModule('/netlify/functions/realwize-feed.js');
+          const result = await mod.handleRealwizeFeedRequest({
+            method: req.method,
+            url: `/api/finance/realwize-feed${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            body,
+            env,
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, message: err?.message || 'RealWize feed API middleware error' }));
+        }
+      });
+
+      server.middlewares.use('/api/finance/realwize-feed', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          let body = null;
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            if (raw.trim()) body = JSON.parse(raw);
+          }
+          const mod = await server.ssrLoadModule('/netlify/functions/realwize-feed.js');
+          const result = await mod.handleRealwizeFeedRequest({
+            method: req.method,
+            url: `/api/finance/realwize-feed${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            body,
+            env,
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, message: err?.message || 'RealWize feed middleware error' }));
         }
       });
 
@@ -994,6 +1053,7 @@ export default defineConfig(({ command, mode }) => {
   const env = loadEnv(mode, __dirname, '');
   const devBootId = command === 'serve' ? (process.env.SYNOLIC_DEV_BOOT_ID ||= `vite-dev-${Date.now()}`) : '';
   return {
+    cacheDir: 'node_modules/.vite-portal',
     define: { __APP_VERSION__: JSON.stringify('0.0.2'), __BUILD_TIME__: JSON.stringify(new Date().toISOString()), __SYNOLIC_DEV_BOOT_ID__: JSON.stringify(devBootId), 'process.env': {} },
     plugins: [cloudbaudNavApiPlugin(env, mode), smartUiResolver(), tailwindcss(), react(), synolicResolverPlugin()],
     resolve: {

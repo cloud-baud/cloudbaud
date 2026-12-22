@@ -15,6 +15,7 @@ import Accounting from './Accounting';
 import AccountingLandingPage from './AccountingLandingPage';
 import Bookkeeping from './Bookkeeping';
 import BharatBooksFinanceView from './BharatBooksFinanceView';
+import RealEstateFeedPage from './RealEstateFeedPage';
 import InvitePage from './pages/InvitePage';
 
 const ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'client_admin', 'sys_admin', 'sysadmin']);
@@ -224,6 +225,9 @@ export default function FinanceApp() {
       <Route path="synolic-in/*" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />} />
       <Route path="bharatbooks/*" element={<BharatBooksFinanceView defaultModule="accounting" defaultArea="expenses" forceIndiaBooks />} />
       <Route path="investments" element={<BharatBooksFinanceView defaultModule="investments" defaultArea="holdings" />} />
+      <Route path="investments/real-estate" element={<RealEstateFeedPage />} />
+      <Route path="investments/real-estate/:filter" element={<RealEstateFeedPage />} />
+      <Route path="investments/portfolio/real-estate" element={<RealEstateFeedPage defaultTab="properties" />} />
       <Route path="investments/:area" element={<BharatBooksFinanceView defaultModule="investments" />} />
       <Route path="investments/:area/:filter" element={<BharatBooksFinanceView defaultModule="investments" />} />
       <Route path="standalone/taxes" element={<TaxDashboard />} />

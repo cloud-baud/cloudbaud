@@ -699,6 +699,7 @@ function sanitizeNavItemForNonAdmin(row) {
   delete d.workspace_labels;
   delete d.workspace_slugs;
   delete d.workspace_parents;
+  delete d.workspace_levels;
   delete d.role_labels;
   delete d.role_slugs;
   return { ...row, data: d };
@@ -774,10 +775,30 @@ function filterRowsByRoleAndAncestors(
         ? wsParents[workspaceSlug].trim()
         : (d.parent_id || r.parent_id || null);
 
+    let effectiveParentRow = null;
     if (effectiveParentRef) {
-      const parentRow = byNavKey.get(effectiveParentRef) || byId.get(effectiveParentRef);
-      if (!parentRow || !visibleIds.has(parentRow.id)) continue;
+      effectiveParentRow = byNavKey.get(effectiveParentRef) || byId.get(effectiveParentRef);
+      if (!effectiveParentRow || !visibleIds.has(effectiveParentRow.id)) continue;
     }
+
+    const wsLevels = d.workspace_levels && typeof d.workspace_levels === 'object' ? d.workspace_levels : null;
+    const explicitWsLevel =
+      workspaceSlug && wsLevels && wsLevels[workspaceSlug] !== undefined && Number.isFinite(Number(wsLevels[workspaceSlug]))
+        ? Number(wsLevels[workspaceSlug])
+        : null;
+    const parentResolved = effectiveParentRow
+      ? visible.find((vr) => vr.id === effectiveParentRow.id)
+      : null;
+    const parentResolvedLevel = parentResolved ? Number(parentResolved.data?.level ?? parentResolved.level ?? 1) : null;
+    const reparented = effectiveParentRef && effectiveParentRef !== (d.parent_id || r.parent_id || null);
+    const parentShifted =
+      parentResolved && parentResolvedLevel !== Number(effectiveParentRow.data?.level ?? effectiveParentRow.level ?? 1);
+    const effectiveLevel =
+      explicitWsLevel != null
+        ? explicitWsLevel
+        : reparented || parentShifted
+          ? Math.min(4, Math.max(1, (parentResolvedLevel ?? 0) + 1))
+          : level;
 
     visibleIds.add(r.id);
     // Apply optional data-driven workspace_labels / role_labels & workspace_slugs / role_slugs overrides
@@ -815,13 +836,14 @@ function filterRowsByRoleAndAncestors(
       }
     }
 
-    const reparented = effectiveParentRef && effectiveParentRef !== (d.parent_id || r.parent_id || null);
-    if (displayLabel || displaySlug || reparented) {
+    const levelChanged = effectiveLevel !== level;
+    if (displayLabel || displaySlug || reparented || levelChanged) {
       const nextData = {
         ...d,
         ...(displayLabel ? { label: displayLabel } : {}),
         ...(displaySlug ? { slug: displaySlug } : {}),
         ...(reparented ? { parent_id: effectiveParentRef } : {}),
+        ...(levelChanged ? { level: effectiveLevel } : {}),
       };
       // If landing_page starts with the old segment (e.g. /engineering/...), rewrite it to the friendly slug
       if (displaySlug && typeof d.landing_page === 'string' && d.slug) {

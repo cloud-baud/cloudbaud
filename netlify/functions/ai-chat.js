@@ -227,23 +227,45 @@ function formatMoney(val) {
   return `$${val.toLocaleString('en-US', { maximumFractionDigits: 2 })}`;
 }
 
-export async function loadAdvisorKnowledgeBase(cfg, appSlug = APP_SLUG) {
+export async function loadAdvisorKnowledgeBase(cfg, appSlug = APP_SLUG, { workspaceSlug = '' } = {}) {
   if (!cfg?.spokeUrl || !cfg?.spokeKey) {
     return { qaRows: [], docRows: [], stats: { qaCount: 0, docCount: 0, domains: [] } };
   }
+  const normalizedWs = String(workspaceSlug || '').trim().toLowerCase();
+  const isScWs = !normalizedWs || SC_ADVISOR_WORKSPACES.has(normalizedWs);
   try {
     const types = [ADVISOR_QA_ENTITY_TYPE, ADVISOR_DOC_ENTITY_TYPE].join(',');
-    const url = `${cfg.spokeUrl}/rest/v1/entities?select=entity_type,slug,name,status,data&app_slug=eq.${encodeURIComponent(
+    let url = `${cfg.spokeUrl}/rest/v1/entities?select=entity_type,slug,name,status,data&app_slug=eq.${encodeURIComponent(
       appSlug
     )}&is_active=eq.true&entity_type=in.(${types})&limit=300`;
+    if (!isScWs) {
+      url += `&data->>workspace_slug=eq.${encodeURIComponent(normalizedWs)}`;
+    }
     const res = await fetch(url, { headers: spokeHeaders(cfg.spokeKey), cache: 'no-store' });
     if (!res.ok) {
       return { qaRows: [], docRows: [], stats: { qaCount: 0, docCount: 0, domains: [] } };
     }
-    const rows = await res.json();
-    if (!Array.isArray(rows)) {
+    const rawRows = await res.json();
+    if (!Array.isArray(rawRows)) {
       return { qaRows: [], docRows: [], stats: { qaCount: 0, docCount: 0, domains: [] } };
     }
+
+    // Strict workspace isolation (Policy: workspace.strict_boundary_isolation)
+    const rows = rawRows.filter((r) => {
+      const rowWs = String(r?.data?.workspace_slug || r?.data?.workspace || '').trim().toLowerCase();
+      if (isScWs) {
+        if (rowWs) return SC_ADVISOR_WORKSPACES.has(rowWs);
+        const s = String(r?.slug || '').toLowerCase();
+        return (
+          s.startsWith('advisor-doc-sc-') ||
+          s.startsWith('advisor-doc-seatec-') ||
+          s.startsWith('advisor-doc-bootcamp-') ||
+          s.startsWith('advisor-qa-')
+        );
+      }
+      return rowWs === normalizedWs;
+    });
+
     const qaRows = rows.filter((r) => r.entity_type === ADVISOR_QA_ENTITY_TYPE);
     const docRows = rows.filter((r) => r.entity_type === ADVISOR_DOC_ENTITY_TYPE);
     const domainSet = new Set();
@@ -263,6 +285,94 @@ export async function loadAdvisorKnowledgeBase(cfg, appSlug = APP_SLUG) {
   } catch {
     return { qaRows: [], docRows: [], stats: { qaCount: 0, docCount: 0, domains: [] } };
   }
+}
+
+export async function loadGenericWorkspaceContext(cfg, appSlug = APP_SLUG, workspaceSlug = '') {
+  const normalizedWs = String(workspaceSlug || '').trim().toLowerCase();
+  if (!cfg?.spokeUrl || !cfg?.spokeKey || !normalizedWs) return '';
+  try {
+    const types = ['workspace_document', 'work_item'].join(',');
+    const url = `${cfg.spokeUrl}/rest/v1/entities?select=entity_type,slug,name,status,data&app_slug=eq.${encodeURIComponent(
+      appSlug
+    )}&is_active=eq.true&entity_type=in.(${types})&data->>workspace_slug=eq.${encodeURIComponent(
+      normalizedWs
+    )}&limit=100`;
+    const res = await fetch(url, { headers: spokeHeaders(cfg.spokeKey), cache: 'no-store' });
+    if (!res.ok) return '';
+    const rawRows = await res.json();
+    if (!Array.isArray(rawRows) || rawRows.length === 0) return '';
+
+    const rows = rawRows.filter(
+      (r) => String(r?.data?.workspace_slug || '').trim().toLowerCase() === normalizedWs
+    );
+    const docs = rows.filter((r) => r.entity_type === 'workspace_document');
+    const items = rows.filter((r) => r.entity_type === 'work_item');
+    const sections = [];
+
+    if (docs.length > 0) {
+      const docLines = docs.map((r) => {
+        const d = r.data || {};
+        const title = d.title || r.name || r.slug;
+        const meta = [
+          d.file_ext ? String(d.file_ext).toUpperCase() : '',
+          d.section ? `section: ${d.section}` : '',
+          d.page_or_slide_count ? `${d.page_or_slide_count} pages/slides` : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        const link = d.file_url ? ` [Download](${d.file_url})` : '';
+        const tags = Array.isArray(d.tags) && d.tags.length > 0 ? ` Tags: ${d.tags.join(', ')}.` : '';
+        const summary = d.summary ? ` ${d.summary}` : '';
+        return `- **${title}**${meta ? ` (${meta})` : ''}:${summary}${tags}${link}`;
+      });
+      sections.push(`## Ingested Workspace Documents (${docs.length})\n${docLines.join('\n')}`);
+    }
+
+    if (items.length > 0) {
+      const itemLines = items.map((r) => {
+        const d = r.data || {};
+        const st = d.status || r.status || 'todo';
+        const desc = d.description ? ` — ${String(d.description).slice(0, 220)}` : '';
+        return `- [${st}] **${r.name || r.slug}**${d.priority ? ` (${d.priority})` : ''}${desc}`;
+      });
+      sections.push(`## Workspace Checklist & Action Items (${items.length})\n${itemLines.join('\n')}`);
+    }
+
+    const joined = sections.join('\n\n');
+    return joined.length > 5000 ? `${joined.slice(0, 5000)}\n...(truncated)` : joined;
+  } catch {
+    return '';
+  }
+}
+
+function buildGenericWorkspaceAdvisorSystemPrompt({
+  botName,
+  workspaceName,
+  callerEmail,
+  contextLabel,
+  workspaceContext,
+  kbContext,
+}) {
+  return [
+    `You are "${botName}", the dedicated AI Advisor for the "${workspaceName}" workspace inside CloudBaud.`,
+    `You are assisting "${callerEmail}"${contextLabel ? ` (viewing: ${contextLabel})` : ''}.`,
+    '',
+    'Your role & grounding rules:',
+    '- Answer strictly using the ingested workspace documents, Q&A entries, and checklist items provided below.',
+    '- NEVER cross-reference or pull data from unrelated workspaces.',
+    '- Format replies cleanly with concise Markdown headings, bullet lists, and bold labels where helpful.',
+    '- When referencing an ingested document that includes a download URL (`https://...`), include a clickable Markdown link (`[Document Title](https://...)`).',
+    '- Never fabricate dates, prices, tool names, or commitments not present in the context; if something is missing, say clearly that it is not yet recorded in this workspace.',
+    '- You operate strictly in read-only advisory mode and cannot modify screens, navigation, or database records.',
+    '',
+    workspaceContext
+      ? `=== WORKSPACE OVERVIEW & CHECKLIST ===\n${workspaceContext}`
+      : '=== WORKSPACE OVERVIEW & CHECKLIST ===\n(No workspace checklist or document summary metadata loaded.)',
+    '',
+    kbContext
+      ? `=== RETRIEVED WORKSPACE KNOWLEDGE BASE ===\n${kbContext}`
+      : '=== RETRIEVED WORKSPACE KNOWLEDGE BASE ===\n(No specific KB entries matched this query.)',
+  ].join('\n');
 }
 
 export async function loadScAdvisorContext(cfg, appSlug = APP_SLUG, { allowedAudiences } = {}) {
@@ -614,8 +724,33 @@ export async function handleAiChatRequest({
       }
     }
 
-    const mode = isScAdvisorWorkspace ? 'sc_advisor' : auth.isAdmin ? 'copilot' : 'assistant';
-    const kbStats = isScAdvisorWorkspace ? (await loadAdvisorKnowledgeBase(cfg, appSlug)).stats : null;
+    let mode = isScAdvisorWorkspace ? 'sc_advisor' : auth.isAdmin ? 'copilot' : 'assistant';
+    let kbStats = null;
+    let welcomeMessage = null;
+    let quickPrompts = null;
+
+    if (isScAdvisorWorkspace) {
+      kbStats = (await loadAdvisorKnowledgeBase(cfg, appSlug, { workspaceSlug })).stats;
+      welcomeMessage = SC_ADVISOR_WELCOME;
+      quickPrompts = SC_ADVISOR_QUICK_PROMPTS;
+    } else if (workspaceSlug) {
+      const [wsKb, wsCtx] = await Promise.all([
+        loadAdvisorKnowledgeBase(cfg, appSlug, { workspaceSlug }),
+        loadGenericWorkspaceContext(cfg, appSlug, workspaceSlug),
+      ]);
+      const hasWsKnowledge = wsKb.qaRows.length > 0 || wsKb.docRows.length > 0 || Boolean(wsCtx);
+      if (hasWsKnowledge) {
+        mode = 'workspace_advisor';
+        kbStats = wsKb.stats;
+        if (typeof wsMeta?.data?.welcome_message === 'string' && wsMeta.data.welcome_message.trim()) {
+          welcomeMessage = wsMeta.data.welcome_message.trim();
+        }
+        if (Array.isArray(wsMeta?.data?.quick_prompts) && wsMeta.data.quick_prompts.length > 0) {
+          quickPrompts = wsMeta.data.quick_prompts;
+        }
+      }
+    }
+
     return {
       status: 200,
       body: {
@@ -628,10 +763,10 @@ export async function handleAiChatRequest({
         runtimeMode: geminiKey ? 'gemini' : config.providers.runtimeMode,
         workspaceSlug,
         mode,
-        ...(isScAdvisorWorkspace
+        ...(mode === 'sc_advisor' || mode === 'workspace_advisor'
           ? {
-              welcomeMessage: SC_ADVISOR_WELCOME,
-              quickPrompts: SC_ADVISOR_QUICK_PROMPTS,
+              ...(welcomeMessage ? { welcomeMessage } : {}),
+              ...(quickPrompts ? { quickPrompts } : {}),
               kbStats,
             }
           : {}),
@@ -673,7 +808,7 @@ export async function handleAiChatRequest({
         });
         const [scContext, kb] = await Promise.all([
           loadScAdvisorContext(cfg, appSlug, { allowedAudiences }),
-          loadAdvisorKnowledgeBase(cfg, appSlug),
+          loadAdvisorKnowledgeBase(cfg, appSlug, { workspaceSlug }),
         ]);
 
         const userTurns = messages.filter((m) => m.role === 'user').map((m) => m.content.trim());
@@ -704,6 +839,48 @@ export async function handleAiChatRequest({
           kbContext: retrieved.contextBlock,
           audienceMode,
         });
+      } else if (workspaceSlug) {
+        const [wsCtx, kb] = await Promise.all([
+          loadGenericWorkspaceContext(cfg, appSlug, workspaceSlug),
+          loadAdvisorKnowledgeBase(cfg, appSlug, { workspaceSlug }),
+        ]);
+        const hasWsKnowledge = kb.qaRows.length > 0 || kb.docRows.length > 0 || Boolean(wsCtx);
+        if (hasWsKnowledge) {
+          const userTurns = messages.filter((m) => m.role === 'user').map((m) => m.content.trim());
+          const latestTurn = userTurns[userTurns.length - 1] || '';
+          const prevTurn = userTurns.length >= 2 ? userTurns[userTurns.length - 2] : '';
+          const retrievalQuery = prevTurn ? `${latestTurn} ${latestTurn} ${prevTurn}` : latestTurn;
+
+          const retrieved = retrieveAdvisorKnowledge({
+            query: retrievalQuery,
+            qaRows: kb.qaRows,
+            docRows: kb.docRows,
+            allowedAudiences: new Set(['public_student', 'staff_leadership', 'internal_c6951', 'workspace']),
+            maxQa: 4,
+            maxDocs: 6,
+            maxChars: 11000,
+          });
+          retrievedSources = retrieved.sources;
+          kbMatches = {
+            qa: retrieved.matchedQa.length,
+            docs: retrieved.matchedDocs.length,
+          };
+
+          systemInstruction = buildGenericWorkspaceAdvisorSystemPrompt({
+            botName,
+            workspaceName: wsMeta?.name || workspaceSlug,
+            callerEmail: auth.email,
+            contextLabel: contextLabel || wsMeta?.name || workspaceSlug,
+            workspaceContext: wsCtx,
+            kbContext: retrieved.contextBlock,
+          });
+        } else {
+          systemInstruction = buildReadOnlyAssistantSystemPrompt({
+            botName,
+            appSlug,
+            contextLabel: contextLabel || wsMeta?.name || workspaceSlug,
+          });
+        }
       } else {
         systemInstruction = buildReadOnlyAssistantSystemPrompt({
           botName,
@@ -717,7 +894,7 @@ export async function handleAiChatRequest({
         model: geminiModel,
         systemInstruction,
         messages,
-        temperature: isScAdvisorWorkspace ? 0.25 : 0.3,
+        temperature: isScAdvisorWorkspace || retrievedSources.length > 0 ? 0.25 : 0.3,
         maxOutputTokens: 1400,
       });
 
@@ -731,7 +908,9 @@ export async function handleAiChatRequest({
           reply: geminiRes.reply,
           appliedMutations: [],
           toolsSupported: false,
-          ...(isScAdvisorWorkspace ? { sources: retrievedSources, kbMatches } : {}),
+          ...(isScAdvisorWorkspace || retrievedSources.length > 0 || kbMatches.qa > 0 || kbMatches.docs > 0
+            ? { sources: retrievedSources, kbMatches }
+            : {}),
         },
       };
     } catch (err) {

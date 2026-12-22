@@ -10,13 +10,421 @@ import {
   TASK_ENTITY_TYPES,
   TASK_ENTITY_TYPE_LIST,
   bubbleTaskToSdp,
+  isTaskUnassigned,
   matchesTaskAssignee,
   normalizeAggregatedTaskRow,
   normalizeTaskStatus,
   stampTaskProvenance,
 } from './backlog-federation.js';
 import { loadActiveThemeConfig, resolveEmailTheme } from './_emailTheme.js';
-import { sendTransactionalHostingerEmail } from './_hostingerMailClient.js';
+import {
+  listConfiguredHostingerMailboxes,
+  resolveMailboxCredentials,
+  searchHostingerEnvelopesByTerms,
+  sendTransactionalHostingerEmail,
+} from './_hostingerMailClient.js';
+
+const INVITE_SUGGESTIONS_CACHE = new Map();
+const INVITE_SUGGESTIONS_TTL_MS = 60_000;
+const AUTOMATED_EMAIL_RE = /^(no-?reply|noreply|notifications?|calendar-notification|newsletters?|updates|mailer-daemon|postmaster|donotreply|auto|bounce|alerts|digest|billing-noreply)@|(@|\.)(cloudbaud\.com|synolic\.tech|google\.com|googlegroups\.com|calendar\.google\.com|accounts\.google\.com|notifications\.google\.com|github\.com|netlify\.com|supabase\.io|supabase\.co|resend\.dev|linkedin\.com|meetup\.com|coursera\.org|maven\.com|substack\.com|beehiiv\.com|tldrnewsletter\.com|mailchimp\.com|sendgrid\.net)$/i;
+
+function isAutomatedOrInternalEmail(email) {
+  const clean = String(email || '').trim().toLowerCase();
+  if (!clean || !clean.includes('@')) return true;
+  if (AUTOMATED_EMAIL_RE.test(clean)) return true;
+  const local = clean.split('@')[0] || '';
+  return /(no-?reply|noreply|mailer-daemon|calendar-notification|notifications?)/i.test(local);
+}
+
+function buildCompetitorPatterns(wsSlug, wsData = {}) {
+  const raw = [];
+  if (Array.isArray(wsData?.competitor_exclusions)) {
+    for (const item of wsData.competitor_exclusions) {
+      const s = String(item || '').trim().toLowerCase();
+      if (s) raw.push(s);
+    }
+  }
+  const slugLower = String(wsSlug || '').trim().toLowerCase();
+  if (slugLower === 'great-learning') {
+    raw.push('seattlecolleges.edu', 'seattle-central', 'seattle central', 'seattle-colleges', 'seattle colleges', 'seattle-technical', 'seattle technical', 'sc-cont-education', 'sc-bootcamp');
+  } else if (slugLower.startsWith('sc-')) {
+    raw.push('mygreatlearning.com', 'greatlearning', 'great-learning', 'great learning');
+  }
+  const unique = [...new Set(raw)];
+  return unique.map((tok) => new RegExp(tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
+}
+
+function matchesAnyPattern(text, patterns) {
+  const s = String(text || '');
+  return patterns.some((re) => re.test(s));
+}
+
+function buildWorkspaceSearchTokens(wsSlug, wsName, wsData = {}) {
+  const stop = new Set([
+    'the', 'and', 'for', 'with', 'workspace', 'program', 'engineering', 'project', 'cont',
+    'education', 'inc', 'llc', 'com', 'org', 'net', 'hub', 'app', 'client',
+    'great', 'learning', 'agentic', 'mentorship', 'mentor', 'certificate', 'training', 'academy',
+  ]);
+  const tokens = new Set();
+  const imapTerms = new Set();
+  const cleanSlug = String(wsSlug || '').trim().toLowerCase();
+  const cleanName = String(wsName || '').trim();
+  const nameLower = cleanName.toLowerCase();
+
+  if (cleanName.length >= 4) {
+    imapTerms.add(cleanName);
+    const compacted = nameLower.replace(/[^a-z0-9]+/g, '');
+    if (compacted.length >= 5) {
+      imapTerms.add(compacted);
+      tokens.add(compacted);
+    }
+  }
+  if (cleanSlug.length >= 4) {
+    const spaced = cleanSlug.replace(/[-_]+/g, ' ').trim();
+    if (spaced.length >= 4) imapTerms.add(spaced);
+    const compactedSlug = cleanSlug.replace(/[-_]+/g, '');
+    if (compactedSlug.length >= 5) tokens.add(compactedSlug);
+  }
+  for (const src of [cleanSlug, nameLower, String(wsData?.program_name || '').toLowerCase()]) {
+    for (const part of src.split(/[^a-z0-9]+/)) {
+      if (part.length >= 4 && !stop.has(part)) tokens.add(part);
+    }
+  }
+  // Put most specific (compacted multi-word) IMAP term first
+  const orderedImapTerms = [...imapTerms].sort((a, b) => {
+    const aCompact = !a.includes(' ');
+    const bCompact = !b.includes(' ');
+    if (aCompact !== bCompact) return aCompact ? -1 : 1;
+    return b.length - a.length;
+  }).slice(0, 3);
+
+  return { tokens: [...tokens], imapTerms: orderedImapTerms };
+}
+
+function guessNameFromEmail(email) {
+  const local = String(email || '').split('@')[0] || '';
+  return local
+    .replace(/[._+-]+/g, ' ')
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase()) || email;
+}
+
+async function rankInviteCandidatesWithGemini({ wsSlug, wsName, wsData, candidates, env }) {
+  const apiKey = String(env?.GEMINI_API_KEY || env?.GOOGLE_AI_API_KEY || '').trim();
+  if (!apiKey || !Array.isArray(candidates) || candidates.length === 0) {
+    return { engine: 'heuristic', ranked: null };
+  }
+  const allowMap = new Map(candidates.map((c) => [c.email.toLowerCase(), c]));
+  const prompt = [
+    'You rank likely external/partner collaborators to invite into a specific CloudBaud workspace.',
+    'STRICT RULE: Only return emails that appear verbatim in the candidate JSON list below. Never invent emails.',
+    `Workspace slug: ${wsSlug}`,
+    `Workspace name: ${wsName}`,
+    wsData?.program_name ? `Program: ${wsData.program_name}` : '',
+    wsData?.description ? `Description: ${wsData.description}` : '',
+    `Candidates: ${JSON.stringify(candidates.map((c) => ({
+      email: c.email,
+      name: c.name,
+      company: c.company,
+      role: c.role,
+      sources: c.sources,
+      email_count: c.email_count,
+      latest_subject: c.latest_subject,
+      score: c.score,
+    })))}`,
+    'Return strictly a JSON array (max 5 items) sorted best-first, where each element has:',
+    '{ "email": string, "name": string, "suggested_role": "viewer"|"member"|"editor", "confidence": number (0..1), "reason": string (<= 110 chars, factual) }',
+  ].filter(Boolean).join('\n');
+
+  try {
+    const res = await fetch(
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent',
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.1,
+            maxOutputTokens: 600,
+            responseMimeType: 'application/json',
+          },
+        }),
+        signal: AbortSignal.timeout(4500),
+      }
+    );
+    if (!res.ok) return { engine: 'heuristic', ranked: null };
+    const json = await res.json();
+    const text = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+    const parsed = JSON.parse(text);
+    const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.suggestions) ? parsed.suggestions : null;
+    if (!Array.isArray(list) || list.length === 0) return { engine: 'heuristic', ranked: null };
+
+    const valid = [];
+    const seen = new Set();
+    for (const item of list) {
+      const em = String(item?.email || '').trim().toLowerCase();
+      if (!em || seen.has(em) || !allowMap.has(em)) continue;
+      seen.add(em);
+      const base = allowMap.get(em);
+      const roleVal = ['viewer', 'member', 'editor'].includes(String(item?.suggested_role || '').toLowerCase())
+        ? String(item.suggested_role).toLowerCase()
+        : base.suggested_role || 'viewer';
+      valid.push({
+        email: base.email,
+        name: String(item?.name || base.name || '').trim() || base.name,
+        company: base.company || '',
+        sources: base.sources || [],
+        email_count: base.email_count || 0,
+        latest_subject: base.latest_subject || '',
+        last_seen_at: base.last_seen_at || null,
+        suggested_role: roleVal,
+        confidence: Math.min(1, Math.max(0, Number(item?.confidence) || 0.8)),
+        reason: String(item?.reason || base.reason || '').trim().slice(0, 140),
+      });
+    }
+    if (valid.length === 0) return { engine: 'heuristic', ranked: null };
+    return { engine: 'gemini', ranked: valid.slice(0, 5) };
+  } catch {
+    return { engine: 'heuristic', ranked: null };
+  }
+}
+
+export async function computeWorkspaceInviteSuggestions(
+  cfg,
+  { appSlug, wsSlug, ws, excludeEmails = new Set(), env = process.env, skipCache = false }
+) {
+  const normalizedWs = String(wsSlug || '').trim().toLowerCase();
+  const cacheKey = `${appSlug}:${normalizedWs}`;
+  if (!skipCache) {
+    const cached = INVITE_SUGGESTIONS_CACHE.get(cacheKey);
+    if (cached && Date.now() < cached.expiresAt) {
+      return {
+        engine: cached.engine,
+        suggestions: cached.suggestions.filter((s) => !excludeEmails.has(s.email.toLowerCase())),
+      };
+    }
+  }
+
+  const wsData = ws?.data || {};
+  const wsName = String(ws?.name || wsData?.name || normalizedWs).trim();
+  const competitorPatterns = buildCompetitorPatterns(normalizedWs, wsData);
+  const { tokens, imapTerms } = buildWorkspaceSearchTokens(normalizedWs, wsName, wsData);
+
+  const isExcluded = (email, textBlob = '') => {
+    const em = String(email || '').trim().toLowerCase();
+    if (!em || excludeEmails.has(em) || isAutomatedOrInternalEmail(em)) return true;
+    if (matchesAnyPattern(em, competitorPatterns)) return true;
+    if (textBlob && matchesAnyPattern(textBlob, competitorPatterns)) return true;
+    return false;
+  };
+
+  const candidates = new Map();
+  const upsertCand = (email, patch = {}) => {
+    const em = String(email || '').trim().toLowerCase();
+    if (isExcluded(em, `${patch.company || ''} ${patch.name || ''}`)) return;
+    let cur = candidates.get(em);
+    if (!cur) {
+      cur = {
+        email: em,
+        name: String(patch.name || '').trim() || guessNameFromEmail(em),
+        company: String(patch.company || '').trim(),
+        role: String(patch.role || '').trim(),
+        sources: [],
+        email_count: 0,
+        latest_subject: '',
+        last_seen_at: null,
+        score: 0,
+        reasons: [],
+      };
+      candidates.set(em, cur);
+    }
+    if (patch.name && (cur.name === guessNameFromEmail(em) || patch.name.length > cur.name.length)) {
+      cur.name = String(patch.name).trim();
+    }
+    if (patch.company && !cur.company) cur.company = String(patch.company).trim();
+    if (patch.role && !cur.role) cur.role = String(patch.role).trim();
+    if (patch.source && !cur.sources.includes(patch.source)) cur.sources.push(patch.source);
+    if (typeof patch.emailCountAdd === 'number' && patch.emailCountAdd > 0) {
+      cur.email_count += patch.emailCountAdd;
+    }
+    if (patch.latest_subject && !cur.latest_subject) cur.latest_subject = String(patch.latest_subject).trim();
+    if (patch.last_seen_at) {
+      const nextMs = new Date(patch.last_seen_at).getTime();
+      const curMs = cur.last_seen_at ? new Date(cur.last_seen_at).getTime() : 0;
+      if (Number.isFinite(nextMs) && nextMs >= curMs) {
+        cur.last_seen_at = patch.last_seen_at;
+        if (patch.latest_subject) cur.latest_subject = String(patch.latest_subject).trim();
+      }
+    }
+    if (typeof patch.scoreAdd === 'number') cur.score += patch.scoreAdd;
+    if (patch.reason && !cur.reasons.includes(patch.reason)) cur.reasons.push(patch.reason);
+  };
+
+  // Run all 3 candidate sources in parallel (non-blocking)
+  const contactsPromise = fetch(
+    `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.contact&is_active=eq.true&select=slug,name,data&limit=100`,
+    { headers: spokeHeaders(cfg.spokeKey, false) }
+  ).then((r) => (r.ok ? r.json() : [])).catch(() => []);
+
+  const commsPromise = fetch(
+    `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.communication&is_active=eq.true&order=created_at.desc&select=name,created_at,data&limit=250`,
+    { headers: spokeHeaders(cfg.spokeKey, false) }
+  ).then((r) => (r.ok ? r.json() : [])).catch(() => []);
+
+  const imapPromise = (async () => {
+    try {
+      const mbInfo = await listConfiguredHostingerMailboxes(env);
+      const boxes = Array.isArray(mbInfo?.mailboxes) ? mbInfo.mailboxes : [];
+      if (boxes.length === 0 || imapTerms.length === 0) return [];
+      const preferred =
+        boxes.find((b) => String(b?.email || '').toLowerCase() === 'jish.nath@cloudbaud.com') ||
+        boxes.find((b) => b?.isDefault) ||
+        boxes[0];
+      if (!preferred?.email || !preferred?.hasPassword) return [];
+      const creds = await resolveMailboxCredentials(env, preferred.email);
+      return await searchHostingerEnvelopesByTerms(creds, { terms: imapTerms, limit: 25, timeoutMs: 4500 });
+    } catch {
+      return [];
+    }
+  })();
+
+  const [contacts, comms, imapEnvelopes] = await Promise.all([contactsPromise, commsPromise, imapPromise]);
+
+  // A. Spoke CRM contacts
+  for (const c of Array.isArray(contacts) ? contacts : []) {
+    const d = c?.data || {};
+    const email = String(d.email || '').trim().toLowerCase();
+    if (!email) continue;
+    const contactWs = String(d.workspace_slug || '').trim().toLowerCase();
+    const hay = `${email} ${d.full_name || c.name || ''} ${d.company || ''} ${d.organization_slug || ''} ${d.role || ''}`.toLowerCase();
+    const directWsMatch = Boolean(contactWs && contactWs === normalizedWs);
+    const tokenMatch = tokens.some((t) => hay.includes(t));
+    if (!directWsMatch && !tokenMatch) continue;
+    upsertCand(email, {
+      name: d.full_name || c.name,
+      company: d.company || '',
+      role: d.role || d.contract_role || '',
+      source: 'CRM Contact',
+      emailCountAdd: Number(d.email_count || 0),
+      latest_subject: d.latest_subject || '',
+      last_seen_at: d.last_seen_at || null,
+      scoreAdd: directWsMatch ? 60 : 35,
+      reason: directWsMatch
+        ? `Linked CRM contact for ${wsName}`
+        : `CRM contact matching ${wsName}`,
+    });
+  }
+
+  // B. Spoke communications (recent 250)
+  for (const comm of Array.isArray(comms) ? comms : []) {
+    const d = comm?.data || {};
+    const subject = String(d.subject || comm.name || '').trim();
+    const hay = `${subject} ${d.from_email || ''} ${d.from_name || ''} ${d.text_body || ''}`.toLowerCase();
+    const matched = tokens.some((t) => hay.includes(t));
+    if (!matched) continue;
+    const participants = [
+      { address: d.from_email, name: d.from_name },
+      ...(Array.isArray(d.to_emails) ? d.to_emails.map((e) => (typeof e === 'string' ? { address: e } : e)) : []),
+      ...(Array.isArray(d.cc_emails) ? d.cc_emails.map((e) => (typeof e === 'string' ? { address: e } : e)) : []),
+    ];
+    for (const p of participants) {
+      const addr = String(p?.address || '').trim().toLowerCase();
+      if (!addr || isExcluded(addr, `${p?.name || ''} ${subject}`)) continue;
+      const domainMatch = tokens.some((t) => addr.split('@')[1]?.includes(t));
+      upsertCand(addr, {
+        name: p?.name || '',
+        source: 'Inbox History',
+        emailCountAdd: 1,
+        latest_subject: subject,
+        last_seen_at: d.received_at || d.created_at || comm.created_at || null,
+        scoreAdd: domainMatch ? 22 : 8,
+        reason: domainMatch ? `Email thread matching ${wsName}` : `Mentioned in thread: ${subject.slice(0, 60)}`,
+      });
+    }
+  }
+
+  // C. Live Hostinger IMAP envelopes
+  for (const envMsg of Array.isArray(imapEnvelopes) ? imapEnvelopes : []) {
+    const subject = String(envMsg?.subject || '').trim();
+    const participants = [
+      ...(Array.isArray(envMsg?.from) ? envMsg.from : []),
+      ...(Array.isArray(envMsg?.to) ? envMsg.to : []),
+      ...(Array.isArray(envMsg?.cc) ? envMsg.cc : []),
+    ];
+    for (const p of participants) {
+      const addr = String(p?.address || '').trim().toLowerCase();
+      if (!addr || isExcluded(addr, `${p?.name || ''} ${subject}`)) continue;
+      const domain = addr.split('@')[1] || '';
+      const domainMatch = tokens.some((t) => domain.includes(t));
+      const subjMatch = tokens.some((t) => subject.toLowerCase().includes(t));
+      if (!domainMatch && !subjMatch) continue;
+      upsertCand(addr, {
+        name: p?.name || '',
+        company: domainMatch ? wsName : '',
+        source: 'Hostinger IMAP',
+        emailCountAdd: 1,
+        latest_subject: subject,
+        last_seen_at: envMsg.date || null,
+        scoreAdd: (domainMatch ? 18 : 6) + (subjMatch ? 8 : 0),
+        reason: domainMatch ? `Email contact at ${domain}` : `Recent thread: ${subject.slice(0, 60)}`,
+      });
+    }
+  }
+
+  const scoredList = [...candidates.values()]
+    .map((c) => {
+      const countBonus = Math.min(c.email_count * 2, 30);
+      const totalScore = c.score + countBonus;
+      const suggested_role = 'viewer';
+      const defaultReason =
+        c.email_count > 0
+          ? `${c.company ? `${c.company} · ` : ''}${c.email_count} email${c.email_count === 1 ? '' : 's'}${c.latest_subject ? ` · "${c.latest_subject.slice(0, 52)}"` : ''}`
+          : c.reasons[0] || `Matched ${wsName}`;
+      return {
+        ...c,
+        score: totalScore,
+        suggested_role,
+        confidence: Math.min(0.98, Math.max(0.45, totalScore / 100)),
+        reason: defaultReason.slice(0, 140),
+      };
+    })
+    .filter((c) => c.score >= 30)
+    .sort((a, b) => b.score - a.score || b.email_count - a.email_count)
+    .slice(0, 8);
+
+  const aiRank = await rankInviteCandidatesWithGemini({
+    wsSlug: normalizedWs,
+    wsName,
+    wsData,
+    candidates: scoredList,
+    env,
+  });
+
+  const finalSuggestions = (aiRank.ranked || scoredList.slice(0, 5)).map((s) => ({
+    email: s.email,
+    name: s.name,
+    company: s.company || '',
+    sources: s.sources || [],
+    email_count: s.email_count || 0,
+    latest_subject: s.latest_subject || '',
+    last_seen_at: s.last_seen_at || null,
+    suggested_role: s.suggested_role || 'viewer',
+    confidence: s.confidence ?? 0.8,
+    reason: s.reason || '',
+  }));
+
+  INVITE_SUGGESTIONS_CACHE.set(cacheKey, {
+    engine: aiRank.engine,
+    suggestions: finalSuggestions,
+    expiresAt: Date.now() + INVITE_SUGGESTIONS_TTL_MS,
+  });
+
+  return { engine: aiRank.engine, suggestions: finalSuggestions };
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const FIELD_RE = /^[a-z_][a-z0-9_]{0,63}$/;
@@ -115,6 +523,8 @@ const WORKSPACE_SCOPED_ENTITY_TYPES = new Set([
   'recruiter_note',
   'workspace_document',
   'workspace_message',
+  'advisor_doc',
+  'advisor_qa',
   'invite',
   'workspace_invite',
   'member_invite',
@@ -974,6 +1384,33 @@ async function syncHubAppRole(
     return { ok: true, revoked_roles: revokedRoles };
   } catch (err) {
     return { ok: false, error: err?.message || 'Hub role sync failed.' };
+  }
+}
+
+async function findHubAuthUserByEmail(cfg, email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cfg.hubUrl || !cfg.hubServiceKey || !cleanEmail) return null;
+  try {
+    const authRes = await fetch(`${cfg.hubUrl}/auth/v1/admin/users?page=1&per_page=200`, {
+      headers: {
+        apikey: cfg.hubServiceKey,
+        Authorization: `Bearer ${cfg.hubServiceKey}`,
+      },
+    });
+    if (!authRes.ok) return null;
+    const json = await authRes.json().catch(() => ({}));
+    const users = Array.isArray(json?.users) ? json.users : [];
+    const match = users.find((u) => String(u?.email || '').trim().toLowerCase() === cleanEmail);
+    if (!match) return null;
+    return {
+      id: match.id || null,
+      email: String(match.email || '').trim().toLowerCase(),
+      last_sign_in_at: match.last_sign_in_at || null,
+      email_confirmed_at: match.email_confirmed_at || null,
+      invited_at: match.invited_at || null,
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -2369,11 +2806,17 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
 
         const rank = { owner: 4, accepted: 3, pending: 2, expired: 1 };
         const byEmail = new Map();
-        const mergeFinMember = (cand) => {
+        const mergeFinMember = (cand, { preferUnacceptedInvite = false } = {}) => {
           const key = String(cand.email || '').trim().toLowerCase();
           if (!key) return;
           const ex = byEmail.get(key);
-          if (!ex || (rank[cand.invite_status] || 0) > (rank[ex.invite_status] || 0)) {
+          const unacceptedOverridesPreseededRole =
+            preferUnacceptedInvite &&
+            ex &&
+            ex.invite_status === 'accepted' &&
+            !ex.accepted_from_invite &&
+            (cand.invite_status === 'pending' || cand.invite_status === 'expired');
+          if (!ex || unacceptedOverridesPreseededRole || (rank[cand.invite_status] || 0) > (rank[ex.invite_status] || 0)) {
             byEmail.set(key, { ...(ex || {}), ...cand });
           } else {
             if (cand.invite_id && !ex.invite_id) ex.invite_id = cand.invite_id;
@@ -2412,25 +2855,29 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
             inviteStatus = 'expired';
           }
           const token = String(inv.data?.token || '').trim();
-          mergeFinMember({
-            id: inv.id,
-            invite_id: inv.id,
-            name: String(inv.data?.name || inv.name || email).trim(),
-            email,
-            role: String(inv.data?.role || 'spouse_cofiler').trim().toLowerCase(),
-            access: inviteStatus === 'accepted' ? 'member' : 'invited',
-            invite_status: inviteStatus,
-            invited_by: inv.data?.invited_by || null,
-            invited_at: inv.data?.invited_at || inv.created_at || null,
-            accepted_at: acceptedAt,
-            expires_at: expiresAt,
-            invite_scope: 'finance_l1',
-            email_sent: inv.data?.email_sent,
-            last_reminded_at: inv.data?.last_reminded_at || null,
-            ...(token && (inviteStatus === 'pending' || inviteStatus === 'expired')
-              ? { invite_path: `/workspace-invite/${token}` }
-              : {}),
-          });
+          mergeFinMember(
+            {
+              id: inv.id,
+              invite_id: inv.id,
+              name: String(inv.data?.name || inv.name || email).trim(),
+              email,
+              role: String(inv.data?.role || 'spouse_cofiler').trim().toLowerCase(),
+              access: inviteStatus === 'accepted' ? 'member' : 'invited',
+              invite_status: inviteStatus,
+              accepted_from_invite: inviteStatus === 'accepted',
+              invited_by: inv.data?.invited_by || null,
+              invited_at: inv.data?.invited_at || inv.created_at || null,
+              accepted_at: acceptedAt,
+              expires_at: expiresAt,
+              invite_scope: 'finance_l1',
+              email_sent: inv.data?.email_sent,
+              last_reminded_at: inv.data?.last_reminded_at || null,
+              ...(token && (inviteStatus === 'pending' || inviteStatus === 'expired')
+                ? { invite_path: `/workspace-invite/${token}` }
+                : {}),
+            },
+            { preferUnacceptedInvite: inviteStatus === 'pending' || inviteStatus === 'expired' }
+          );
         }
 
         const sortOrder = { owner: 0, accepted: 1, pending: 2, expired: 3 };
@@ -2823,6 +3270,85 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
           canManage,
           summary,
           items: visibleItems,
+        },
+      };
+    }
+
+    if (kind === 'workspace_invite_suggestions') {
+      const authz = await authorizeWorkspaceAccess(
+        cfg,
+        appSlug,
+        appDomain,
+        headers,
+        parsedUrl.searchParams.get('workspace'),
+        { allowPublicJobWorkspace: false }
+      );
+      if (!authz.ok) {
+        return { status: authz.status, body: { ok: false, error: authz.error } };
+      }
+      const { wsSlug, ws, includePrivate: includeEmail } = authz;
+      const canManage = Boolean(includeEmail && canManageWorkspace(authz));
+      if (!canManage) {
+        return accessDenied('Managing workspace invitations is required to view suggested invitees.');
+      }
+      if (!ws?.id) {
+        return { status: 200, body: { ok: true, workspace: wsSlug, engine: 'heuristic', suggestions: [] } };
+      }
+
+      // Exclude anyone already a member or already invited to this workspace
+      const [relRes, invRes] = await Promise.all([
+        fetch(
+          `${cfg.spokeUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(appSlug)}&to_entity_id=eq.${encodeURIComponent(ws.id)}&relationship_type=in.(member_of,invited_to)&is_active=eq.true&select=from_entity_id,metadata`,
+          { headers: spokeHeaders(cfg.spokeKey, false) }
+        ),
+        fetch(
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=in.(invite,workspace_invite,member_invite)&data->>workspace_slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&select=data`,
+          { headers: spokeHeaders(cfg.spokeKey, false) }
+        ),
+      ]);
+      const excludeEmails = new Set();
+      if (authz.caller?.email) excludeEmails.add(authz.caller.email.toLowerCase());
+      const rels = relRes.ok ? ((await relRes.json()) || []) : [];
+      const invs = invRes.ok ? ((await invRes.json()) || []) : [];
+      for (const inv of invs) {
+        const em = String(inv?.data?.email || inv?.data?.invitee_email || '').trim().toLowerCase();
+        if (em) excludeEmails.add(em);
+      }
+      const memberIds = [...new Set(rels.map((r) => r.from_entity_id).filter(Boolean))];
+      for (const r of rels) {
+        const em = String(r?.metadata?.email || '').trim().toLowerCase();
+        if (em) excludeEmails.add(em);
+      }
+      if (memberIds.length > 0) {
+        const entRes = await fetch(
+          `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&id=in.(${memberIds.join(',')})&is_active=eq.true&select=data`,
+          { headers: spokeHeaders(cfg.spokeKey, false) }
+        );
+        if (entRes.ok) {
+          for (const e of (await entRes.json()) || []) {
+            const em = String(e?.data?.email || '').trim().toLowerCase();
+            if (em) excludeEmails.add(em);
+          }
+        }
+      }
+
+      const skipCache = parsedUrl.searchParams.get('refresh') === '1';
+      const { engine, suggestions } = await computeWorkspaceInviteSuggestions(cfg, {
+        appSlug,
+        wsSlug,
+        ws,
+        excludeEmails,
+        env,
+        skipCache,
+      });
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          workspace: wsSlug,
+          engine,
+          suggestions,
         },
       };
     }
@@ -3468,6 +3994,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
             : null;
       const assigneeFilterRaw = String(parsedUrl.searchParams.get('assignee') || '').trim().toLowerCase();
       const filterAssignedToMe = assigneeFilterRaw === 'me';
+      const filterUnassigned = assigneeFilterRaw === 'unassigned';
 
       const membership = await resolveMemberWorkspaces(cfg, appSlug, caller);
       let viewAs = resolveViewAs(headers, caller, membership);
@@ -3704,9 +4231,13 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         }
       }
 
-      let normalized = [...dedupByKey.values()];
+      const allScoped = [...dedupByKey.values()];
+      const unassignedCount = allScoped.filter((row) => isTaskUnassigned(row)).length;
+      let normalized = allScoped;
       if (filterAssignedToMe) {
         normalized = normalized.filter((row) => matchesTaskAssignee(row, callerIdentity));
+      } else if (filterUnassigned) {
+        normalized = normalized.filter((row) => isTaskUnassigned(row));
       }
 
       for (const item of normalized) {
@@ -3726,6 +4257,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
       const byStatus = { ready: 0, in_progress: 0, blocked: 0, done: 0 };
       const summary = {
         total: normalized.length,
+        unassigned: unassignedCount,
         local: 0,
         workspace: 0,
         product: 0,
@@ -3769,7 +4301,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
           ok: true,
           scope: effectiveWorkspaceScope ? 'workspace' : 'parent_aggregated',
           workspace: effectiveWorkspaceScope,
-          assignee: filterAssignedToMe ? 'me' : 'all',
+          assignee: filterAssignedToMe ? 'me' : (filterUnassigned ? 'unassigned' : 'all'),
           callerIdentity,
           ...(viewAs ? { viewAs } : {}),
           items: normalized,
@@ -4329,11 +4861,23 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         const safeOrigin = resolveSafeOrigin(input.origin || getHeader(headers, 'origin'), appDomain);
 
         // Check if email already holds this active Finance role in Hub
-        const existingMembers = await fetchHubFinanceRoleMembers(cfg, appSlug);
+        const [existingMembers, authUser, existingInvRes] = await Promise.all([
+          fetchHubFinanceRoleMembers(cfg, appSlug),
+          findHubAuthUserByEmail(cfg, email),
+          fetch(
+            `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=in.(workspace_invite,invite,member_invite)&data->>workspace_slug=eq.${FINANCE_DIRECT_SCOPE_SLUG}&data->>email=eq.${encodeURIComponent(email)}&status=eq.ACCEPTED&is_active=eq.true&limit=1&select=id,status,data`,
+            { headers: spokeHeaders(cfg.spokeKey, false) }
+          ).catch(() => null),
+        ]);
         const alreadyHasRole = existingMembers.some(
           (m) => m.email === email && (m.role === role || m.invite_status === 'owner')
         );
-        if (alreadyHasRole) {
+        const existingAcceptedInv =
+          existingInvRes && existingInvRes.ok ? ((await existingInvRes.json()) || [])[0] || null : null;
+        const hasActivatedAccount = Boolean(
+          authUser && (authUser.last_sign_in_at || existingAcceptedInv?.id)
+        );
+        if (alreadyHasRole && input.force_resend !== true && hasActivatedAccount) {
           return {
             status: 200,
             body: {

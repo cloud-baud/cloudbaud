@@ -19,6 +19,7 @@ import { MobileKpiRing } from 'synolic.core/blueprints';
 import {
   L4_COUNTS_EVENT,
   createEntity,
+  dedupeAssignablePeople,
   detectWorkspaceFromPath,
   notifyBacklogEpicsUpdated,
   readAggregatedBacklog,
@@ -33,7 +34,7 @@ import {
   normalizeItemEpicSlug,
   normalizeWorkItemStatus,
 } from '@/shared/lib/backlogEpics';
-import { buildClientTaskIdentity, isTaskAssignedToUser } from '@/shared/lib/taskAssignee';
+import { buildClientTaskIdentity, isTaskAssignedToUser, isTaskUnassigned } from '@/shared/lib/taskAssignee';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import SprintKanbanBoard from './SprintKanbanBoard';
 
@@ -272,8 +273,10 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   const lowerPath = String(pathname || '').toLowerCase().replace(/\/+$/, '');
   const isHomeTasksRoute = lowerPath.includes('/home/tasks') || lowerPath === '/collaboration/tasks';
   const isHomeCumulativeMyTasks = isHomeTasksRoute && !effectiveWorkspaceSlug;
+  const unassignedOnly = section === 'items' && assigneeParam === 'unassigned';
   const assignedToMeOnly =
     section === 'items' &&
+    !unassignedOnly &&
     (isHomeCumulativeMyTasks || assigneeParam === 'me' || (isHomeTasksRoute && assigneeParam !== 'all'));
 
   const wsParam = String(searchParams.get('ws') || '').trim().toLowerCase();
@@ -468,29 +471,9 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   }, [effectiveWorkspaceSlug, isEffectiveAdmin, user?.id, viewAs?.role, viewAs?.workspace]);
 
   const mergedAssignablePeople = useMemo(() => {
-    const map = new Map();
-    const upsert = (entry) => {
-      if (!entry) return;
-      const email = String(entry.email || '').trim().toLowerCase() || null;
-      const name = String(entry.name || email || '').trim();
-      if (!name && !email) return;
-      const key = email ? `email:${email}` : `name:${name.toLowerCase()}`;
-      if (map.has(key)) return;
-      map.set(key, {
-        key,
-        name: name || email,
-        email,
-        role: entry.role || '',
-        status: entry.status || '',
-        label:
-          name && email && name.toLowerCase() !== email.toLowerCase()
-            ? `${name} (${email})`
-            : name || email,
-      });
-    };
-    for (const p of assignablePeople) upsert(p);
+    const extras = [];
     if (viewAs?.personEmail || viewAs?.personName) {
-      upsert({
+      extras.push({
         name: viewAs.personName || viewAs.personEmail,
         email: viewAs.personEmail || null,
         role: viewAs.role || '',
@@ -498,14 +481,12 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       });
     }
     if (user?.email) {
-      upsert({
+      extras.push({
         name: user.user_metadata?.full_name || user.user_metadata?.name || user.email,
         email: user.email,
       });
     }
-    return [...map.values()].sort((a, b) =>
-      String(a.name || a.email).localeCompare(String(b.name || b.email))
-    );
+    return dedupeAssignablePeople([...assignablePeople, ...extras]);
   }, [assignablePeople, viewAs?.personEmail, viewAs?.personName, viewAs?.role, viewAs?.personStatus, user?.email, user?.user_metadata?.full_name, user?.user_metadata?.name]);
 
   const [itemForm, setItemForm] = useState({
@@ -573,7 +554,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       const [aggRes, sRes, eRes, cRes, mRes, fedRes] = await Promise.all([
         readAggregatedBacklog({
           workspaceSlug: effectiveWorkspaceSlug,
-          assignee: isHomeCumulativeMyTasks ? 'me' : null,
+          assignee: unassignedOnly ? 'unassigned' : (isHomeCumulativeMyTasks ? 'me' : null),
         }),
         readEntities('sprint', { workspaceSlug: effectiveWorkspaceSlug }),
         readEntities('epic', { workspaceSlug: effectiveWorkspaceSlug }),
@@ -602,6 +583,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   }, [
     effectiveWorkspaceSlug,
     isHomeCumulativeMyTasks,
+    unassignedOnly,
     isEffectiveAdmin,
     viewAs?.role,
     viewAs?.workspace,
@@ -659,9 +641,11 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   }, [section, workItems, effectiveIdentity]);
 
   const assigneeScopedBaseItems = useMemo(() => {
-    if (section !== 'items' || !assignedToMeOnly) return workItems;
-    return assignedToEffectiveUserItems;
-  }, [section, assignedToMeOnly, assignedToEffectiveUserItems, workItems]);
+    if (section !== 'items') return workItems;
+    if (unassignedOnly) return workItems.filter((w) => isTaskUnassigned(w));
+    if (assignedToMeOnly) return assignedToEffectiveUserItems;
+    return workItems;
+  }, [section, unassignedOnly, assignedToMeOnly, assignedToEffectiveUserItems, workItems]);
 
   const originSummaryCounts = useMemo(() => {
     const base = isHomeCumulativeMyTasks ? assigneeScopedBaseItems : workItems;
@@ -677,7 +661,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   }, [isHomeCumulativeMyTasks, assigneeScopedBaseItems, workItems]);
 
   const federationFilteredWorkItems = useMemo(() => {
-    const base = section === 'items' && assignedToMeOnly ? assigneeScopedBaseItems : workItems;
+    const base = section === 'items' && (assignedToMeOnly || unassignedOnly) ? assigneeScopedBaseItems : workItems;
     if (effectiveWorkspaceSlug) return base;
     return base.filter((w) => {
       const d = w.data || {};
@@ -687,7 +671,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       if (wsFilter !== 'all' && String(d.source_workspace_slug || '').trim().toLowerCase() !== wsFilter) return false;
       return true;
     });
-  }, [section, assignedToMeOnly, assigneeScopedBaseItems, workItems, effectiveWorkspaceSlug, originFilter, appFilter, wsFilter]);
+  }, [section, assignedToMeOnly, unassignedOnly, assigneeScopedBaseItems, workItems, effectiveWorkspaceSlug, originFilter, appFilter, wsFilter]);
 
   const epicCatalog = useMemo(
     () =>
@@ -713,6 +697,14 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   useEffect(() => {
     if (section !== 'items') return;
     if (isHomeTasksRoute) {
+      if (unassignedOnly) {
+        window.dispatchEvent(
+          new CustomEvent(L4_COUNTS_EVENT, {
+            detail: { counts: { l4_home_tasks_unassigned: workItems.length } },
+          })
+        );
+        return;
+      }
       const statusMap = { ready: 0, in_progress: 0, blocked: 0, done: 0 };
       const counts = {
         l4_home_tasks_mine: assignedToEffectiveUserItems.length,
@@ -721,6 +713,9 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
         l4_home_tasks_in_progress: 0,
         l4_home_tasks_blocked: 0,
         l4_home_tasks_done: 0,
+        ...(!isHomeCumulativeMyTasks
+          ? { l4_home_tasks_unassigned: workItems.filter((w) => isTaskUnassigned(w)).length }
+          : {}),
       };
       for (const w of assignedToEffectiveUserItems) {
         const norm = normalizeWorkItemStatus(w.data?.item_status || w.status);
@@ -752,7 +747,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       counts[`l4_backlog_epic_${s}`] = epicCatalog.countsBySlug[s] || 0;
     }
     window.dispatchEvent(new CustomEvent(L4_COUNTS_EVENT, { detail: { counts } }));
-  }, [section, isHomeTasksRoute, assignedToEffectiveUserItems, workItems.length, epicCatalog]);
+  }, [section, isHomeTasksRoute, isHomeCumulativeMyTasks, unassignedOnly, assignedToEffectiveUserItems, workItems, epicCatalog]);
 
   const epicScopedItems = useMemo(() => {
     if (section !== 'items') return [];
@@ -886,7 +881,14 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       if (!row?.id) return;
       let dataPatch;
       if (!nextValue) {
-        dataPatch = { assignee: null, assignee_email: null, assignee_id: null };
+        dataPatch = {
+          assignee: null,
+          assignee_email: null,
+          assignee_id: null,
+          assigned_to: null,
+          assigned_to_id: null,
+          assignees: null,
+        };
       } else if (nextValue.startsWith('custom:')) {
         const customName = nextValue.slice(7).trim() || null;
         dataPatch = { assignee: customName, assignee_email: null };
@@ -1118,6 +1120,23 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
               <h1 className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
                 {isHomeCumulativeMyTasks ? 'My Tasks' : `Backlog · ${sectionMeta.label}`}
               </h1>
+              {section === 'items' && unassignedOnly && (
+                <span
+                  className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium shrink-0"
+                  style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                >
+                  <span>Unassigned</span>
+                  {!isHomeCumulativeMyTasks && (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleAssigneeFilter('all')}
+                      className="underline hover:opacity-80 cursor-pointer"
+                    >
+                      Show all
+                    </button>
+                  )}
+                </span>
+              )}
               {section === 'items' && assignedToMeOnly && (
                 <span
                   className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium shrink-0"
@@ -1157,7 +1176,9 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
             </div>
             <p className="text-xs font-mono truncate" style={{ color: 'var(--text-muted)' }}>
               {isHomeCumulativeMyTasks
-                ? `${pathname || '/collaboration/home/tasks'} · Cumulative tasks assigned to ${effectivePersonLabel || 'me'} across all workspaces & products`
+                ? unassignedOnly
+                  ? `${pathname || '/collaboration/home/tasks'} · Cumulative unassigned tasks across all workspaces & products`
+                  : `${pathname || '/collaboration/home/tasks'} · Cumulative tasks assigned to ${effectivePersonLabel || 'me'} across all workspaces & products`
                 : `${pathname || '/collaboration/engineering/backlog'} · source: saas.entities (${sectionMeta.entityLabel})`}
             </p>
           </div>
@@ -1278,7 +1299,9 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                 {effectiveWorkspaceSlug
                   ? `Workspace Scope: ${effectiveWorkspaceSlug} · Auto-bubbles to SDP`
                   : isHomeCumulativeMyTasks
-                    ? `Home Workspace · Cumulative Tasks Assigned to ${effectivePersonLabel || 'Me'} (All Workspaces & Products)`
+                    ? unassignedOnly
+                      ? 'Home Workspace · Cumulative Unassigned Tasks (All Workspaces & Products)'
+                      : `Home Workspace · Cumulative Tasks Assigned to ${effectivePersonLabel || 'Me'} (All Workspaces & Products)`
                     : 'CloudBaud Parent Backlog · All Workspaces, Products & SDP (app_owner: cbdc)'}
               </span>
             </span>
@@ -1851,7 +1874,15 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
             </div>
           ) : visibleRows.length === 0 ? (
             <div className="p-4 text-xs space-y-2" style={{ color: 'var(--text-muted)' }}>
-              {assignedToMeOnly ? (
+              {unassignedOnly ? (
+                <div>
+                  No unassigned tasks
+                  {activeStatusFilter !== 'all' ? (
+                    <> with status <span className="font-mono">{activeStatusFilter}</span></>
+                  ) : null}{' '}
+                  in <span className="font-mono">saas.entities</span>.
+                </div>
+              ) : assignedToMeOnly ? (
                 <div>
                   No tasks assigned to <span className="font-medium" style={{ color: 'var(--text-primary)' }}>{effectivePersonLabel || 'you'}</span>
                   {activeStatusFilter !== 'all' ? (
@@ -1907,7 +1938,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                       ? `Contract ${rd.contract_number || '—'} · Seq ${rd.sequence ?? '—'} · ${rd.gate || 'Milestone'}`
                       : row.entity_type === 'epic'
                         ? `${rd.owner || 'Unassigned'} · Target ${rd.target_date || 'TBD'}`
-                        : [rd.priority, rd.sprint_slug || 'Backlog', rd.assignee || 'Unassigned']
+                        : [rd.priority, rd.sprint_slug || 'Backlog']
                             .filter(Boolean)
                             .join(' · ');
                 const statusText =
@@ -2031,7 +2062,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                                     <option value="">Unassigned</option>
                                     {mergedAssignablePeople.map((p) => (
                                       <option key={p.key} value={p.key}>
-                                        {p.name || p.email}
+                                        {p.shortLabel || p.name || p.email}
                                       </option>
                                     ))}
                                     {rowHasCustomAssignee && (
@@ -2130,7 +2161,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                           <option value="">Unassigned</option>
                           {mergedAssignablePeople.map((p) => (
                             <option key={p.key} value={p.key}>
-                              {p.name || p.email}
+                              {p.shortLabel || p.name || p.email}
                             </option>
                           ))}
                           {rowHasCustomAssignee && (

@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Send,
   Shield,
+  Sparkles,
   Trash2,
   UserPlus,
   Users,
@@ -92,6 +93,9 @@ export default function WorkspaceShareModal({
   const [canManage, setCanManage] = useState(false);
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [membersError, setMembersError] = useState('');
+  const [suggestions, setSuggestions] = useState([]);
+  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
+  const [suggestionsEngine, setSuggestionsEngine] = useState('');
 
   const [statusFilter, setStatusFilter] = useState('all'); // all | accepted | pending | expired
 
@@ -233,10 +237,59 @@ export default function WorkspaceShareModal({
     [selectedWs, getToken]
   );
 
+  const loadSuggestions = useCallback(
+    async (wsSlug, { refresh = false } = {}) => {
+      const targetSlug = String(wsSlug || selectedWs || '').trim().toLowerCase();
+      if (!targetSlug || targetSlug === 'finance') {
+        setSuggestions([]);
+        setSuggestionsEngine('');
+        return;
+      }
+      setLoadingSuggestions(true);
+      try {
+        const token = await getToken();
+        if (!token) {
+          setSuggestions([]);
+          return;
+        }
+        const headers = {
+          'X-Synolic-Workspace': targetSlug,
+          ...getViewAsHeaders(),
+          Authorization: `Bearer ${token}`,
+        };
+        const res = await fetch(
+          `/api/entities?kind=workspace_invite_suggestions&workspace=${encodeURIComponent(targetSlug)}${refresh ? '&refresh=1' : ''}`,
+          { headers, credentials: 'omit', cache: 'no-store' }
+        );
+        if (!res.ok) {
+          setSuggestions([]);
+          return;
+        }
+        const json = await res.json().catch(() => ({}));
+        setSuggestions(Array.isArray(json.suggestions) ? json.suggestions : []);
+        setSuggestionsEngine(String(json.engine || ''));
+      } catch {
+        setSuggestions([]);
+      } finally {
+        setLoadingSuggestions(false);
+      }
+    },
+    [selectedWs, getToken]
+  );
+
   useEffect(() => {
     if (!isOpen || !selectedWs) return;
     void loadMembers(selectedWs);
   }, [isOpen, selectedWs, loadMembers]);
+
+  useEffect(() => {
+    if (!isOpen || !selectedWs || !canManage || selectedWs === 'finance') {
+      setSuggestions([]);
+      setSuggestionsEngine('');
+      return;
+    }
+    void loadSuggestions(selectedWs);
+  }, [isOpen, selectedWs, canManage, loadSuggestions]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -246,6 +299,20 @@ export default function WorkspaceShareModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
+
+  const visibleSuggestions = useMemo(() => {
+    const memberEmails = new Set(
+      members.map((m) => String(m?.email || '').trim().toLowerCase()).filter(Boolean)
+    );
+    return suggestions.filter((s) => !memberEmails.has(String(s?.email || '').trim().toLowerCase()));
+  }, [suggestions, members]);
+
+  const handleSelectSuggestion = (s) => {
+    setEmail(String(s.email || ''));
+    setName(String(s.name || ''));
+    setRole(String(s.suggested_role || 'viewer'));
+    toast.info(`Filled invite form for ${s.name || s.email} — click Send Invite when ready`);
+  };
 
   const acceptedCount = (summary.owners || 0) + (summary.accepted || 0);
 
@@ -554,6 +621,105 @@ export default function WorkspaceShareModal({
 
         {/* Body */}
         <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5">
+          {/* AI Suggested Invitees */}
+          {canManage && selectedWs && !isFinanceDirectMode && (loadingSuggestions || visibleSuggestions.length > 0) && (
+            <div
+              className="rounded-xl border p-3.5 space-y-2.5"
+              style={{
+                backgroundColor: 'var(--bg-secondary)',
+                borderColor: 'color-mix(in srgb, var(--accent) 30%, var(--border))',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                  <span className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
+                    AI Suggested Invitees
+                  </span>
+                  {suggestionsEngine && (
+                    <span
+                      className="text-[10px] font-mono px-1.5 py-0.5 rounded shrink-0"
+                      style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                    >
+                      {suggestionsEngine === 'gemini' ? 'AI Match' : 'Contact & Mail Match'}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadSuggestions(selectedWs, { refresh: true })}
+                  disabled={loadingSuggestions}
+                  title="Refresh suggested invitees"
+                  className="p-1 rounded border cursor-pointer hover:opacity-80 disabled:opacity-50"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingSuggestions ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+
+              {loadingSuggestions && visibleSuggestions.length === 0 ? (
+                <div className="py-2 flex items-center gap-2 text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>Scanning workspace contacts &amp; email history...</span>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {visibleSuggestions.map((s) => (
+                    <div
+                      key={s.email}
+                      className="rounded-lg border px-3 py-2 flex items-center justify-between gap-3"
+                      style={{ backgroundColor: 'var(--bg-primary)', borderColor: 'var(--border)' }}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className="w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0"
+                          style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent)' }}
+                        >
+                          {initialsOf(s.name || s.email)}
+                        </div>
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                              {s.name || s.email}
+                            </span>
+                            {(s.company || (s.sources && s.sources[0])) && (
+                              <span
+                                className="text-[10px] font-mono px-1.5 py-0.5 rounded border shrink-0"
+                                style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                              >
+                                {s.company || s.sources[0]}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] font-mono truncate" style={{ color: 'var(--text-secondary)' }}>
+                            {s.email}
+                          </div>
+                          {s.reason && (
+                            <div className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
+                              {s.reason}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectSuggestion(s)}
+                        className="shrink-0 h-7 px-2.5 rounded-lg border text-[11px] font-semibold cursor-pointer hover:opacity-90"
+                        style={{
+                          backgroundColor: 'var(--accent-soft)',
+                          borderColor: 'color-mix(in srgb, var(--accent) 45%, transparent)',
+                          color: 'var(--accent)',
+                        }}
+                      >
+                        Select
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Invite Form */}
           {canManage && selectedWs && (
             <form

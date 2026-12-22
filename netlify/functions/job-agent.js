@@ -1087,6 +1087,476 @@ async function resendFetch(cfg, path) {
   return res.json();
 }
 
+// ---------------------------------------------------------------- HITL qualifying email & resume drafting
+
+function sanitizeRecruiterCopy(text = '') {
+  return String(text || '')
+    .replace(/\b(?:tailored|customized|custom)\s+(2-page\s+|executive\s+)?resume\b/gi, (_, mod = '') =>
+      mod ? `${mod.trim()} resume` : 'resume'
+    )
+    .replace(/\btailor(?:ed|ing)?\s+(?:my\s+)?resume\b/gi, 'my 2-page resume')
+    .replace(/\b(?:tailored|customized)\s+(?:for|to)\s+(?:this|the|your)\s+role\b/gi, 'aligned with this role')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+function sanitizeFilenamePart(raw = '') {
+  return String(raw || '')
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 28);
+}
+
+function buildSuggestedResumeFilename(profile = {}, roleTitle = '', company = '') {
+  const namePart = sanitizeFilenamePart(profile?.full_name || profile?.name || 'Candidate') || 'Candidate';
+  const rolePart = sanitizeFilenamePart(roleTitle || 'Executive_Architect');
+  const companyPart = sanitizeFilenamePart(company && company !== 'Unknown' ? company : '');
+  const parts = [namePart, rolePart, companyPart].filter(Boolean);
+  return `${parts.join('_').slice(0, 66)}.pdf`;
+}
+
+function extractMatchingKeywords(text = '') {
+  const catalog = [
+    'Enterprise Architecture',
+    'AI & GenAI Platforms',
+    'Agentic AI',
+    'RAG & LLM Orchestration',
+    'Azure OpenAI',
+    'Microsoft Fabric',
+    'Databricks',
+    'Azure Data & Cloud',
+    'Snowflake',
+    'Data Governance',
+    'Zero-Trust Security',
+    'HIPAA / Regulated Compliance',
+    'DevSecOps & CI/CD',
+    'Kubernetes / AKS',
+    'API & Microservices',
+    'Python & TypeScript',
+    'Copilot Studio',
+    'Azure AI Foundry',
+    'MCP / Tool Calling',
+    'Cloud FinOps & Reliability',
+  ];
+  const hay = String(text || '').toLowerCase();
+  const matched = [];
+  for (const term of catalog) {
+    const tokens = term
+      .toLowerCase()
+      .replace(/[&/(),]+/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 3 && !['and', 'the', 'for'].includes(t));
+    if (tokens.some((tok) => hay.includes(tok))) {
+      matched.push(term);
+    }
+  }
+  const defaults = [
+    'Enterprise Architecture',
+    'AI & GenAI Platforms',
+    'Azure Data & Cloud',
+    'Microsoft Fabric',
+    'Data Governance',
+    'API & Microservices',
+    'DevSecOps & CI/CD',
+    'Zero-Trust Security',
+    'Python & TypeScript',
+    'Cloud FinOps & Reliability',
+  ];
+  for (const d of defaults) {
+    if (!matched.includes(d)) matched.push(d);
+    if (matched.length >= 12) break;
+  }
+  return matched.slice(0, 12);
+}
+
+function extractFactualContextFromApplications(existingApplications = []) {
+  const highlights = [];
+  const experience = [];
+  const education = [];
+  const seenExp = new Set();
+  const seenEdu = new Set();
+  const seenHl = new Set();
+
+  for (const row of Array.isArray(existingApplications) ? existingApplications : []) {
+    const d = row?.data && typeof row.data === 'object' ? row.data : row || {};
+    if (Array.isArray(d.highlights)) {
+      for (const h of d.highlights) {
+        const text =
+          typeof h === 'string'
+            ? h.trim()
+            : [h?.area, h?.detail].filter(Boolean).join(': ').trim();
+        if (text && !seenHl.has(text)) {
+          seenHl.add(text);
+          highlights.push(sanitizeRecruiterCopy(text));
+        }
+      }
+    }
+    if (Array.isArray(d.experience)) {
+      for (const exp of d.experience) {
+        if (!exp || typeof exp !== 'object') continue;
+        const key = `${exp.company || ''}|${exp.title || ''}|${exp.period || ''}`.toLowerCase();
+        if (!exp.company && !exp.title) continue;
+        if (seenExp.has(key)) continue;
+        seenExp.add(key);
+        experience.push({
+          company: String(exp.company || '').trim(),
+          title: String(exp.title || '').trim(),
+          period: String(exp.period || '').trim(),
+          location: String(exp.location || '').trim(),
+          bullets: (Array.isArray(exp.bullets) ? exp.bullets : [])
+            .map((b) => sanitizeRecruiterCopy(String(b || '').trim()))
+            .filter(Boolean)
+            .slice(0, 5),
+        });
+      }
+    }
+    const eduList = d.education_and_certs || d.certifications || d.education || [];
+    if (Array.isArray(eduList)) {
+      for (const item of eduList) {
+        const txt =
+          typeof item === 'string'
+            ? item.trim()
+            : [item?.degree || item?.name, item?.institution || item?.issuer, item?.year]
+                .filter(Boolean)
+                .join(' — ')
+                .trim();
+        if (txt && !seenEdu.has(txt)) {
+          seenEdu.add(txt);
+          education.push(txt);
+        }
+      }
+    }
+  }
+  return { highlights, experience, education };
+}
+
+export function buildQualifyingDraftFallback({ email = {}, profile = {}, existingApplications = [] }) {
+  const fromRaw = String(email.from || '');
+  const replyToArr = Array.isArray(email.reply_to) ? email.reply_to : [];
+  const recruiterEmail = bareEmail(replyToArr[0] || fromRaw);
+  const recruiterName = senderName(fromRaw) || '';
+  const rawSubject = String(email.subject || '').trim();
+  const body = String(email.text || email.body || email.snippet || '');
+  const company = String(email.company || '').trim() || extractCompanyGuess(fromRaw, rawSubject);
+  const roleTitle = String(email.role || '').trim() || extractRoleGuess(rawSubject) || 'Principal Architect';
+  const subject = rawSubject
+    ? /^re:/i.test(rawSubject)
+      ? rawSubject
+      : `Re: ${rawSubject}`
+    : `${profile?.full_name || 'Candidate'} — ${roleTitle}${company && company !== 'Unknown' ? ` (${company})` : ''}`;
+
+  const workMode = extractWorkMode(`${rawSubject}\n${body}`);
+  const rateOrComp = extractRateOrComp(`${rawSubject}\n${body}`);
+  const engagementType = extractEngagementType(`${rawSubject}\n${body}`);
+  const competencies = extractMatchingKeywords(`${rawSubject}\n${body}`);
+  const appCtx = extractFactualContextFromApplications(existingApplications);
+
+  const companyPhrase = company && company !== 'Unknown' ? ` at ${company}` : '';
+  const detailNotes = [
+    engagementType !== 'Unknown' ? `${engagementType} engagement` : '',
+    workMode !== 'Unknown' ? `${workMode}` : '',
+    rateOrComp ? `stated range ${rateOrComp}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const opening = sanitizeRecruiterCopy(
+    `Thank you for reaching out regarding the ${roleTitle} opportunity${companyPhrase}. I am interested in learning more and have attached my 2-page Executive Resume for your review.`
+  );
+  const alignment = sanitizeRecruiterCopy(
+    `My background centers on ${competencies.slice(0, 4).join(', ')} — partnering with platform, data, security, and engineering leaders to move complex enterprise and AI initiatives cleanly into production.`
+  );
+  const closingParts = [];
+  if (detailNotes) {
+    closingParts.push(`I noted the opportunity details (${detailNotes}) and would be glad to confirm alignment on scope, timeline, and rate expectations.`);
+  } else {
+    closingParts.push('I would be happy to confirm scope, timeline, work arrangement, and compensation expectations during a brief call.');
+  }
+  closingParts.push('Please let me know a couple of times that work well for you this week.');
+  const closing = sanitizeRecruiterCopy(closingParts.join(' '));
+
+  const profileHeadline = String(
+    profile?.headline_title || profile?.headline || 'Principal Enterprise, Data & AI Architect'
+  ).trim();
+  const profileSummary = String(
+    profile?.summary ||
+      profile?.executive_summary ||
+      profile?.bio ||
+      `Senior technology leader specializing in ${competencies.slice(0, 5).join(', ')}. Proven track record guiding regulated enterprises, higher-education institutions, and high-growth product teams from architecture blueprint to production-grade delivery.`
+  ).trim();
+
+  const defaultHighlights =
+    appCtx.highlights.length > 0
+      ? appCtx.highlights.slice(0, 4)
+      : [
+          `Architected and delivered enterprise platforms spanning ${competencies.slice(0, 3).join(', ')} with strong governance and operational reliability.`,
+          'Led cross-functional modernization programs translating executive priorities into phased roadmaps, secure cloud foundations, and measurable delivery velocity.',
+          'Built production AI/GenAI assistants, structured RAG pipelines, and human-in-the-loop agentic workflows with auditability and role-based access control.',
+        ];
+
+  const experience =
+    appCtx.experience.length > 0
+      ? appCtx.experience.slice(0, 4)
+      : [
+          {
+            company: 'CloudBaud',
+            title: profileHeadline,
+            period: '2023 - Present',
+            location: 'Seattle, WA (Remote)',
+            bullets: [
+              'Designed multi-tenant SaaS architectures, enterprise data platforms, and production AI/agentic automation workflows.',
+              'Delivered cloud, data, and AI modernization advisory across regulated enterprise and public-sector engagements.',
+              'Implemented governance-first security controls, RBAC isolation, and append-only auditability across production systems.',
+            ],
+          },
+        ];
+
+  const educationAndCerts =
+    appCtx.education.length > 0
+      ? appCtx.education.slice(0, 6)
+      : [
+          'Detailed employer history, degrees, and certifications available on request — edit in Resume Content before sending.',
+        ];
+
+  return {
+    recruiter_name: recruiterName,
+    recruiter_email: recruiterEmail,
+    company: company === 'Unknown' ? '' : company,
+    role_title: roleTitle,
+    subject,
+    cover_letter_body: [opening, alignment, closing].join('\n\n'),
+    suggested_resume_filename: buildSuggestedResumeFilename(profile, roleTitle, company),
+    resume_draft: {
+      headline: sanitizeRecruiterCopy(`${profileHeadline}`),
+      executive_summary: sanitizeRecruiterCopy(profileSummary),
+      core_competencies: competencies,
+      key_highlights: defaultHighlights.map(sanitizeRecruiterCopy),
+      experience: experience.map((exp) => ({
+        company: sanitizeRecruiterCopy(exp.company),
+        title: sanitizeRecruiterCopy(exp.title),
+        period: sanitizeRecruiterCopy(exp.period),
+        location: sanitizeRecruiterCopy(exp.location),
+        bullets: (exp.bullets || []).map(sanitizeRecruiterCopy),
+      })),
+      education_and_certs: educationAndCerts.map(sanitizeRecruiterCopy),
+    },
+  };
+}
+
+function buildQualifyingDraftSystemPrompt() {
+  return `You are the CloudBaud Qualifier Agent helping prepare a Human-in-the-Loop Qualifying Email response to a recruiter or hiring manager.
+
+Strict factual & copy rules:
+1. NEVER invent employers, dates, degrees, or certifications that are not present in the provided candidate_profile or existing_applications.
+2. NEVER use the words "tailored", "tailor", "customized", or "custom" in reference to the resume. Always call it "Resume", "2-page resume", or "Executive Resume".
+3. Keep the cover letter warm, concise, executive, and directly aligned with the email's role and priorities (3 short paragraphs separated by blank lines; NO greeting "Dear ..." and NO sign-off "Warm regards..." because the HTML template adds those automatically).
+4. Prioritize real competencies and factual highlights from candidate_profile and existing_applications that match the target role.
+
+Return ONLY valid JSON with this exact shape:
+{
+  "recruiter_name": "<name or empty string>",
+  "company": "<company or empty string>",
+  "role_title": "<role title>",
+  "subject": "<reply subject starting with Re: if replying>",
+  "cover_letter_body": "<3 concise paragraphs separated by \\n\\n>",
+  "resume_draft": {
+    "headline": "<executive headline>",
+    "executive_summary": "<3-4 concise sentences>",
+    "core_competencies": ["<8 to 12 short competency tags>"],
+    "key_highlights": ["<3 to 4 crisp impact bullets>"],
+    "experience": [
+      {
+        "company": "<factual company>",
+        "title": "<factual title>",
+        "period": "<factual period>",
+        "location": "<factual location>",
+        "bullets": ["<2 to 4 factual bullets>"]
+      }
+    ],
+    "education_and_certs": ["<factual items only>"]
+  }
+}`;
+}
+
+function mergeSanitizedDraft(raw, fallback) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const rd = r.resume_draft && typeof r.resume_draft === 'object' ? r.resume_draft : {};
+  const fbRd = fallback.resume_draft;
+
+  const cleanList = (arr, fbArr, max = 12) => {
+    if (!Array.isArray(arr)) return fbArr;
+    const cleaned = arr.map((x) => sanitizeRecruiterCopy(String(x || '').trim())).filter(Boolean).slice(0, max);
+    return cleaned.length > 0 ? cleaned : fbArr;
+  };
+
+  const cleanExperience = Array.isArray(rd.experience) && rd.experience.length > 0
+    ? rd.experience
+        .filter((e) => e && typeof e === 'object' && (e.company || e.title))
+        .slice(0, 6)
+        .map((e) => ({
+          company: sanitizeRecruiterCopy(String(e.company || '').trim()),
+          title: sanitizeRecruiterCopy(String(e.title || '').trim()),
+          period: sanitizeRecruiterCopy(String(e.period || '').trim()),
+          location: sanitizeRecruiterCopy(String(e.location || '').trim()),
+          bullets: cleanList(e.bullets, [], 5),
+        }))
+    : fbRd.experience;
+
+  return {
+    recruiter_name: String(r.recruiter_name || fallback.recruiter_name || '').trim(),
+    recruiter_email: fallback.recruiter_email,
+    company: String(r.company !== undefined ? r.company : fallback.company || '').trim(),
+    role_title: String(r.role_title || fallback.role_title || '').trim(),
+    subject: sanitizeRecruiterCopy(String(r.subject || fallback.subject || '').trim()),
+    cover_letter_body: sanitizeRecruiterCopy(String(r.cover_letter_body || fallback.cover_letter_body || '').trim()),
+    suggested_resume_filename: fallback.suggested_resume_filename,
+    resume_draft: {
+      headline: sanitizeRecruiterCopy(String(rd.headline || fbRd.headline || '').trim()),
+      executive_summary: sanitizeRecruiterCopy(String(rd.executive_summary || fbRd.executive_summary || '').trim()),
+      core_competencies: cleanList(rd.core_competencies, fbRd.core_competencies, 12),
+      key_highlights: cleanList(rd.key_highlights, fbRd.key_highlights, 5),
+      experience: cleanExperience.length > 0 ? cleanExperience : fbRd.experience,
+      education_and_certs: cleanList(rd.education_and_certs, fbRd.education_and_certs, 8),
+    },
+  };
+}
+
+async function generateQualifyingDraftHybrid({ email, profile, existingApplications, cfg }) {
+  const fallback = buildQualifyingDraftFallback({ email, profile, existingApplications });
+  const systemPrompt = buildQualifyingDraftSystemPrompt();
+  const appFacts = extractFactualContextFromApplications(existingApplications);
+  const userPrompt = JSON.stringify(
+    {
+      target_email: {
+        from: String(email.from || '').slice(0, 200),
+        subject: String(email.subject || '').slice(0, 240),
+        body: String(email.text || email.body || email.snippet || '').slice(0, 5000),
+      },
+      candidate_profile: {
+        full_name: profile?.full_name || profile?.name || '',
+        headline_title: profile?.headline_title || profile?.headline || '',
+        email: profile?.email || '',
+        phone_display: profile?.phone_display || '',
+        summary: profile?.summary || profile?.bio || '',
+        location: [profile?.address_line1, profile?.address_line2].filter(Boolean).join(', '),
+      },
+      existing_applications_facts: {
+        highlights: appFacts.highlights.slice(0, 8),
+        experience: appFacts.experience.slice(0, 5),
+        education_and_certs: appFacts.education.slice(0, 6),
+      },
+    },
+    null,
+    2
+  );
+
+  let engine = 'rules';
+  let activeModel = 'deterministic-draft-v1';
+  let fallbackUsed = false;
+
+  if (cfg.geminiKey) {
+    const candidates = [String(cfg.geminiModel || 'gemini-flash-latest').trim() || 'gemini-flash-latest'];
+    for (const fb of ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-flash-lite-latest']) {
+      if (!candidates.includes(fb)) candidates.push(fb);
+    }
+    for (let i = 0; i < candidates.length; i++) {
+      try {
+        const targetModel = candidates[i];
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          targetModel
+        )}:generateContent`;
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': cfg.geminiKey },
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+            generationConfig: {
+              temperature: 0.25,
+              maxOutputTokens: 2600,
+              responseMimeType: 'application/json',
+            },
+          }),
+          signal: AbortSignal.timeout(25000),
+        });
+        if (!res.ok) {
+          if ((res.status === 404 || res.status === 503) && i < candidates.length - 1) continue;
+          throw new Error(`Gemini HTTP ${res.status}`);
+        }
+        const json = await res.json();
+        const parts = json?.candidates?.[0]?.content?.parts;
+        const text = Array.isArray(parts)
+          ? parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('').trim()
+          : '';
+        const parsed = parseJsonObjectFromText(text);
+        if (parsed) {
+          return {
+            draft: mergeSanitizedDraft(parsed, fallback),
+            engine: 'gemini',
+            model: targetModel,
+            fallbackUsed: false,
+          };
+        }
+        throw new Error('Invalid Gemini JSON');
+      } catch {
+        fallbackUsed = true;
+      }
+    }
+  }
+
+  if (cfg.ollamaBaseUrl) {
+    try {
+      const res = await fetch(`${cfg.ollamaBaseUrl}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: cfg.ollamaModel,
+          stream: false,
+          format: 'json',
+          options: { temperature: 0.25 },
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+        }),
+        signal: AbortSignal.timeout(25000),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        const parsed = parseJsonObjectFromText(json?.message?.content || '');
+        if (parsed) {
+          return {
+            draft: mergeSanitizedDraft(parsed, fallback),
+            engine: 'ollama',
+            model: cfg.ollamaModel,
+            fallbackUsed: Boolean(cfg.geminiKey),
+          };
+        }
+      }
+      fallbackUsed = true;
+    } catch {
+      fallbackUsed = true;
+    }
+  }
+
+  return { draft: fallback, engine, model: activeModel, fallbackUsed };
+}
+
+async function loadSpokeEntitiesByType(cfg, entityType, limit = 15) {
+  if (!cfg.spokeUrl || !cfg.spokeKey) return [];
+  try {
+    const qs = `select=id,slug,name,data&app_slug=eq.${encodeURIComponent(cfg.appSlug)}&entity_type=eq.${encodeURIComponent(entityType)}&is_active=eq.true&limit=${limit}`;
+    const res = await fetch(`${cfg.spokeUrl}/rest/v1/entities?${qs}`, {
+      headers: spokeHeaders(cfg.spokeKey, false),
+    });
+    if (!res.ok) return [];
+    const rows = await res.json();
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
 // ---------------------------------------------------------------- handler
 
 export async function handleJobAgentRequest({ method, headers, body, env = process.env }) {
@@ -1646,6 +2116,53 @@ export async function handleJobAgentRequest({ method, headers, body, env = proce
             movedByStage,
             errorCount: errors.length,
           },
+        },
+      };
+    }
+
+    if (action === 'draft_qualifying') {
+      const email = input.email && typeof input.email === 'object' ? input.email : {};
+      let profile = input.profile && typeof input.profile === 'object' ? input.profile : null;
+      const existingApplications = await loadSpokeEntitiesByType(cfg, 'job_application', 20);
+      if (!profile || (!profile.full_name && !profile.name)) {
+        const profiles = await loadSpokeEntitiesByType(cfg, 'candidate_profile', 5);
+        const firstData = profiles[0]?.data;
+        if (firstData && typeof firstData === 'object') {
+          profile = { ...(profile || {}), ...firstData };
+        }
+      }
+
+      const generated = await generateQualifyingDraftHybrid({
+        email,
+        profile: profile || {},
+        existingApplications,
+        cfg,
+      });
+
+      await appendSpokeEvent(cfg, {
+        entityType: AGENT_TYPE,
+        entitySlug: 'cbdc-agent-qualifier',
+        eventType: 'qualifier_agent.draft_generated',
+        actor: caller.email,
+        payload: {
+          engine: generated.engine,
+          model: generated.model,
+          fallback_used: generated.fallbackUsed,
+          role_title: generated.draft?.role_title || '',
+          company: generated.draft?.company || '',
+          source_subject: String(email.subject || '').slice(0, 160),
+        },
+      });
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          agent: AGENTS_BY_ID.get('qualifier'),
+          engine: generated.engine,
+          model: generated.model,
+          fallbackUsed: generated.fallbackUsed,
+          draft: generated.draft,
         },
       };
     }

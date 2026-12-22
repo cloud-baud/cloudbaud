@@ -1458,7 +1458,7 @@ export default function ScEducationHub({ mode = 'executive' }) {
                           <option value="">Unassigned</option>
                           {workspaceMembers.map((p) => (
                             <option key={p.key} value={p.key}>
-                              {p.name || p.email}
+                              {p.shortLabel || p.name || p.email}
                             </option>
                           ))}
                           {ciCustom && <option value={ciKey}>{ciKey.slice(7)}</option>}
@@ -1590,7 +1590,7 @@ export default function ScEducationHub({ mode = 'executive' }) {
                           <option value="">Unassigned</option>
                           {workspaceMembers.map((p) => (
                             <option key={p.key} value={p.key}>
-                              {p.name || p.email}
+                              {p.shortLabel || p.name || p.email}
                             </option>
                           ))}
                           {liCustom && <option value={liKey}>{liKey.slice(7)}</option>}

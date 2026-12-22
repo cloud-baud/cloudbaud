@@ -387,6 +387,12 @@ const PINNED_NAV_ROWS = [
     data: { nav_key: 'l4_home_tasks_mine', label: 'Assigned to Me', level: 4, rank: 10, parent_id: 'l3_home_tasks', landing_page: '/home/tasks?assignee=me', icon: 'file-text', group: 'My Tasks' },
   },
   {
+    id: 'pinned:l4_home_tasks_unassigned',
+    slug: 'l4_home_tasks_unassigned',
+    name: 'Unassigned',
+    data: { nav_key: 'l4_home_tasks_unassigned', label: 'Unassigned', level: 4, rank: 15, parent_id: 'l3_home_tasks', landing_page: '/home/tasks?assignee=unassigned', icon: 'circle', group: 'My Tasks' },
+  },
+  {
     id: 'pinned:l4_home_tasks_ready',
     slug: 'l4_home_tasks_ready',
     name: 'Ready',
@@ -1469,6 +1475,167 @@ export async function triggerSdpBacklogSync({ action = 'sync_now', task = null }
 
 const ASSIGNEE_STATUS_RANK = { owner: 4, accepted: 3, pending: 2, invited: 2, expired: 1 };
 
+export function normalizePersonName(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[.,]+/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function isDisplayNameBetter(candidateName, existingName) {
+  const c = String(candidateName || '').trim();
+  const e = String(existingName || '').trim();
+  if (!c) return false;
+  if (!e) return true;
+  const cHasEmail = c.includes('@');
+  const eHasEmail = e.includes('@');
+  if (!cHasEmail && eHasEmail) return true;
+  if (cHasEmail && !eHasEmail) return false;
+  if (c.length > e.length) return true;
+  return false;
+}
+
+/**
+ * Deduplicates assignable people by email/userId, collapses matching name-only entries
+ * into email-backed entries, prefers real display names over raw emails, and adds
+ * domain-disambiguated `shortLabel` when distinct emails share a normalized name.
+ */
+export function dedupeAssignablePeople(rawEntries) {
+  const list = Array.isArray(rawEntries) ? rawEntries : [];
+  const byEmailOrUser = new Map();
+  const nameOnly = [];
+
+  for (const r of list) {
+    if (!r || typeof r !== 'object') continue;
+    const status = String(r.invite_status || r.status || '').trim().toLowerCase();
+    if (status === 'revoked') continue;
+    const email = String(r.email || r.invitee_email || '').trim().toLowerCase() || null;
+    const userId = String(r.userId || r.user_id || '').trim() || null;
+    const rawName = String(r.name || r.full_name || r.display_name || '').trim();
+    if (!email && !rawName && !userId) continue;
+
+    const candidate = {
+      key: email ? `email:${email}` : userId ? `uid:${userId}` : `name:${normalizePersonName(rawName)}`,
+      name: rawName || email || '',
+      email,
+      userId,
+      role: String(r.role || '').trim().toLowerCase(),
+      status,
+    };
+
+    if (!email && !userId) {
+      nameOnly.push(candidate);
+      continue;
+    }
+
+    // Match by email first, else by userId
+    let mergeKey = email ? `email:${email}` : `uid:${userId}`;
+    if (!byEmailOrUser.has(mergeKey) && userId) {
+      for (const [k, existing] of byEmailOrUser.entries()) {
+        if (existing.userId && existing.userId === userId) {
+          mergeKey = k;
+          break;
+        }
+      }
+    }
+
+    const existing = byEmailOrUser.get(mergeKey);
+    if (!existing) {
+      byEmailOrUser.set(mergeKey, candidate);
+      continue;
+    }
+    const exRank = ASSIGNEE_STATUS_RANK[existing.status] || 0;
+    const candRank = ASSIGNEE_STATUS_RANK[candidate.status] || 0;
+    const nextEmail = existing.email || candidate.email;
+    const nextKey = nextEmail ? `email:${nextEmail}` : existing.key;
+    const merged = {
+      key: nextKey,
+      name: isDisplayNameBetter(candidate.name, existing.name) ? candidate.name : existing.name,
+      email: nextEmail,
+      userId: existing.userId || candidate.userId,
+      role: candRank > exRank ? candidate.role || existing.role : existing.role || candidate.role,
+      status: candRank > exRank ? candidate.status : existing.status,
+    };
+    if (nextKey !== mergeKey) {
+      byEmailOrUser.delete(mergeKey);
+    }
+    byEmailOrUser.set(nextKey, merged);
+  }
+
+  // Pass 2: Collapse name-only entries into matching email-backed entries (or dedupe among themselves)
+  const emailEntriesByNormName = new Map();
+  for (const entry of byEmailOrUser.values()) {
+    const norm = normalizePersonName(entry.name);
+    if (!norm) continue;
+    if (!emailEntriesByNormName.has(norm)) emailEntriesByNormName.set(norm, []);
+    emailEntriesByNormName.get(norm).push(entry);
+  }
+
+  const standaloneNames = new Map();
+  for (const entry of nameOnly) {
+    const norm = normalizePersonName(entry.name);
+    if (!norm) continue;
+    const matches = emailEntriesByNormName.get(norm);
+    if (matches && matches.length > 0) {
+      // Already represented by an email-backed entry; upgrade its name/role/status if needed
+      const target = matches[0];
+      if (isDisplayNameBetter(entry.name, target.name)) target.name = entry.name;
+      if (!target.role && entry.role) target.role = entry.role;
+      continue;
+    }
+    const existing = standaloneNames.get(norm);
+    if (!existing) {
+      standaloneNames.set(norm, { ...entry, key: `name:${norm}` });
+    } else if (isDisplayNameBetter(entry.name, existing.name)) {
+      existing.name = entry.name;
+    }
+  }
+
+  const combined = [...byEmailOrUser.values(), ...standaloneNames.values()];
+
+  // Pass 3: Disambiguate identical display names across distinct emails
+  const nameCounts = new Map();
+  const nameDomainCounts = new Map();
+  for (const p of combined) {
+    const norm = normalizePersonName(p.name || p.email);
+    if (!norm) continue;
+    nameCounts.set(norm, (nameCounts.get(norm) || 0) + 1);
+    if (p.email) {
+      const dom = p.email.split('@')[1] || '';
+      const ndKey = `${norm}|${dom}`;
+      nameDomainCounts.set(ndKey, (nameDomainCounts.get(ndKey) || 0) + 1);
+    }
+  }
+
+  return combined
+    .map((p) => {
+      const displayName = p.name || p.email;
+      const norm = normalizePersonName(displayName);
+      const hasDupName = (nameCounts.get(norm) || 0) > 1;
+      const dom = p.email ? p.email.split('@')[1] || '' : '';
+      const hasDupDomain = p.email && (nameDomainCounts.get(`${norm}|${dom}`) || 0) > 1;
+      let shortLabel = displayName;
+      if (hasDupName && p.email && displayName.toLowerCase() !== p.email.toLowerCase()) {
+        shortLabel = hasDupDomain ? `${displayName} (${p.email})` : `${displayName} (${dom})`;
+      }
+      const label =
+        p.name && p.email && p.name.toLowerCase() !== p.email.toLowerCase()
+          ? `${p.name} (${p.email})`
+          : p.name || p.email;
+      return {
+        key: p.key,
+        name: p.name,
+        email: p.email,
+        role: p.role,
+        status: p.status,
+        label,
+        shortLabel,
+      };
+    })
+    .sort((a, b) => String(a.shortLabel || a.name || a.email).localeCompare(String(b.shortLabel || b.name || b.email)));
+}
+
 /**
  * Reads deduplicated assignable workspace members or global collaborators for task assignment pickers.
  */
@@ -1511,43 +1678,5 @@ export async function readAssignablePeople({ workspaceSlug = null, isAdmin = fal
     return [];
   }
 
-  const byKey = new Map();
-  for (const r of rawList) {
-    if (!r || typeof r !== 'object') continue;
-    const status = String(r.invite_status || r.status || '').trim().toLowerCase();
-    if (status === 'revoked') continue;
-    const email = String(r.email || '').trim();
-    const emailLower = email.toLowerCase();
-    const name = String(r.name || r.full_name || r.display_name || '').trim();
-    if (!emailLower && !name) continue;
-    const key = emailLower ? `email:${emailLower}` : `name:${name.toLowerCase()}`;
-    const role = String(r.role || '').trim().toLowerCase();
-    const candidate = { key, name: name || email, email: emailLower || null, role, status };
-    const existing = byKey.get(key);
-    if (!existing) {
-      byKey.set(key, candidate);
-      continue;
-    }
-    const exHasDisplayName = existing.name && !existing.name.includes('@');
-    const candHasDisplayName = candidate.name && !candidate.name.includes('@');
-    const exRank = ASSIGNEE_STATUS_RANK[existing.status] || 0;
-    const candRank = ASSIGNEE_STATUS_RANK[candidate.status] || 0;
-    byKey.set(key, {
-      key,
-      name: candHasDisplayName && !exHasDisplayName ? candidate.name : existing.name || candidate.name,
-      email: existing.email || candidate.email,
-      role: candRank > exRank ? candidate.role || existing.role : existing.role || candidate.role,
-      status: candRank > exRank ? candidate.status : existing.status,
-    });
-  }
-
-  return [...byKey.values()]
-    .map((p) => ({
-      ...p,
-      label:
-        p.name && p.email && p.name.toLowerCase() !== p.email.toLowerCase()
-          ? `${p.name} (${p.email})`
-          : p.name || p.email,
-    }))
-    .sort((a, b) => String(a.name || a.email).localeCompare(String(b.name || b.email)));
+  return dedupeAssignablePeople(rawList);
 }

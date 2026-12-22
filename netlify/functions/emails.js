@@ -11,6 +11,7 @@
 //   POST /api/emails { provider?, mailbox?, action: 'send'|'mark_read'|'mark_unread'|'flag'|'unflag'|'delete'|'move', ... }
 
 import {
+  getHostingerAttachment,
   getHostingerMessage,
   listConfiguredHostingerMailboxes,
   listHostingerFolders,
@@ -346,6 +347,15 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
           return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, email } };
         }
 
+        if (action === 'attachment') {
+          const id = String(parsed.searchParams.get('id') || '').trim();
+          if (!/^\d{1,12}$/.test(id)) return { status: 400, body: { ok: false, error: 'Valid numeric Hostinger message UID is required.' } };
+          const index = parsed.searchParams.get('index');
+          const attachmentId = String(parsed.searchParams.get('attachmentId') || '').trim();
+          const attachment = await getHostingerAttachment(creds, { uid: id, type, folder, index, attachmentId });
+          return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, attachment } };
+        }
+
         return { status: 400, body: { ok: false, error: `Unknown Hostinger GET action: ${action}` } };
       }
 
@@ -427,6 +437,41 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
           }
         }
         return { status: 200, body: { ok: true, provider: 'resend', email: normalized } };
+      }
+
+      if (action === 'attachment') {
+        const id = String(parsed.searchParams.get('id') || '').trim();
+        const attachmentId = String(parsed.searchParams.get('attachmentId') || '').trim();
+        if (!/^[0-9a-zA-Z-]{8,64}$/.test(id) || !attachmentId) {
+          return { status: 400, body: { ok: false, error: 'Valid message id and attachmentId are required.' } };
+        }
+        const attMeta = await resend(cfg, `${base}/${encodeURIComponent(id)}/attachments/${encodeURIComponent(attachmentId)}`);
+        const downloadUrl = attMeta?.download_url || '';
+        if (!downloadUrl) {
+          return { status: 404, body: { ok: false, error: 'Resend attachment download URL not available.' } };
+        }
+        const fileRes = await fetch(downloadUrl);
+        if (!fileRes.ok) {
+          return { status: 502, body: { ok: false, error: `Failed to download Resend attachment (HTTP ${fileRes.status}).` } };
+        }
+        const arr = await fileRes.arrayBuffer();
+        if (arr.byteLength > 15 * 1024 * 1024) {
+          return { status: 413, body: { ok: false, error: 'Attachment exceeds the 15 MB inline download limit.' } };
+        }
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            provider: 'resend',
+            attachment: {
+              id: attMeta.id || attachmentId,
+              filename: attMeta.filename || 'attachment',
+              content_type: attMeta.content_type || fileRes.headers.get('content-type') || 'application/octet-stream',
+              size: arr.byteLength,
+              content_base64: Buffer.from(arr).toString('base64'),
+            },
+          },
+        };
       }
 
       return { status: 400, body: { ok: false, error: `Unknown action: ${action}` } };

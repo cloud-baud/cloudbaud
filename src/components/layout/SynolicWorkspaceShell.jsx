@@ -66,9 +66,11 @@ import {
   RecruiterChatWidget,
   ShellFooterStatusBar,
   SynolicChatPanel,
+  applyThemeToDocument,
   buildMobileBottomActionsFromNav,
   computeDropPlacement,
   endNavDrag,
+  mergeThemeConfig,
   readNavDragFromDrop,
   resolveDefaultBotName,
   resolveEffectiveBotName,
@@ -1112,6 +1114,82 @@ export default function SynolicWorkspaceShell() {
   useEffect(() => {
     setNavAccessDenied(null);
   }, [activeWorkspaceSlug]);
+
+  const [workspaceBrandOverride, setWorkspaceBrandOverride] = useState(null);
+
+  // Apply per-workspace theme override (if defined in saas.entities as workspace-theme-<slug>);
+  // otherwise inherit the app's native theme without mutating global localStorage.
+  useEffect(() => {
+    let cancelled = false;
+    const hexToRgbTuple = (hex) => {
+      const clean = String(hex || '').replace('#', '');
+      if (clean.length !== 6) return null;
+      return `${parseInt(clean.slice(0, 2), 16)} ${parseInt(clean.slice(2, 4), 16)} ${parseInt(clean.slice(4, 6), 16)}`;
+    };
+    const applyTopbarOverrides = (overrides) => {
+      if (typeof document === 'undefined' || !overrides || typeof overrides !== 'object') return;
+      const root = document.documentElement;
+      const map = [
+        ['bgTopbar', '--bg-topbar', '--tw-bg-topbar'],
+        ['bgTopbarElevated', '--bg-topbar-elevated', '--tw-bg-topbar-elevated'],
+        ['textTopbar', '--text-topbar', '--tw-text-topbar'],
+        ['textTopbarMuted', '--text-topbar-muted', '--tw-text-topbar-muted'],
+        ['borderTopbar', '--border-topbar', '--tw-border-topbar'],
+        ['borderTopbarStrong', '--border-topbar-strong', '--tw-border-topbar-strong'],
+        ['accentTopbar', '--accent-topbar', null],
+        ['accentTopbarFg', '--accent-topbar-fg', null],
+        ['accentTopbarSoft', '--accent-topbar-soft', null],
+      ];
+      for (const [key, cssVar, twVar] of map) {
+        if (overrides[key]) {
+          root.style.setProperty(cssVar, overrides[key]);
+          if (twVar) {
+            const rgb = hexToRgbTuple(overrides[key]);
+            if (rgb) root.style.setProperty(twVar, rgb);
+          }
+        }
+      }
+    };
+
+    const restoreAppTheme = () => {
+      setWorkspaceBrandOverride(null);
+      if (appearance?.config) {
+        applyThemeToDocument(appearance.config);
+      }
+    };
+
+    if (!activeWorkspaceSlug || !session?.access_token) {
+      restoreAppTheme();
+      return undefined;
+    }
+
+    fetch(`/api/theme?workspace=${encodeURIComponent(activeWorkspaceSlug)}`, {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+      cache: 'no-store',
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        if (data?.ok && data.scope === 'workspace' && data.config) {
+          const merged = mergeThemeConfig(sanitizeThemeConfig(data.config), appearance.config);
+          applyThemeToDocument(merged);
+          if (data.row?.data?.topbarOverrides) {
+            applyTopbarOverrides(data.row.data.topbarOverrides);
+          }
+          setWorkspaceBrandOverride(data.row?.data?.brand || data.config?.brand || null);
+        } else {
+          restoreAppTheme();
+        }
+      })
+      .catch(() => {
+        if (!cancelled) restoreAppTheme();
+      });
+
+    return () => {
+      cancelled = true;
+      restoreAppTheme();
+    };
+  }, [activeWorkspaceSlug, session?.access_token, appearance?.config]);
 
   // Auto-claim all pending workspace invites for the signed-in user upon shell entry (even on /collaboration home)
   useEffect(() => {
@@ -2675,6 +2753,18 @@ export default function SynolicWorkspaceShell() {
           data: { group: 'My Tasks', count: typeof sum.total === 'number' ? sum.total : undefined },
         },
         {
+          id: 'home-tasks:unassigned',
+          nav_key: 'l4_home_tasks_unassigned',
+          slug: 'unassigned',
+          label: 'Unassigned',
+          href: `${baseHref}?assignee=unassigned`,
+          icon: 'circle',
+          data: {
+            group: 'My Tasks',
+            count: typeof sum.unassigned === 'number' ? sum.unassigned : undefined,
+          },
+        },
+        {
           id: 'home-tasks:ready',
           nav_key: 'l4_home_tasks_ready',
           slug: 'ready',
@@ -3674,13 +3764,20 @@ export default function SynolicWorkspaceShell() {
                 if (isHomeCumulativeTasksL3 && href.includes('?')) {
                   const [, rawQs] = href.split('?');
                   const targetParams = new URLSearchParams(rawQs);
+                  const curAssignee = String(currentSearchParams.get('assignee') || 'me').trim().toLowerCase();
                   const curStatus = String(currentSearchParams.get('status') || '').trim().toLowerCase();
                   const curWs = String(currentSearchParams.get('ws') || '').trim().toLowerCase();
                   const curProd = String(currentSearchParams.get('product') || currentSearchParams.get('app') || '').trim().toLowerCase();
+                  const tgtAssignee = String(targetParams.get('assignee') || 'me').trim().toLowerCase();
                   const tgtStatus = String(targetParams.get('status') || '').trim().toLowerCase();
                   const tgtWs = String(targetParams.get('ws') || '').trim().toLowerCase();
                   const tgtProd = String(targetParams.get('product') || '').trim().toLowerCase();
-                  return curStatus === tgtStatus && curWs === tgtWs && curProd === tgtProd;
+                  return (
+                    curAssignee === tgtAssignee &&
+                    curStatus === tgtStatus &&
+                    curWs === tgtWs &&
+                    curProd === tgtProd
+                  );
                 }
                 if (href.includes('?')) {
                   if (fullPath === href) return true;
@@ -4002,12 +4099,24 @@ export default function SynolicWorkspaceShell() {
             }
             className="flex items-center gap-2 shrink-0 min-w-0 hover:opacity-80 active:opacity-70 transition-opacity group text-left"
           >
-            <BrandLogo
-              variant="dark"
-              useConfiguredSize={!isCompactViewport}
-              sizePx={isCompactViewport ? activeMobileHeights.logoSizePx : undefined}
-              className="rounded shrink-0 object-contain"
-            />
+            {workspaceBrandOverride?.logoDarkUrl ? (
+              <img
+                src={workspaceBrandOverride.logoDarkUrl}
+                alt={workspaceBrandOverride.name || activeWorkspaceName || 'Workspace'}
+                className="rounded shrink-0 object-contain"
+                style={{
+                  width: isCompactViewport ? `${activeMobileHeights.logoSizePx}px` : 'var(--logo-size, 40px)',
+                  height: isCompactViewport ? `${activeMobileHeights.logoSizePx}px` : 'var(--logo-size, 40px)',
+                }}
+              />
+            ) : (
+              <BrandLogo
+                variant="dark"
+                useConfiguredSize={!isCompactViewport}
+                sizePx={isCompactViewport ? activeMobileHeights.logoSizePx : undefined}
+                className="rounded shrink-0 object-contain"
+              />
+            )}
             <span
               className={`font-semibold tracking-tight truncate ${isCompactViewport ? 'text-base' : ''}`}
               style={
@@ -4023,7 +4132,7 @@ export default function SynolicWorkspaceShell() {
                     }
               }
             >
-              {appearance.config.brand.name || branding.name}
+              {workspaceBrandOverride?.name || appearance.config.brand.name || branding.name}
             </span>
           </Link>
 

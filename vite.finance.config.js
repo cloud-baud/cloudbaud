@@ -303,6 +303,7 @@ function cloudbaudFinanceTaxYearsPlugin(env) {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, __dirname, '');
   return {
+  cacheDir: 'node_modules/.vite-finance',
   define: { __APP_VERSION__: JSON.stringify('0.0.2'), __BUILD_TIME__: JSON.stringify(new Date().toISOString()), 'process.env': {} },
   plugins: [cloudbaudFinanceTaxYearsPlugin(env), smartUiResolver(), tailwindcss(), react(), synolicResolverPlugin()],
   resolve: {

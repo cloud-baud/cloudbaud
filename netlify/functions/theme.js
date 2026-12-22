@@ -133,7 +133,27 @@ function sha256Hex(raw) {
   return crypto.createHash('sha256').update(String(raw)).digest('hex');
 }
 
-export async function handleThemeRequest({ method, headers, body, env = process.env }) {
+function normalizeWorkspaceSlug(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || s === 'general' || s === 'default' || s === 'app') return '';
+  return /^[a-z0-9][a-z0-9-]{0,63}$/.test(s) ? s : '';
+}
+
+function resolveWorkspaceThemeSlug(workspaceSlug) {
+  return workspaceSlug ? `workspace-theme-${workspaceSlug}` : ENTITY_SLUG;
+}
+
+function extractWorkspaceFromUrl(urlStr) {
+  if (!urlStr) return '';
+  try {
+    const parsed = new URL(String(urlStr), 'http://localhost');
+    return normalizeWorkspaceSlug(parsed.searchParams.get('workspace'));
+  } catch {
+    return '';
+  }
+}
+
+export async function handleThemeRequest({ method, url, headers, body, env = process.env }) {
   const cfg = resolveEnv(env);
   if (!cfg.hubUrl || !cfg.hubKey || !cfg.spokeUrl || !cfg.spokeKey) {
     return { status: 500, body: { ok: false, error: 'CloudBaud Hub/Spoke credentials are not configured on the server.' } };
@@ -149,27 +169,64 @@ export async function handleThemeRequest({ method, headers, body, env = process.
     return { status: caller.status, body: { ok: false, error: caller.error } };
   }
 
+  const workspaceSlug =
+    normalizeWorkspaceSlug(body?.workspace || body?.workspaceSlug) || extractWorkspaceFromUrl(url);
+  const targetSlug = resolveWorkspaceThemeSlug(workspaceSlug);
+
   if (upperMethod === 'GET') {
-    const qs = `select=id,name,slug,is_active,data,updated_at&app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}&slug=eq.${ENTITY_SLUG}&is_active=eq.true&limit=1`;
-    const res = await fetch(`${cfg.spokeUrl}/rest/v1/entities?${qs}`, {
-      headers: spokeHeaders(cfg.spokeKey, false),
-    });
-    if (!res.ok) {
-      const txt = await res.text().catch(() => '');
-      return { status: res.status, body: { ok: false, error: txt || `HTTP ${res.status}` } };
+    let row = null;
+    let scope = 'app';
+    let inherited = false;
+
+    if (workspaceSlug) {
+      const wsQs = `select=id,name,slug,is_active,data,updated_at&app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}&slug=eq.${encodeURIComponent(targetSlug)}&is_active=eq.true&limit=1`;
+      const wsRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?${wsQs}`, {
+        headers: spokeHeaders(cfg.spokeKey, false),
+      });
+      if (!wsRes.ok) {
+        const txt = await wsRes.text().catch(() => '');
+        return { status: wsRes.status, body: { ok: false, error: txt || `HTTP ${wsRes.status}` } };
+      }
+      const wsRows = (await wsRes.json().catch(() => [])) || [];
+      if (Array.isArray(wsRows) && wsRows[0]) {
+        row = wsRows[0];
+        scope = 'workspace';
+        inherited = false;
+      } else {
+        inherited = true;
+      }
     }
-    const rows = (await res.json().catch(() => [])) || [];
-    const row = Array.isArray(rows) ? rows[0] || null : null;
+
+    if (!row) {
+      const qs = `select=id,name,slug,is_active,data,updated_at&app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}&slug=eq.${ENTITY_SLUG}&is_active=eq.true&limit=1`;
+      const res = await fetch(`${cfg.spokeUrl}/rest/v1/entities?${qs}`, {
+        headers: spokeHeaders(cfg.spokeKey, false),
+      });
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '');
+        return { status: res.status, body: { ok: false, error: txt || `HTTP ${res.status}` } };
+      }
+      const rows = (await res.json().catch(() => [])) || [];
+      row = Array.isArray(rows) ? rows[0] || null : null;
+      scope = 'app';
+    }
+
     return {
       status: 200,
       body: {
         ok: true,
         row,
         config: row?.data ? sanitizeThemeConfig(row.data) : null,
+        scope,
+        workspaceSlug: workspaceSlug || null,
+        inherited,
         meta: {
           entityId: row?.id,
           updatedAt: row?.updated_at ?? null,
           source: 'supabase',
+          scope,
+          workspaceSlug: workspaceSlug || null,
+          inherited,
         },
       },
     };
@@ -196,13 +253,13 @@ export async function handleThemeRequest({ method, headers, body, env = process.
     typography: config.typography || {},
     layout: config.layout || {},
   });
-  const operationKey = sha256Hex(`${APP_SLUG}|theme.branding.update|upsert_theme_config|${ENTITY_SLUG}:${signature}`);
+  const operationKey = sha256Hex(`${APP_SLUG}|theme.branding.update|upsert_theme_config|${targetSlug}:${signature}`);
   const runId = `theme_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const attemptKey = sha256Hex(`${runId}|${operationKey}|1`);
   const eventKey = sha256Hex(`${runId}|${operationKey}|theme.branding.updated|1`);
 
   const lookupRes = await fetch(
-    `${cfg.spokeUrl}/rest/v1/entities?select=id&app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}&slug=eq.${ENTITY_SLUG}&limit=1`,
+    `${cfg.spokeUrl}/rest/v1/entities?select=id&app_slug=eq.${APP_SLUG}&entity_type=eq.${ENTITY_TYPE}&slug=eq.${encodeURIComponent(targetSlug)}&limit=1`,
     { headers: spokeHeaders(cfg.spokeKey, false) }
   );
   if (!lookupRes.ok) {
@@ -215,12 +272,15 @@ export async function handleThemeRequest({ method, headers, body, env = process.
   const entityPayload = {
     app_slug: APP_SLUG,
     entity_type: ENTITY_TYPE,
-    slug: ENTITY_SLUG,
-    name: `${config?.brand?.name || 'CloudBaud'} Theme`,
+    slug: targetSlug,
+    name: workspaceSlug
+      ? `${config?.brand?.name || workspaceSlug} Workspace Theme`
+      : `${config?.brand?.name || 'CloudBaud'} Theme`,
     is_active: true,
     data: {
       schema_version: 1,
       ...config,
+      ...(workspaceSlug ? { workspace_slug: workspaceSlug } : {}),
       operation_key: operationKey,
     },
     updated_at: nowIso,
@@ -242,6 +302,50 @@ export async function handleThemeRequest({ method, headers, body, env = process.
   }
   const savedEntities = (await entityRes.json().catch(() => [])) || [];
   const savedEntity = Array.isArray(savedEntities) ? savedEntities[0] || null : savedEntities;
+
+  // Workspace-scoped theme overrides must NOT mutate global app policies or Hub Auth email templates.
+  if (workspaceSlug) {
+    await fetch(`${cfg.spokeUrl}/rest/v1/events`, {
+      method: 'POST',
+      headers: spokeHeaders(cfg.spokeKey, true),
+      body: JSON.stringify({
+        app_slug: APP_SLUG,
+        entity_id: savedEntity?.id || existingId || null,
+        entity_type: ENTITY_TYPE,
+        entity_slug: targetSlug,
+        event_type: 'theme.branding.updated',
+        actor: body?.actorEmail || caller.email || 'app_admin',
+        payload: {
+          operation_key: operationKey,
+          attempt_key: attemptKey,
+          event_key: eventKey,
+          scope: 'workspace',
+          workspace_slug: workspaceSlug,
+          preset: config.preset,
+          mode: config.mode,
+          accent: config.accent,
+          timestamp: nowIso,
+        },
+      }),
+    }).catch(() => {});
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        scope: 'workspace',
+        workspaceSlug,
+        message: `Saved workspace theme "${config.preset}" (${config.mode}) for ${workspaceSlug}`,
+        meta: {
+          entityId: savedEntity?.id || existingId,
+          updatedAt: savedEntity?.updated_at || nowIso,
+          source: 'supabase',
+          scope: 'workspace',
+          workspaceSlug,
+        },
+      },
+    };
+  }
 
   const policyRule = {
     enforced: true,
@@ -346,6 +450,7 @@ export default async (req) => {
   }
   const result = await handleThemeRequest({
     method: req.method,
+    url: req.url,
     headers: req.headers,
     body,
     env: process.env,

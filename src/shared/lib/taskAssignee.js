@@ -99,6 +99,45 @@ function collectCandidateValues(raw) {
   return str ? [str] : [];
 }
 
+function getEffectiveAssigneeCandidates(d) {
+  const explicitCandidates = [
+    ...collectCandidateValues(d.assignee),
+    ...collectCandidateValues(d.assigned_to),
+    ...collectCandidateValues(d.assignee_email),
+    ...collectCandidateValues(d.assignee_id),
+    ...collectCandidateValues(d.assigned_to_id),
+    ...collectCandidateValues(d.assignees),
+  ];
+
+  if (explicitCandidates.length > 0) return explicitCandidates;
+
+  // Respect explicit unassignment (e.g. assignee cleared to null/'') instead of falling back to owner.
+  const explicitlyCleared =
+    Object.prototype.hasOwnProperty.call(d, 'assignee') &&
+    (d.assignee === null || String(d.assignee).trim() === '');
+  if (explicitlyCleared) return [];
+
+  return [
+    ...collectCandidateValues(d.owner),
+    ...collectCandidateValues(d.owner_email),
+  ];
+}
+
+/**
+ * Returns true when a task row has no explicit assignee and no owner/owner_email fallback
+ * (or when assignee was explicitly cleared).
+ */
+export function isTaskUnassigned(row) {
+  if (!row) return true;
+  const d = row?.data && typeof row.data === 'object' ? row.data : {};
+  const candidates = getEffectiveAssigneeCandidates(d);
+
+  return !candidates.some((raw) => {
+    const clean = String(raw || '').trim().toLowerCase();
+    return Boolean(clean) && clean !== 'unassigned';
+  });
+}
+
 /**
  * Matches a task row against a normalized user identity.
  * Checks explicit assignee fields first; only falls back to owner/owner_email
@@ -121,22 +160,7 @@ export function isTaskAssignedToUser(row, identity) {
 
   if (!targetUserId && emailSet.size === 0 && nameSet.size === 0) return false;
 
-  const explicitCandidates = [
-    ...collectCandidateValues(d.assignee),
-    ...collectCandidateValues(d.assigned_to),
-    ...collectCandidateValues(d.assignee_email),
-    ...collectCandidateValues(d.assignee_id),
-    ...collectCandidateValues(d.assigned_to_id),
-    ...collectCandidateValues(d.assignees),
-  ];
-
-  const candidates =
-    explicitCandidates.length > 0
-      ? explicitCandidates
-      : [
-          ...collectCandidateValues(d.owner),
-          ...collectCandidateValues(d.owner_email),
-        ];
+  const candidates = getEffectiveAssigneeCandidates(d);
 
   if (candidates.length === 0) return false;
 
