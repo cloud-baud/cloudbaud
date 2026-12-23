@@ -33,6 +33,7 @@ import { Label } from "@/shared/ui/label";
 import { Input } from "@/shared/ui/input";
 import { AUTH_CONFIG_CHANGE_EVENT } from '@/components/auth/DynamicMsalProvider';
 import { supabase, envInfo } from "@/shared/lib/supabase";
+import { cn } from '@/shared/lib/utils';
 import { STORAGE_BUCKET_AVATARS } from "@/shared/lib/appConfig";
 import { hasHubAdminAccess } from '@/workspace/utils/rbac';
 // import PageShell from './PageShell';
@@ -68,67 +69,83 @@ const SettingsPage = () => {
 
     // Integrations State (Moved to top level)
     const [clientId, setClientId] = useState(localStorage.getItem('azure_client_id') || '');
+    const [tenantId, setTenantId] = useState(localStorage.getItem('azure_tenant_id') || '');
     const [isEditingConfig, setIsEditingConfig] = useState(!localStorage.getItem('azure_client_id') && !import.meta.env.VITE_AZURE_CLIENT_ID);
 
     const saveConfiguration = () => {
-        localStorage.setItem('azure_client_id', clientId);
+        localStorage.setItem('azure_client_id', clientId.trim());
+        if (tenantId.trim()) {
+            localStorage.setItem('azure_tenant_id', tenantId.trim());
+        } else {
+            localStorage.removeItem('azure_tenant_id');
+        }
         window.dispatchEvent(new CustomEvent(AUTH_CONFIG_CHANGE_EVENT));
         setIsEditingConfig(false);
     };
 
     const clearConfiguration = () => {
         localStorage.removeItem('azure_client_id');
+        localStorage.removeItem('azure_tenant_id');
         setClientId('');
+        setTenantId('');
         window.dispatchEvent(new CustomEvent(AUTH_CONFIG_CHANGE_EVENT));
         setIsEditingConfig(false);
     };
 
-    // Inbox providers state management
+    // Inbox providers state management (no hardcoded PII or fake pre-connected state)
+    const getEnvProviderLabel = (type) => {
+        switch (type) {
+            case 'email_outlook':
+                return accounts[0]?.username || import.meta.env.VITE_OUTLOOK_ACCOUNT_LABEL || 'Outlook';
+            case 'email_gmail':
+                return import.meta.env.VITE_GMAIL_ACCOUNT_LABEL || 'Gmail';
+            case 'email_imap':
+                return import.meta.env.VITE_RESEND_FROM_EMAIL || 'Resend';
+            case 'whatsapp':
+                return import.meta.env.VITE_WHATSAPP_LABEL || 'WhatsApp';
+            case 'sms':
+                return import.meta.env.VITE_SMS_LABEL || 'SMS';
+            case 'telegram':
+                return import.meta.env.VITE_TELEGRAM_LABEL || 'Telegram';
+            default:
+                return type;
+        }
+    };
+
     const [inboxProviders, setInboxProviders] = useState(() => {
-        const defaultList = [
-            { id: 'outlook_1', type: 'email_outlook', label: 'cloud.baud@outlook.com', isActive: true, connectedAt: new Date() },
-            { id: 'gmail_1', type: 'email_gmail', label: 'cloud9baud@gmail.com', isActive: true, connectedAt: new Date() },
-            { id: 'resend_1', type: 'email_imap', label: 'jish.nath@cloudbaud.com (Resend)', isActive: true, connectedAt: new Date() },
-            { id: 'whatsapp_1', type: 'whatsapp', label: 'WhatsApp (+1 425 749 2101)', isActive: true, connectedAt: new Date() },
-            { id: 'sms_1', type: 'sms', label: 'SMS (+1 425 749 2101)', isActive: true, connectedAt: new Date() },
-            { id: 'telegram_1', type: 'telegram', label: 'Telegram (+1 425 749 2101)', isActive: true, connectedAt: new Date() }
-        ];
         try {
-            const initialized = localStorage.getItem('inbox_providers_initialized_v2');
-            if (initialized !== 'true') {
-                localStorage.setItem('inbox_providers', JSON.stringify(defaultList));
-                localStorage.setItem('inbox_providers_initialized_v2', 'true');
-                return defaultList;
-            }
             const saved = localStorage.getItem('inbox_providers');
-            return saved ? JSON.parse(saved) : defaultList;
-        } catch (e) {
-            return defaultList;
+            if (!saved) return [];
+            const parsed = JSON.parse(saved);
+            return Array.isArray(parsed) ? parsed : [];
+        } catch {
+            return [];
         }
     });
 
-    const isOutlookConnected = inboxProviders.some(p => p.type === 'email_outlook');
+    const isOutlookConnected = accounts.length > 0 || inboxProviders.some(p => p.type === 'email_outlook');
     const isGmailConnected = inboxProviders.some(p => p.type === 'email_gmail');
     const isResendConnected = inboxProviders.some(p => p.type === 'email_imap');
     const isWhatsappConnected = inboxProviders.some(p => p.type === 'whatsapp');
     const isSmsConnected = inboxProviders.some(p => p.type === 'sms');
     const isTelegramConnected = inboxProviders.some(p => p.type === 'telegram');
 
-    const handleToggleProvider = (type, defaultLabel) => {
+    const handleToggleProvider = (type) => {
         let newList;
         const exists = inboxProviders.some(p => p.type === type);
+        const label = getEnvProviderLabel(type);
         if (exists) {
             newList = inboxProviders.filter(p => p.type !== type);
-            toast.info(`Disconnected ${type.replace('email_', '').replace('outlook', 'Outlook').replace('gmail', 'Gmail').replace('imap', 'Resend')} account`);
+            toast.info(`Disconnected ${label}`);
         } else {
             newList = [...inboxProviders, {
                 id: crypto.randomUUID(),
                 type,
-                label: defaultLabel,
+                label,
                 isActive: true,
                 connectedAt: new Date()
             }];
-            toast.success(`Connected ${type.replace('email_', '').replace('outlook', 'Outlook').replace('gmail', 'Gmail').replace('imap', 'Resend')} account successfully!`);
+            toast.success(`Connected ${label}`);
         }
         setInboxProviders(newList);
         localStorage.setItem('inbox_providers', JSON.stringify(newList));
@@ -274,7 +291,7 @@ const SettingsPage = () => {
     const [themeColor, setThemeColor] = useState(user?.user_metadata?.theme_color || '#5b21b6');
     const [fontFamily, setFontFamily] = useState(user?.user_metadata?.font_family || 'Inter');
     const [customLogo, setCustomLogo] = useState(user?.user_metadata?.custom_logo_url || '');
-    const [siteName, setSiteName] = useState(user?.user_metadata?.site_name || 'CloudBaud');
+    const [siteName, setSiteName] = useState(user?.user_metadata?.site_name || import.meta.env.VITE_SITE_NAME || '');
     const [searchboxBg, setSearchboxBg] = useState(user?.user_metadata?.searchbox_bg || '');
 
     // Sync Appearance from User Metadata when User loads (fix for reload issue)
@@ -283,7 +300,7 @@ const SettingsPage = () => {
             setThemeColor(user.user_metadata.theme_color || '#5b21b6');
             setFontFamily(user.user_metadata.font_family || 'Inter');
             setCustomLogo(user.user_metadata.custom_logo_url || '');
-            setSiteName(user.user_metadata.site_name || 'CloudBaud');
+            setSiteName(user.user_metadata.site_name || import.meta.env.VITE_SITE_NAME || '');
             setSearchboxBg(user.user_metadata.searchbox_bg || '');
             
             // Capture initial state for dirty tracking
@@ -291,7 +308,7 @@ const SettingsPage = () => {
                 themeColor: user.user_metadata.theme_color || '#5b21b6',
                 fontFamily: user.user_metadata.font_family || 'Inter',
                 customLogo: user.user_metadata.custom_logo_url || '',
-                siteName: user.user_metadata.site_name || 'CloudBaud',
+                siteName: user.user_metadata.site_name || import.meta.env.VITE_SITE_NAME || '',
                 searchboxBg: user.user_metadata.searchbox_bg || '',
                 navItems: user.user_metadata.portal_nav_active || navItems,
                 aiConfig: {
@@ -302,6 +319,8 @@ const SettingsPage = () => {
                 }
             });
         }
+    // navItems is only a fallback for the initial snapshot; depending on it would reset unsaved edits on every nav change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [user]);
 
     // File Upload State
@@ -737,7 +756,7 @@ const SettingsPage = () => {
                                                     className="h-full w-full object-cover transition-opacity duration-300"
                                                 />
                                             ) : (
-                                                <div className="h-full w-full bg-gradient-to-br from-brand-blue to-purple-600 flex items-center justify-center text-white text-3xl font-bold">
+                                                <div className="h-full w-full bg-linear-to-br from-brand-blue to-purple-600 flex items-center justify-center text-white text-3xl font-bold">
                                                     {user?.email?.[0] || 'U'}
                                                 </div>
                                             )}
@@ -747,7 +766,7 @@ const SettingsPage = () => {
                                                 <Pencil className="text-white size-6" />
                                             </div>
                                         </div>
-                                        <div className="text-xs text-muted-foreground text-center max-w-[150px]">
+                                        <div className="text-xs text-muted-foreground text-center max-w-37.5">
                                             Click to upload image<br />
                                             <span className="opacity-70 text-[10px]">(Rec: 400x400px)</span>
                                         </div>
@@ -828,7 +847,7 @@ const SettingsPage = () => {
                     <div className="space-y-6">
                         {/* Hub Inheritance Indicator */}
                         {/* Hub Inheritance Indicator - "The Banner" */}
-                        <div className="relative overflow-hidden bg-gradient-to-r from-blue-50 to-white dark:from-blue-950/40 dark:to-slate-950 border border-blue-100 dark:border-blue-900/50 p-5 rounded-xl shadow-sm flex items-start gap-4 mb-6">
+                        <div className="relative overflow-hidden bg-linear-to-r from-blue-50 to-white dark:from-blue-950/40 dark:to-slate-950 border border-blue-100 dark:border-blue-900/50 p-5 rounded-xl shadow-sm flex items-start gap-4 mb-6">
                             <div className="absolute top-0 left-0 w-1 h-full bg-blue-500" />
                             <div className="bg-blue-100 dark:bg-blue-900/50 p-2.5 rounded-lg shadow-inner">
                                 <Layers className="size-6 text-blue-600 dark:text-blue-400" />
@@ -863,7 +882,7 @@ const SettingsPage = () => {
                                 <div className="grid gap-2">
                                     <label className="text-sm font-medium">Description</label>
                                     <textarea
-                                        className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus:ring-2 focus:ring-primary"
+                                        className="flex min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus:ring-2 focus:ring-primary"
                                         value={currentCollection.description}
                                         onChange={(e) => handleCollectionChange('description', e.target.value)}
                                     />
@@ -1062,7 +1081,7 @@ const SettingsPage = () => {
                                     <div className="grid gap-4 md:grid-cols-2">
                                         <div className="space-y-2">
                                             <Label>Site Name</Label>
-                                            <Input value={siteName} onChange={(e) => setSiteName(e.target.value)} placeholder="CloudBaud" />
+                                            <Input value={siteName} onChange={(e) => setSiteName(e.target.value)} placeholder={import.meta.env.VITE_SITE_NAME || "Site name"} />
                                             <p className="text-[10px] text-muted-foreground">Appears in the top-left header.</p>
                                         </div>
                                         <div className="space-y-3">
@@ -1217,7 +1236,7 @@ const SettingsPage = () => {
                                                         <div className="flex items-center justify-between bg-white dark:bg-slate-800 p-2 border rounded shadow-sm group cursor-move">
                                                             <div className="flex items-center gap-2 overflow-hidden pointer-events-none">
                                                                 {/* pointer-events-none on content ensures drag isn't blocked, but we set cursor-move on parent */}
-                                                                <MoveVertical className="size-4 text-slate-400 flex-shrink-0" />
+                                                                <MoveVertical className="size-4 text-slate-400 shrink-0" />
                                                                 <div className="flex flex-col min-w-0">
                                                                     <span className="text-sm font-medium truncate">{item.label}</span>
                                                                     <span className="text-[10px] text-muted-foreground truncate">{item.href}</span>
@@ -1317,7 +1336,7 @@ const SettingsPage = () => {
 
                                                 {/* List of Subs */}
                                                 {tempSubItems.length > 0 && (
-                                                    <div className="bg-slate-50 dark:bg-slate-900/50 rounded-md p-2 space-y-1 max-h-[150px] overflow-y-auto">
+                                                    <div className="bg-slate-50 dark:bg-slate-900/50 rounded-md p-2 space-y-1 max-h-37.5 overflow-y-auto">
                                                         {tempSubItems.map(sub => (
                                                             <div key={sub.id} className="flex items-center justify-between text-sm bg-white dark:bg-slate-800 p-2 rounded border shadow-sm">
                                                                 <div className="flex flex-col">
@@ -1393,8 +1412,16 @@ const SettingsPage = () => {
                                                         value={clientId}
                                                         onChange={(e) => setClientId(e.target.value)}
                                                     />
+                                                    <label className="text-sm font-medium mt-2">Tenant ID / Domain (Optional)</label>
+                                                    <input
+                                                        type="text"
+                                                        className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+                                                        placeholder="e.g. seattlecolleges.edu or tenant GUID"
+                                                        value={tenantId}
+                                                        onChange={(e) => setTenantId(e.target.value)}
+                                                    />
                                                     <p className="text-xs text-muted-foreground">
-                                                        Enter the Application ID from your Azure App Registration. Ensure functionality for <strong>Single Page Applications (SPA)</strong> is enabled with redirect URI: <code className="bg-slate-200 dark:bg-slate-800 px-1 rounded">{window.location.origin}/portal/settings</code>
+                                                        Enter the Application ID (and optional tenant domain like <code>seattlecolleges.edu</code>) from your Entra ID App Registration. Ensure <strong>Single Page Applications (SPA)</strong> is enabled with redirect URI: <code className="bg-slate-200 dark:bg-slate-800 px-1 rounded">{window.location.origin}/portal/settings</code>
                                                     </p>
                                                 </div>
                                                 <div className="flex items-center gap-2">
@@ -1512,7 +1539,7 @@ const SettingsPage = () => {
                                             <Button 
                                                 variant={isOutlookConnected ? "outline" : "default"} 
                                                 size="sm"
-                                                onClick={() => handleToggleProvider('email_outlook', 'cloud.baud@outlook.com')}
+                                                onClick={() => handleToggleProvider('email_outlook')}
                                                 className="cursor-pointer"
                                             >
                                                 {isOutlookConnected ? "Disconnect" : "Connect"}
@@ -1533,7 +1560,7 @@ const SettingsPage = () => {
                                             <Button 
                                                 variant={isGmailConnected ? "outline" : "default"} 
                                                 size="sm"
-                                                onClick={() => handleToggleProvider('email_gmail', 'cloud9baud@gmail.com')}
+                                                onClick={() => handleToggleProvider('email_gmail')}
                                                 className="cursor-pointer"
                                             >
                                                 {isGmailConnected ? "Disconnect" : "Connect"}
@@ -1554,7 +1581,7 @@ const SettingsPage = () => {
                                             <Button 
                                                 variant={isResendConnected ? "outline" : "default"} 
                                                 size="sm"
-                                                onClick={() => handleToggleProvider('email_imap', 'jish.nath@cloudbaud.com (Resend)')}
+                                                onClick={() => handleToggleProvider('email_imap')}
                                                 className="cursor-pointer"
                                             >
                                                 {isResendConnected ? "Disconnect" : "Connect"}
@@ -1575,7 +1602,7 @@ const SettingsPage = () => {
                                             <Button 
                                                 variant={isWhatsappConnected ? "outline" : "default"} 
                                                 size="sm"
-                                                onClick={() => handleToggleProvider('whatsapp', 'WhatsApp (+1 425 749 2101)')}
+                                                onClick={() => handleToggleProvider('whatsapp')}
                                                 className="cursor-pointer"
                                             >
                                                 {isWhatsappConnected ? "Disconnect" : "Connect"}
@@ -1596,7 +1623,7 @@ const SettingsPage = () => {
                                             <Button 
                                                 variant={isSmsConnected ? "outline" : "default"} 
                                                 size="sm"
-                                                onClick={() => handleToggleProvider('sms', 'SMS (+1 425 749 2101)')}
+                                                onClick={() => handleToggleProvider('sms')}
                                                 className="cursor-pointer"
                                             >
                                                 {isSmsConnected ? "Disconnect" : "Connect"}
@@ -1617,7 +1644,7 @@ const SettingsPage = () => {
                                             <Button 
                                                 variant={isTelegramConnected ? "outline" : "default"} 
                                                 size="sm"
-                                                onClick={() => handleToggleProvider('telegram', 'Telegram (+1 425 749 2101)')}
+                                                onClick={() => handleToggleProvider('telegram')}
                                                 className="cursor-pointer"
                                             >
                                                 {isTelegramConnected ? "Disconnect" : "Connect"}
@@ -1776,7 +1803,7 @@ const SettingsPage = () => {
                 if (!hasHubAdminAccess(user)) return null;
                 return (
                     <div className="space-y-6">
-                        <div className="relative overflow-hidden bg-gradient-to-r from-slate-900 to-slate-800 border border-slate-700 p-6 rounded-xl shadow-lg text-white">
+                        <div className="relative overflow-hidden bg-linear-to-r from-slate-900 to-slate-800 border border-slate-700 p-6 rounded-xl shadow-lg text-white">
                             <div className="flex items-start justify-between relative z-10">
                                 <div>
                                     <h3 className="text-lg font-bold flex items-center gap-2">
@@ -2075,13 +2102,13 @@ const SettingsPage = () => {
                             <Button 
                                 variant="outline" 
                                 onClick={handleDiscardChanges}
-                                className="flex-1 sm:flex-none text-xs sm:text-sm h-9 px-3 min-w-[100px]"
+                                className="flex-1 sm:flex-none text-xs sm:text-sm h-9 px-3 min-w-25"
                             >
                                 Discard
                             </Button>
                             <Button 
                                 onClick={handleSaveAllChanges}
-                                className="flex-1 sm:flex-none text-xs sm:text-sm h-9 px-4 min-w-[120px] bg-blue-600 hover:bg-blue-700 text-white"
+                                className="flex-1 sm:flex-none text-xs sm:text-sm h-9 px-4 min-w-30 bg-blue-600 hover:bg-blue-700 text-white"
                             >
                                 Save All Changes
                             </Button>

@@ -346,7 +346,13 @@ export async function handleSettingsRequest({ method, url = '/api/settings', hea
   }
 
   const viewAsRole = String(getHeader(headers, 'x-synolic-view-as-role') || '').trim().toLowerCase();
+  const viewAsWorkspace = String(getHeader(headers, 'x-synolic-view-as-workspace') || '').trim().toLowerCase();
+  const viewAsEmail = String(getHeader(headers, 'x-synolic-view-as-email') || '').trim();
+  const viewAsName = String(getHeader(headers, 'x-synolic-view-as-name') || '').trim();
   const realIsAppOwnerOrAdmin = caller.roles.includes('app_admin') || caller.roles.includes('app_owner');
+  const realCanViewAs =
+    realIsAppOwnerOrAdmin || caller.roles.includes('sys_admin') || caller.roles.includes('sysadmin');
+  const isViewAsActive = Boolean(realCanViewAs && viewAsRole);
   const isStrictAppAdminOrOwner =
     realIsAppOwnerOrAdmin && (!viewAsRole || viewAsRole === 'app_admin' || viewAsRole === 'app_owner');
 
@@ -382,8 +388,9 @@ export async function handleSettingsRequest({ method, url = '/api/settings', hea
     }
   }
 
-  const isSysAdmin = caller.roles.includes('sys_admin') || caller.roles.includes('sysadmin');
-  const isAppAdmin = caller.roles.includes('app_admin') || caller.roles.includes('app_owner') || caller.roles.includes('client_admin');
+  const effectiveRoles = isViewAsActive ? [viewAsRole] : caller.roles;
+  const isSysAdmin = effectiveRoles.includes('sys_admin') || effectiveRoles.includes('sysadmin');
+  const isAppAdmin = effectiveRoles.includes('app_admin') || effectiveRoles.includes('app_owner') || effectiveRoles.includes('client_admin');
   const isAdmin = isSysAdmin || isAppAdmin;
   const breakGlassBlockedFromSpoke = isSysAdmin && !isAppAdmin;
 
@@ -481,16 +488,18 @@ export async function handleSettingsRequest({ method, url = '/api/settings', hea
   const spokeRef = extractRef(cfg.spokeUrl);
 
   const userPayload = {
-    email: caller.email,
-    userId: caller.userId,
-    fullName: caller.userMeta?.full_name || null,
-    nickname: caller.userMeta?.nickname || null,
-    pronouns: caller.userMeta?.pronouns || null,
-    roles: caller.roles,
+    email: (isViewAsActive && viewAsEmail) ? viewAsEmail : caller.email,
+    userId: isViewAsActive ? null : caller.userId,
+    fullName: (isViewAsActive && viewAsName) ? viewAsName : (isViewAsActive ? null : (caller.userMeta?.full_name || null)),
+    nickname: isViewAsActive ? null : (caller.userMeta?.nickname || null),
+    pronouns: isViewAsActive ? null : (caller.userMeta?.pronouns || null),
+    roles: effectiveRoles,
     isAdmin,
     isAppAdmin,
     isAppOwnerOrAdmin: isStrictAppAdminOrOwner,
     isSysAdmin,
+    isViewAs: isViewAsActive,
+    viewAsWorkspace: isViewAsActive ? (viewAsWorkspace || null) : null,
   };
 
   // Fail closed for non-admin callers: never expose Hub/Spoke refs, policies, rolesCatalog,

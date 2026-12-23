@@ -17,6 +17,10 @@ import {
     Shield,
     Building2,
     Monitor,
+    Scale,
+    Store,
+    HandHeart,
+    Home,
     HelpCircle
 } from 'lucide-react';
 import { Button } from '@/shared/ui/button';
@@ -34,7 +38,11 @@ const iconMap = {
     Server,
     Shield,
     Building2,
-    Monitor
+    Monitor,
+    Scale,
+    Store,
+    HandHeart,
+    Home
 };
 
 const IndustryDetail = () => {

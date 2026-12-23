@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import {
   Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Download,
+  LogIn,
   MapPin,
   Plus,
   RefreshCw,
@@ -12,6 +14,13 @@ import {
 } from 'lucide-react';
 import { formatTimeWithZone } from 'synolic.core/footer';
 import { useAuth } from '@/shared/contexts/AuthContext';
+import { useMsalBridge } from '@/components/auth/DynamicMsalProvider';
+import { calendarWriteRequest } from '@/shared/lib/authConfig';
+import {
+  createOutlookCalendarEvent,
+  downloadIcsEvent,
+  fetchOutlookCalendarView,
+} from '@/shared/lib/graphCalendarClient';
 import { detectWorkspaceFromPath } from '@/shared/lib/synolicPrimitives';
 import {
   listSpokeEntities,
@@ -69,6 +78,13 @@ function parseHourFromTime(timeStr) {
 }
 
 function toneForSource(kind, category) {
+  if (kind === 'outlook' || category === 'Outlook M365') {
+    return {
+      bg: 'color-mix(in srgb, #0078D4 12%, var(--bg-surface))',
+      border: '#0078D4',
+      color: '#0078D4',
+    };
+  }
   if (kind === 'sprint_demo') {
     return {
       bg: 'var(--accent-soft)',
@@ -97,31 +113,69 @@ function toneForSource(kind, category) {
   };
 }
 
+function expandRecurringItem(baseItem, rangeStartIso, rangeEndIso) {
+  const recurrence = baseItem.recurrence || 'none';
+  if (recurrence !== 'weekly' && recurrence !== 'biweekly') {
+    return [baseItem];
+  }
+  const stepDays = recurrence === 'biweekly' ? 14 : 7;
+  const start = parseIsoDate(baseItem.date);
+  const rangeStart = parseIsoDate(rangeStartIso);
+  const rangeEnd = parseIsoDate(rangeEndIso);
+  const out = [];
+  let cursor = new Date(start);
+  // Advance until within or past rangeStart (cap iterations safely)
+  let guard = 0;
+  while (cursor < rangeStart && guard < 260) {
+    cursor = addDays(cursor, stepDays);
+    guard += 1;
+  }
+  while (cursor <= rangeEnd && guard < 360) {
+    const iso = toIsoDate(cursor);
+    out.push({
+      ...baseItem,
+      id: `${baseItem.id}-${iso}`,
+      date: iso,
+      isRecurringInstance: true,
+    });
+    cursor = addDays(cursor, stepDays);
+    guard += 1;
+  }
+  return out;
+}
+
 export default function WorkspaceCalendar() {
   const location = useLocation();
   const { viewAs } = useAuth();
+  const msal = useMsalBridge();
   const workspaceSlug = viewAs?.workspace || detectWorkspaceFromPath(location.pathname) || null;
 
   const [viewMode, setViewMode] = useState('month'); // 'day' | 'week' | 'month'
   const [cursorDate, setCursorDate] = useState(() => new Date());
   const [calendarEvents, setCalendarEvents] = useState([]);
+  const [outlookEvents, setOutlookEvents] = useState([]);
   const [sprints, setSprints] = useState([]);
   const [deadlines, setDeadlines] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [syncingOutlook, setSyncingOutlook] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [syncedAt, setSyncedAt] = useState(null);
   const [showAddForm, setShowAddForm] = useState(false);
   const [showSprints, setShowSprints] = useState(true);
   const [showDeadlines, setShowDeadlines] = useState(true);
+  const [showOutlook, setShowOutlook] = useState(true);
 
   const [form, setForm] = useState({
     title: '',
     event_date: toIsoDate(new Date()),
-    start_time: '18:00',
-    end_time: '19:00',
-    category: CATEGORIES[0],
-    location: 'Online / 1716 Harvard Ave',
+    start_time: '14:00',
+    end_time: '14:30',
+    category: 'Meeting',
+    location: 'Microsoft Teams',
+    attendees: '',
+    recurrence: 'none',
+    syncToOutlook: true,
     notes: '',
   });
 
@@ -146,9 +200,55 @@ export default function WorkspaceCalendar() {
     }
   }, [workspaceSlug]);
 
+  const visibleRange = useMemo(() => {
+    const first = new Date(cursorDate.getFullYear(), cursorDate.getMonth(), 1);
+    const gridStart = startOfWeek(first);
+    const gridEnd = addDays(gridStart, 41);
+    return {
+      startIso: toIsoDate(gridStart),
+      endIso: toIsoDate(gridEnd),
+    };
+  }, [cursorDate]);
+
+  const loadOutlook = useCallback(async () => {
+    if (!msal.instance || !msal.account) {
+      setOutlookEvents([]);
+      return;
+    }
+    setSyncingOutlook(true);
+    try {
+      const items = await fetchOutlookCalendarView(
+        msal.instance,
+        msal.account,
+        visibleRange.startIso,
+        visibleRange.endIso
+      );
+      setOutlookEvents(items);
+    } catch (err) {
+      setError(err?.message || 'Failed to sync Microsoft 365 calendar');
+    } finally {
+      setSyncingOutlook(false);
+    }
+  }, [msal.instance, msal.account, visibleRange.startIso, visibleRange.endIso]);
+
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    if (msal.account) {
+      void loadOutlook();
+    }
+  }, [msal.account, loadOutlook]);
+
+  const handleConnectM365 = async () => {
+    setError(null);
+    try {
+      await msal.signIn(calendarWriteRequest);
+    } catch (err) {
+      setError(err?.message || 'Microsoft 365 sign-in failed');
+    }
+  };
 
   // Unified normalized calendar items
   const allItems = useMemo(() => {
@@ -156,7 +256,7 @@ export default function WorkspaceCalendar() {
     for (const e of calendarEvents) {
       const dateStr = String(e.event_date || e.start_time || '').slice(0, 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) continue;
-      out.push({
+      const base = {
         id: e.id,
         kind: 'event',
         title: e.title || e.name || 'Event',
@@ -166,7 +266,14 @@ export default function WorkspaceCalendar() {
         category: e.category || 'Meeting',
         location: e.location || '',
         notes: e.notes || '',
-      });
+        recurrence: e.recurrence || 'none',
+      };
+      out.push(...expandRecurringItem(base, visibleRange.startIso, visibleRange.endIso));
+    }
+    if (showOutlook) {
+      for (const o of outlookEvents) {
+        out.push(o);
+      }
     }
     if (showSprints) {
       for (const s of sprints) {
@@ -203,7 +310,7 @@ export default function WorkspaceCalendar() {
       }
     }
     return out;
-  }, [calendarEvents, sprints, deadlines, showSprints, showDeadlines]);
+  }, [calendarEvents, outlookEvents, sprints, deadlines, showOutlook, showSprints, showDeadlines, visibleRange.startIso, visibleRange.endIso]);
 
   const itemsByDate = useMemo(() => {
     const map = new Map();
@@ -230,6 +337,10 @@ export default function WorkspaceCalendar() {
     if (!form.title.trim() || saving) return;
     setSaving(true);
     setError(null);
+    const attendeesList = form.attendees
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
     try {
       await saveSpokeEntity(
         'calendar_event',
@@ -242,10 +353,26 @@ export default function WorkspaceCalendar() {
           category: form.category,
           location: form.location.trim() || null,
           notes: form.notes.trim() || null,
+          recurrence: form.recurrence || 'none',
+          attendees: attendeesList,
         },
         { name: form.title.trim() }
       );
-      setForm((p) => ({ ...p, title: '', notes: '' }));
+      if (form.syncToOutlook && msal.instance && msal.account) {
+        await createOutlookCalendarEvent(msal.instance, msal.account, {
+          title: form.title.trim(),
+          event_date: form.event_date,
+          start_time: form.start_time || '14:00',
+          end_time: form.end_time || '14:30',
+          location: form.location.trim() || 'Microsoft Teams',
+          notes: form.notes.trim(),
+          attendees: attendeesList,
+          recurrence: form.recurrence || 'none',
+          isOnlineMeeting: true,
+        });
+        await loadOutlook();
+      }
+      setForm((p) => ({ ...p, title: '', notes: '', attendees: '' }));
       setShowAddForm(false);
       await loadAll();
     } catch (err) {
@@ -253,6 +380,28 @@ export default function WorkspaceCalendar() {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleDownloadIcs = () => {
+    if (!form.title.trim()) return;
+    const attendeesList = form.attendees
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const slug = form.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'event';
+    downloadIcsEvent(
+      {
+        title: form.title.trim(),
+        event_date: form.event_date,
+        start_time: form.start_time || '14:00',
+        end_time: form.end_time || '14:30',
+        location: form.location.trim() || 'Microsoft Teams',
+        notes: form.notes.trim(),
+        attendees: attendeesList,
+        recurrence: form.recurrence || 'none',
+      },
+      `${slug}.ics`
+    );
   };
 
   const todayIso = toIsoDate(new Date());
@@ -380,6 +529,41 @@ export default function WorkspaceCalendar() {
           </div>
 
           {/* Overlay toggles */}
+          {msal.account ? (
+            <button
+              type="button"
+              onClick={() => setShowOutlook((v) => !v)}
+              className="h-7 px-2 rounded border cursor-pointer"
+              style={
+                showOutlook
+                  ? { background: 'color-mix(in srgb, #0078D4 12%, var(--bg-surface))', borderColor: '#0078D4', color: '#0078D4' }
+                  : { background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-muted)' }
+              }
+              title={`Connected as ${msal.account.username}`}
+            >
+              Outlook M365 {syncingOutlook ? '…' : `(${outlookEvents.length})`}
+            </button>
+          ) : msal.isConfigured ? (
+            <button
+              type="button"
+              onClick={() => void handleConnectM365()}
+              className="h-7 px-2.5 rounded border font-medium flex items-center gap-1 cursor-pointer"
+              style={{ borderColor: '#0078D4', color: '#0078D4', background: 'var(--bg-elevated)' }}
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Connect M365</span>
+            </button>
+          ) : (
+            <Link
+              to="/portal/settings"
+              className="h-7 px-2.5 rounded border font-medium flex items-center gap-1"
+              style={{ borderColor: 'var(--border)', color: 'var(--text-muted)', background: 'var(--bg-elevated)' }}
+              title="Add Entra App Client ID & Tenant Domain in Settings > Integrations"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Setup M365</span>
+            </Link>
+          )}
           <button
             type="button"
             onClick={() => setShowSprints((v) => !v)}
@@ -435,7 +619,7 @@ export default function WorkspaceCalendar() {
       {showAddForm && (
         <form
           onSubmit={handleCreateEvent}
-          className="px-4 py-2.5 border-b grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2 items-end text-xs shrink-0"
+          className="px-4 py-2.5 border-b grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-2 items-end text-xs shrink-0"
           style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
         >
           <label className="space-y-1 lg:col-span-2">
@@ -445,7 +629,7 @@ export default function WorkspaceCalendar() {
               required
               value={form.title}
               onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))}
-              placeholder="e.g. Cohort 1 Live Class, Office Hours, WDC Sync"
+              placeholder="e.g. Rachael & Jish 1:1"
               className="w-full h-7 px-2 rounded border text-xs"
               style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
             />
@@ -462,7 +646,7 @@ export default function WorkspaceCalendar() {
             />
           </label>
           <label className="space-y-1">
-            <span style={{ color: 'var(--text-muted)' }}>Start</span>
+            <span style={{ color: 'var(--text-muted)' }}>Start (PST)</span>
             <input
               type="time"
               value={form.start_time}
@@ -472,7 +656,7 @@ export default function WorkspaceCalendar() {
             />
           </label>
           <label className="space-y-1">
-            <span style={{ color: 'var(--text-muted)' }}>End</span>
+            <span style={{ color: 'var(--text-muted)' }}>End (PST)</span>
             <input
               type="time"
               value={form.end_time}
@@ -480,6 +664,19 @@ export default function WorkspaceCalendar() {
               className="w-full h-7 px-2 rounded border text-xs font-mono"
               style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
             />
+          </label>
+          <label className="space-y-1">
+            <span style={{ color: 'var(--text-muted)' }}>Recurrence</span>
+            <select
+              value={form.recurrence}
+              onChange={(e) => setForm((p) => ({ ...p, recurrence: e.target.value }))}
+              className="w-full h-7 px-2 rounded border text-xs"
+              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            >
+              <option value="none">One-time</option>
+              <option value="weekly">Weekly</option>
+              <option value="biweekly">Biweekly</option>
+            </select>
           </label>
           <label className="space-y-1">
             <span style={{ color: 'var(--text-muted)' }}>Category</span>
@@ -498,10 +695,20 @@ export default function WorkspaceCalendar() {
             <button
               type="submit"
               disabled={saving}
-              className="flex-1 h-7 px-2.5 rounded border font-medium cursor-pointer disabled:opacity-50"
+              className="flex-1 h-7 px-2 rounded border font-medium cursor-pointer disabled:opacity-50"
               style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
             >
               {saving ? 'Saving...' : 'Save'}
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadIcs}
+              disabled={!form.title.trim()}
+              title="Download .ics for Outlook / Google Calendar"
+              className="h-7 px-2 rounded border cursor-pointer disabled:opacity-40"
+              style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            >
+              <Download className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
@@ -513,6 +720,39 @@ export default function WorkspaceCalendar() {
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
+          <label className="space-y-1 lg:col-span-3">
+            <span style={{ color: 'var(--text-muted)' }}>Attendees (comma-separated emails)</span>
+            <input
+              type="text"
+              value={form.attendees}
+              onChange={(e) => setForm((p) => ({ ...p, attendees: e.target.value }))}
+              placeholder="e.g. Rachael.stclair@seattlecolleges.edu"
+              className="w-full h-7 px-2 rounded border text-xs"
+              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+          </label>
+          <label className="space-y-1 lg:col-span-3">
+            <span style={{ color: 'var(--text-muted)' }}>Location</span>
+            <input
+              type="text"
+              value={form.location}
+              onChange={(e) => setForm((p) => ({ ...p, location: e.target.value }))}
+              placeholder="Microsoft Teams or room"
+              className="w-full h-7 px-2 rounded border text-xs"
+              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+          </label>
+          <label className="flex items-center gap-2 h-7 lg:col-span-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.syncToOutlook}
+              onChange={(e) => setForm((p) => ({ ...p, syncToOutlook: e.target.checked }))}
+              disabled={!msal.account}
+            />
+            <span style={{ color: msal.account ? 'var(--text-primary)' : 'var(--text-muted)' }}>
+              {msal.account ? 'Also push to Outlook (Teams)' : 'Outlook sync (connect M365)'}
+            </span>
+          </label>
         </form>
       )}
 

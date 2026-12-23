@@ -11,6 +11,12 @@
 //   POST /api/emails { provider?, mailbox?, action: 'send'|'mark_read'|'mark_unread'|'flag'|'unflag'|'delete'|'move', ... }
 
 import {
+  hasGmailEnvConfigured,
+  listConfiguredGmailMailboxes,
+  loadGmailConnectorConfig,
+  resolveGmailCredentials,
+} from './_gmailMailClient.js';
+import {
   getHostingerAttachment,
   getHostingerMessage,
   listConfiguredHostingerMailboxes,
@@ -224,7 +230,9 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
     String(env.HOSTINGER_EMAIL_PASSWORD || '').trim() ||
     String(env.HOSTINGER_MAILBOX_CREDENTIALS_JSON || '').trim()
   );
-  const defaultProvider = hasHostingerEnv ? 'hostinger' : (cfg.resendKey ? 'resend' : 'hostinger');
+  const defaultProvider = hasHostingerEnv
+    ? 'hostinger'
+    : (cfg.resendKey ? 'resend' : (hasGmailEnvConfigured(env) ? 'gmail' : 'hostinger'));
   const provider = String(
     upper === 'GET'
       ? parsed.searchParams.get('provider') || defaultProvider
@@ -264,11 +272,13 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
             },
           };
         }
-        const [connectorCfg, spokeAccounts] = await Promise.all([
+        const [connectorCfg, gmailConnectorCfg, spokeAccounts] = await Promise.all([
           loadHostingerConnectorConfig(env),
+          loadGmailConnectorConfig(env),
           getSpokeAccountsForCaller(cfg, caller),
         ]);
         const hostingerMeta = listConfiguredHostingerMailboxes(env, connectorCfg);
+        const gmailMeta = listConfiguredGmailMailboxes(env, gmailConnectorCfg);
         return {
           status: 200,
           body: {
@@ -295,29 +305,42 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
                 defaultMailbox: hostingerMeta.defaultMailbox,
                 mailboxes: hostingerMeta.mailboxes,
               },
+              {
+                id: 'gmail',
+                label: 'Gmail (IMAP / SMTP)',
+                configured: gmailMeta.configured,
+                defaultMailbox: gmailMeta.defaultMailbox,
+                mailboxes: gmailMeta.mailboxes,
+              },
             ],
           },
         };
       }
 
-      if (provider === 'hostinger') {
+      if (provider === 'hostinger' || provider === 'gmail') {
         if (!caller.isAdmin) {
           return { status: 403, body: { ok: false, error: 'Access denied.' } };
         }
+        const isGmail = provider === 'gmail';
+        const providerLabel = isGmail ? 'Gmail' : 'Hostinger';
         const requestedMailbox = parsed.searchParams.get('mailbox') || '';
-        const connectorCfg = await loadHostingerConnectorConfig(env);
-        const creds = resolveMailboxCredentials(env, connectorCfg, requestedMailbox);
+        const connectorCfg = isGmail
+          ? await loadGmailConnectorConfig(env)
+          : await loadHostingerConnectorConfig(env);
+        const creds = isGmail
+          ? resolveGmailCredentials(env, connectorCfg, requestedMailbox)
+          : resolveMailboxCredentials(env, connectorCfg, requestedMailbox);
         const type = normalizeHostingerType(parsed.searchParams.get('type'));
         const folder = parsed.searchParams.get('folder') || '';
 
         if (action === 'folders') {
           const folders = await listHostingerFolders(creds);
-          return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, folders } };
+          return { status: 200, body: { ok: true, provider, mailbox: creds.email, folders } };
         }
 
         if (action === 'list') {
           const limit = Math.min(Math.max(Number(parsed.searchParams.get('limit') || 100), 1), 250);
-          const includePipeline = ['1', 'true'].includes(
+          const includePipeline = !isGmail && ['1', 'true'].includes(
             String(parsed.searchParams.get('include_pipeline') || '').toLowerCase()
           );
           const result =
@@ -328,7 +351,7 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
             status: 200,
             body: {
               ok: true,
-              provider: 'hostinger',
+              provider,
               mailbox: creds.email,
               type,
               folder: result.folder,
@@ -340,23 +363,23 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
 
         if (action === 'get') {
           const id = String(parsed.searchParams.get('id') || '').trim();
-          if (!/^\d{1,12}$/.test(id)) return { status: 400, body: { ok: false, error: 'Valid numeric Hostinger message UID is required.' } };
+          if (!/^\d{1,12}$/.test(id)) return { status: 400, body: { ok: false, error: `Valid numeric ${providerLabel} message UID is required.` } };
           const markSeenParam = parsed.searchParams.get('markSeen');
           const markSeen = markSeenParam === null ? true : markSeenParam !== '0' && markSeenParam !== 'false';
           const email = await getHostingerMessage(creds, { uid: id, type, folder, markSeen });
-          return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, email } };
+          return { status: 200, body: { ok: true, provider, mailbox: creds.email, email } };
         }
 
         if (action === 'attachment') {
           const id = String(parsed.searchParams.get('id') || '').trim();
-          if (!/^\d{1,12}$/.test(id)) return { status: 400, body: { ok: false, error: 'Valid numeric Hostinger message UID is required.' } };
+          if (!/^\d{1,12}$/.test(id)) return { status: 400, body: { ok: false, error: `Valid numeric ${providerLabel} message UID is required.` } };
           const index = parsed.searchParams.get('index');
           const attachmentId = String(parsed.searchParams.get('attachmentId') || '').trim();
           const attachment = await getHostingerAttachment(creds, { uid: id, type, folder, index, attachmentId });
-          return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, attachment } };
+          return { status: 200, body: { ok: true, provider, mailbox: creds.email, attachment } };
         }
 
-        return { status: 400, body: { ok: false, error: `Unknown Hostinger GET action: ${action}` } };
+        return { status: 400, body: { ok: false, error: `Unknown ${providerLabel} GET action: ${action}` } };
       }
 
       if (provider !== 'resend') {
@@ -480,12 +503,18 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
     if (upper === 'POST') {
       const action = String(input.action || '').trim().toLowerCase();
 
-      if (provider === 'hostinger') {
+      if (provider === 'hostinger' || provider === 'gmail') {
         if (!caller.isAdmin) {
           return { status: 403, body: { ok: false, error: 'Access denied.' } };
         }
-        const connectorCfg = await loadHostingerConnectorConfig(env);
-        const creds = resolveMailboxCredentials(env, connectorCfg, input.mailbox || '');
+        const isGmail = provider === 'gmail';
+        const providerLabel = isGmail ? 'Gmail' : 'Hostinger';
+        const connectorCfg = isGmail
+          ? await loadGmailConnectorConfig(env)
+          : await loadHostingerConnectorConfig(env);
+        const creds = isGmail
+          ? resolveGmailCredentials(env, connectorCfg, input.mailbox || '')
+          : resolveMailboxCredentials(env, connectorCfg, input.mailbox || '');
         const type = normalizeHostingerType(input.type);
         const folder = String(input.folder || '').trim();
 
@@ -500,7 +529,7 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
             inReplyTo: input.inReplyTo,
             attachments: input.attachments,
           });
-          return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, id: sent.id, from: sent.from } };
+          return { status: 200, body: { ok: true, provider, mailbox: creds.email, id: sent.id, from: sent.from } };
         }
 
         if (action === 'mark_read' || action === 'mark_unread' || action === 'flag' || action === 'unflag') {
@@ -513,7 +542,7 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
             ...(action === 'flag' ? { flagged: true } : {}),
             ...(action === 'unflag' ? { flagged: false } : {}),
           });
-          return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, ...result } };
+          return { status: 200, body: { ok: true, provider, mailbox: creds.email, ...result } };
         }
 
         if (action === 'delete' || action === 'move') {
@@ -524,7 +553,7 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
               folder,
               targetFolderName: input.targetFolderName,
             });
-            return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, ...result } };
+            return { status: 200, body: { ok: true, provider, mailbox: creds.email, ...result } };
           }
           const result = await moveOrDeleteHostingerMessages(creds, {
             ids: input.ids,
@@ -533,10 +562,10 @@ export async function handleEmailsRequest({ method, url, headers, body, env = pr
             action,
             targetFolder: input.targetFolder || '',
           });
-          return { status: 200, body: { ok: true, provider: 'hostinger', mailbox: creds.email, ...result } };
+          return { status: 200, body: { ok: true, provider, mailbox: creds.email, ...result } };
         }
 
-        return { status: 400, body: { ok: false, error: `Unknown Hostinger POST action: ${action}` } };
+        return { status: 400, body: { ok: false, error: `Unknown ${providerLabel} POST action: ${action}` } };
       }
 
       if (provider !== 'resend') {

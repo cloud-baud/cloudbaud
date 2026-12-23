@@ -98,7 +98,7 @@ html {
   /* Synolic Semantic Tokens (Light Paper) */
   --tier1-height: 59px;
   --tier2-height: 40px;
-  --logo-size: 60px;
+  --logo-size: 44px;
   --font-brand-size: 21px;
   --font-l1-size: 16px;
   --font-l2-size: 14px;
@@ -330,6 +330,165 @@ textarea::placeholder {
 }
 .synolic-shell-header input::placeholder {
   color: color-mix(in srgb, var(--text-topbar, #f1f5f9) 72%, transparent) !important;
+}
+
+/* ============================================
+   Notion-Inspired Collaboration Shell (.synolic-shell)
+   Warm-neutral paper/charcoal canvas, hairline borders, and calm text
+   hierarchy — while inheriting client-specific brand & topbar colors
+   (--accent*, --bg-topbar*, --accent-topbar*) from AppearanceProvider
+   and /api/theme?workspace=<slug>.
+   ============================================ */
+
+.synolic-shell {
+  --bg-primary: #ffffff;
+  --bg-secondary: #f7f7f5;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f1ef;
+  --text-primary: #37352f;
+  --text-secondary: #55534e;
+  --text-muted: #6e6c67;
+  --border: #e9e9e7;
+  --border-strong: #d3d1cb;
+
+  --tw-bg-primary: 255 255 255;
+  --tw-bg-secondary: 247 247 245;
+  --tw-bg-surface: 255 255 255;
+  --tw-bg-elevated: 241 241 239;
+  --tw-text-primary: 55 53 47;
+  --tw-text-muted: 110 108 103;
+  --tw-border: 233 233 231;
+  --tw-border-strong: 211 209 203;
+
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.dark .synolic-shell {
+  --bg-primary: #191919;
+  --bg-secondary: #202020;
+  --bg-surface: #202020;
+  --bg-elevated: #2c2c2c;
+  --text-primary: #e3e2de;
+  --text-secondary: #b5b4b0;
+  --text-muted: #93928e;
+  --border: #2f2f2f;
+  --border-strong: #3f3f3f;
+
+  --tw-bg-primary: 25 25 25;
+  --tw-bg-secondary: 32 32 32;
+  --tw-bg-surface: 32 32 32;
+  --tw-bg-elevated: 44 44 44;
+  --tw-text-primary: 227 226 222;
+  --tw-text-muted: 147 146 142;
+  --tw-border: 47 47 47;
+  --tw-border-strong: 63 63 63;
+}
+
+/* Client brand preset: Seattle Central / Seattle Colleges (Blue + Gold/Yellow) */
+.synolic-shell[data-workspace^="sc-"] {
+  --accent: #00529b;
+  --accent-rgb: 0, 82, 155;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(0, 82, 155, 0.12);
+  --status-info: #00529b;
+  --status-warn: #d49600;
+  --bg-topbar: #003b73;
+  --bg-topbar-elevated: #004c91;
+  --text-topbar: #ffffff;
+  --text-topbar-muted: #dbeafe;
+  --border-topbar: #00529b;
+  --border-topbar-strong: #f2b705;
+  --accent-topbar: #f2b705;
+  --accent-topbar-fg: #002b54;
+  --accent-topbar-soft: rgba(242, 183, 5, 0.2);
+
+  --bg-l2: #f2b705;
+  --text-l2: #002b54;
+  --border-l2: #d49e00;
+  --tw-accent: 0 82 155;
+  --tw-accent-fg: 255 255 255;
+  --tw-bg-topbar: 0 59 115;
+  --tw-bg-topbar-elevated: 0 76 145;
+  --tw-text-topbar: 255 255 255;
+  --tw-text-topbar-muted: 219 234 254;
+  --tw-border-topbar: 0 82 155;
+  --tw-border-topbar-strong: 242 183 5;
+}
+
+.synolic-shell[data-workspace^="sc-"] .synolic-tier2-bar a,
+.synolic-shell[data-workspace^="sc-"] .synolic-tier2-bar button {
+  color: #002b54 !important;
+}
+
+.synolic-shell[data-workspace^="sc-"] .synolic-tier2-bar a:hover,
+.synolic-shell[data-workspace^="sc-"] .synolic-tier2-bar button:hover {
+  background-color: rgba(0, 43, 84, 0.1) !important;
+  color: #001f3f !important;
+}
+
+.synolic-shell[data-workspace^="sc-"] .synolic-tier2-bar a[aria-current="page"],
+.synolic-shell[data-workspace^="sc-"] .synolic-tier2-bar button[aria-current="page"],
+.synolic-shell[data-workspace^="sc-"] .synolic-tier2-bar a[data-active="true"],
+.synolic-shell[data-workspace^="sc-"] .synolic-tier2-bar button[data-active="true"] {
+  background-color: #003b73 !important;
+  color: #ffffff !important;
+  border-color: #002b54 !important;
+}
+
+.synolic-shell[data-workspace^="sc-"] .synolic-tier2-bar span[aria-hidden="true"] {
+  background-color: rgba(0, 43, 84, 0.25) !important;
+}
+
+.dark .synolic-shell[data-workspace^="sc-"] {
+  --accent: #3b82f6;
+  --accent-rgb: 59, 130, 246;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(59, 130, 246, 0.18);
+  --status-info: #60a5fa;
+  --status-warn: #f2b705;
+  --tw-accent: 59 130 246;
+  --tw-accent-fg: 255 255 255;
+}
+
+/* Restore calm Notion text hierarchy inside collab shell (override global !important resets) */
+:root:not(.dark) .synolic-shell .text-muted-foreground,
+:root:not(.dark) .synolic-shell .text-slate-400,
+:root:not(.dark) .synolic-shell .text-slate-500,
+:root:not(.dark) .synolic-shell .text-gray-500,
+:root:not(.dark) .synolic-shell .text-zinc-400 {
+  color: var(--text-muted) !important;
+}
+
+.dark .synolic-shell .text-muted-foreground,
+.dark .synolic-shell .text-slate-300,
+.dark .synolic-shell .text-slate-400 {
+  color: var(--text-muted) !important;
+}
+
+.synolic-shell ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.synolic-shell ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.synolic-shell ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 28%, transparent);
+  border-radius: 9999px;
+}
+
+.synolic-shell ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-muted) 48%, transparent);
+}
+
+.synolic-shell .nav-dark-surface {
+  background-color: var(--bg-secondary);
+  color: var(--text-primary);
+  border-color: var(--border);
 }
 
 /* Outlook dashboard layout */

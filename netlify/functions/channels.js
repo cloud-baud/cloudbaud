@@ -12,6 +12,10 @@
 
 import crypto from 'crypto';
 import {
+  listConfiguredGmailMailboxes,
+  resolveGmailCredentials,
+} from './_gmailMailClient.js';
+import {
   listConfiguredHostingerMailboxes,
   resolveMailboxCredentials,
   testHostingerImapSmtp,
@@ -62,6 +66,27 @@ export const CHANNEL_CATALOG = [
           { key: 'api_token', label: 'Hostinger hPanel API token', env: 'HOSTINGER_API_TOKEN', optional: true },
           { key: 'email_password', label: 'Default mailbox password', env: 'HOSTINGER_EMAIL_PASSWORD', optional: true },
           { key: 'mailbox_credentials', label: 'Multi-mailbox password map (JSON)', env: 'HOSTINGER_MAILBOX_CREDENTIALS_JSON', optional: true },
+        ],
+        testable: true,
+      },
+      {
+        key: 'gmail',
+        label: 'Gmail (IMAP / SMTP App Password)',
+        description: 'Connect personal or Workspace Gmail via imap.gmail.com / smtp.gmail.com using a Google App Password.',
+        docsUrl: 'https://support.google.com/accounts/answer/185833',
+        fields: [
+          { key: 'username', label: 'Primary Gmail address', type: 'email', required: true, placeholder: 'you@gmail.com' },
+          { key: 'from_name', label: 'From name', type: 'text', placeholder: 'Your Name' },
+          { key: 'imap_host', label: 'IMAP host', type: 'text', required: true, default: 'imap.gmail.com' },
+          { key: 'imap_port', label: 'IMAP port', type: 'number', default: 993 },
+          { key: 'smtp_host', label: 'SMTP host', type: 'text', required: true, default: 'smtp.gmail.com' },
+          { key: 'smtp_port', label: 'SMTP port', type: 'number', default: 465 },
+          { key: 'smtp_security', label: 'SMTP security', type: 'select', options: ['ssl', 'starttls'], default: 'ssl' },
+          { key: 'mailboxes', label: 'Additional Gmail addresses (comma-separated)', type: 'text', placeholder: 'you@gmail.com' },
+        ],
+        secrets: [
+          { key: 'app_password', label: 'Google App Password', env: 'GMAIL_APP_PASSWORD', optional: true },
+          { key: 'mailbox_credentials', label: 'Multi-mailbox App Password map (JSON)', env: 'GMAIL_MAILBOX_CREDENTIALS_JSON', optional: true },
         ],
         testable: true,
       },
@@ -531,6 +556,49 @@ async function runProviderTest(channelKey, providerKey, config, env) {
       }
 
       return { passed: allPassed, httpStatus, message: parts.join(' · ') };
+    }
+    case 'email.gmail': {
+      const connectorCfg = {
+        ...config,
+        imap_host: config.imap_host || 'imap.gmail.com',
+        imap_port: Number(config.imap_port) || 993,
+        smtp_host: config.smtp_host || 'smtp.gmail.com',
+        smtp_port: Number(config.smtp_port) || 465,
+        smtp_security: config.smtp_security === 'starttls' ? 'starttls' : 'ssl',
+        mailboxes: String(config.mailboxes || '')
+          .split(/[\s,;]+/)
+          .map((x) => x.trim().toLowerCase())
+          .filter((x) => x.includes('@')),
+      };
+      const mbMeta = listConfiguredGmailMailboxes(env, connectorCfg);
+      if (!mbMeta.configured) {
+        return {
+          passed: false,
+          message: 'Set GMAIL_EMAIL_USER and GMAIL_APP_PASSWORD (or GMAIL_MAILBOX_CREDENTIALS_JSON) in server env.',
+        };
+      }
+      try {
+        const creds = resolveGmailCredentials(env, connectorCfg);
+        const probe = await testHostingerImapSmtp(creds);
+        if (probe.imapOk && probe.smtpOk) {
+          return {
+            passed: true,
+            httpStatus: null,
+            message: `Gmail IMAP OK (${probe.folderCount} folders) · SMTP OK (${creds.email})`,
+          };
+        }
+        return {
+          passed: false,
+          httpStatus: null,
+          message: probe.error || 'Gmail IMAP/SMTP test failed.',
+        };
+      } catch (err) {
+        return {
+          passed: false,
+          httpStatus: null,
+          message: err?.message || 'Gmail IMAP/SMTP credential error.',
+        };
+      }
     }
     case 'email.sendgrid': {
       const r = await call('https://api.sendgrid.com/v3/scopes', { headers: { Authorization: `Bearer ${s('SENDGRID_API_KEY')}` } });

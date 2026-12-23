@@ -636,6 +636,7 @@ const WORKSPACE_MEMBER_ALLOWED_L1_KEYS = new Set([
   'hub_engineering',
   'hub_finance',
   'hub_sales',
+  'hub_marketing',
   'hub_operations',
   'hub_settings',
 ]);
@@ -648,7 +649,6 @@ const WORKSPACE_MEMBER_DENIED_NAV_KEYS = new Set([
   'app_taxes',
   'app_accounting',
   'app_investments',
-  'app_sales',
   'app_crm',
   'app_cloudbaud',
   'app_infra',
@@ -660,10 +660,7 @@ const WORKSPACE_MEMBER_DENIED_NAV_KEYS = new Set([
   'app_home_rb',
   'app_home_seattle_tech',
   'app_eng_seattle_tech',
-  'settings_blade_theme',
-  'settings_blade_company',
   'settings_cat_admin',
-  'settings_cat_shell',
   'l3_ops_log_shipments',
   'l3_ops_log_warehousing',
   'l3_ops_log_routing',
@@ -682,13 +679,153 @@ function isDeniedForWorkspaceMember(navKey, slug) {
       (k.startsWith('l4_fin_') && !k.startsWith('l4_fin_inv_') && !k.startsWith('l4_fin_sub_')) ||
       k.startsWith('settings_blade_admin') ||
       k.startsWith('settings_blade_shell') ||
-      k.startsWith('settings_blade_storage') ||
-      k.startsWith('settings_blade_navigation')
+      k.startsWith('settings_blade_storage')
     ) {
       return true;
     }
   }
   return false;
+}
+
+const USER_NAV_PREF_TYPE = 'user_nav_preference';
+const ALLOWED_USER_PREF_FIELDS = ['label', 'hidden', 'rank', 'parent_id', 'level', 'l2_align'];
+
+function userNavPrefSlug(userId, workspaceSlug = null) {
+  const ws = workspaceSlug ? String(workspaceSlug).trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-') : 'global';
+  const uid = String(userId || '').trim().toLowerCase().replace(/[^a-z0-9-]+/g, '');
+  return `user-nav-${uid}-${ws}`;
+}
+
+async function fetchUserNavPrefs(cfg, userId, workspaceSlug = null, appSlug = APP_SLUG) {
+  if (!userId || !cfg?.spokeUrl || !cfg?.spokeKey) return null;
+  const slug = userNavPrefSlug(userId, workspaceSlug);
+  const res = await fetch(
+    `${cfg.spokeUrl}/rest/v1/entities?select=id,slug,data&app_slug=eq.${encodeURIComponent(
+      appSlug
+    )}&entity_type=eq.${encodeURIComponent(USER_NAV_PREF_TYPE)}&slug=eq.${encodeURIComponent(slug)}&limit=1`,
+    { headers: spokeHeaders(cfg.spokeKey, false) }
+  ).catch(() => null);
+  if (!res?.ok) return null;
+  const rows = await res.json().catch(() => []);
+  return rows?.[0] || null;
+}
+
+function sanitizeUserNavOverrides(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const clean = {};
+  for (const [key, val] of Object.entries(raw)) {
+    const cleanKey = String(key || '').trim();
+    if (!cleanKey || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+    const entry = {};
+    for (const field of ALLOWED_USER_PREF_FIELDS) {
+      if (!(field in val)) continue;
+      if (field === 'label' && typeof val.label === 'string' && val.label.trim()) {
+        entry.label = val.label.trim().slice(0, 80);
+      } else if (field === 'hidden' && typeof val.hidden === 'boolean') {
+        entry.hidden = val.hidden;
+      } else if (field === 'rank' && Number.isFinite(Number(val.rank))) {
+        entry.rank = Math.max(0, Math.min(9999, Number(val.rank)));
+      } else if (field === 'parent_id' && (val.parent_id === null || typeof val.parent_id === 'string')) {
+        entry.parent_id = val.parent_id ? String(val.parent_id).trim() : null;
+      } else if (field === 'level' && [1, 2, 3, 4].includes(Number(val.level))) {
+        entry.level = Number(val.level);
+      } else if (field === 'l2_align') {
+        const alignVal = String(val.l2_align || '').trim().toLowerCase();
+        if (alignVal === 'left' || alignVal === 'right') {
+          entry.l2_align = alignVal;
+        }
+      }
+    }
+    if (Object.keys(entry).length > 0) clean[cleanKey] = entry;
+  }
+  return clean;
+}
+
+function applyUserNavPrefs(items, prefRow) {
+  const overrides = prefRow?.data?.overrides;
+  if (!overrides || typeof overrides !== 'object') return items;
+  const merged = items.map((row) => {
+    const d = row.data || {};
+    const key = String(d.nav_key || row.slug || '').trim();
+    const ov = overrides[key] || overrides[row.slug];
+    if (!ov) return row;
+    const nextLevel = ov.level != null ? Number(ov.level) : Number(d.level ?? 1);
+    const levelChanged = nextLevel !== Number(d.level ?? 1);
+    const nextKind = levelChanged
+      ? nextLevel === 1
+        ? 'hub_item'
+        : nextLevel === 2
+          ? 'app_nav_item'
+          : nextLevel === 3
+            ? 'left_nav_item'
+            : 'filter_nav_item'
+      : d.kind;
+    return {
+      ...row,
+      ...(ov.label ? { name: ov.label } : {}),
+      data: {
+        ...d,
+        ...(ov.label ? { label: ov.label } : {}),
+        ...(typeof ov.hidden === 'boolean' ? { user_hidden: ov.hidden } : {}),
+        ...(ov.rank != null ? { rank: Number(ov.rank), sort_order: Number(ov.rank) } : {}),
+        ...('parent_id' in ov ? { parent_id: ov.parent_id } : {}),
+        ...(ov.l2_align ? { l2_align: ov.l2_align } : {}),
+        ...(levelChanged ? { level: nextLevel, kind: nextKind } : {}),
+        has_user_override: true,
+      },
+    };
+  });
+  return sortNavRows(merged);
+}
+
+async function saveUserNavPrefs(cfg, caller, workspaceSlug, rawOverrides, appSlug = APP_SLUG) {
+  const slug = userNavPrefSlug(caller.userId, workspaceSlug);
+  const overrides = sanitizeUserNavOverrides(rawOverrides);
+  const existing = await fetchUserNavPrefs(cfg, caller.userId, workspaceSlug, appSlug);
+  const nextData = {
+    kind: USER_NAV_PREF_TYPE,
+    user_id: caller.userId,
+    user_email: caller.email || null,
+    workspace_slug: workspaceSlug || null,
+    overrides,
+    updated_at: new Date().toISOString(),
+  };
+
+  if (existing?.id) {
+    const res = await fetch(`${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(existing.id)}`, {
+      method: 'PATCH',
+      headers: spokeHeaders(cfg.spokeKey, true),
+      body: JSON.stringify({ data: nextData, is_active: true }),
+    });
+    if (!res.ok) throw new Error(`Failed to update user nav prefs (${res.status}): ${await res.text()}`);
+    await appendSpokeNavEvent(cfg, 'user_nav_preference.updated', caller.email, existing.id, slug, {
+      workspace_slug: workspaceSlug || null,
+      override_count: Object.keys(overrides).length,
+    }, appSlug);
+    return { id: existing.id, slug, overrides };
+  }
+
+  const res = await fetch(`${cfg.spokeUrl}/rest/v1/entities`, {
+    method: 'POST',
+    headers: spokeHeaders(cfg.spokeKey, true),
+    body: JSON.stringify({
+      app_slug: appSlug,
+      entity_type: USER_NAV_PREF_TYPE,
+      slug,
+      name: `Nav Prefs (${caller.email || caller.userId})`,
+      status: 'ACTIVE',
+      is_active: true,
+      data: nextData,
+    }),
+  });
+  if (!res.ok) throw new Error(`Failed to save user nav prefs (${res.status}): ${await res.text()}`);
+  const inserted = await res.json().catch(() => []);
+  const entityId = inserted?.[0]?.id || null;
+  await appendSpokeNavEvent(cfg, 'user_nav_preference.updated', caller.email, entityId, slug, {
+    workspace_slug: workspaceSlug || null,
+    override_count: Object.keys(overrides).length,
+  }, appSlug);
+  return { id: entityId, slug, overrides };
 }
 
 function sanitizeNavItemForNonAdmin(row) {
@@ -708,8 +845,11 @@ function sanitizeNavItemForNonAdmin(row) {
 function filterRowsByRoleAndAncestors(
   sortedRows,
   callerRoles,
-  { l1Allowlist = null, workspaceSlug = null, workspaceMemberMode = false, workspaceName = null, financeDomainOnly = false } = {}
+  { l1Allowlist = null, workspaceSlug = null, workspaceMemberMode = false, workspaceName = null, financeDomainOnly = false, callerEmail = '' } = {}
 ) {
+  const normalizedCallerEmail = String(callerEmail || '').trim().toLowerCase();
+  const isStrictPrimitivesCaller =
+    expandRoleAliases(callerRoles).has('app_admin') && normalizedCallerEmail === 'jish.nath@cloudbaud.com';
   const roleSet = expandRoleAliases(callerRoles);
   const byNavKey = new Map();
   const byId = new Map();
@@ -720,8 +860,9 @@ function filterRowsByRoleAndAncestors(
   }
 
   const visibleIds = new Set();
+  const resolvedById = new Map();
   const visible = [];
-  for (const r of sortedRows) {
+  const eligible = sortedRows.filter((r) => {
     const d = r.data || {};
     const level = Number(d.level ?? 1);
     const navKey = String(d.nav_key || r.slug || '').toLowerCase();
@@ -729,137 +870,167 @@ function filterRowsByRoleAndAncestors(
 
     // Optional workspace-scoped nav item: only visible when matching active workspace
     const itemWs = d.workspace_slug ? String(d.workspace_slug).trim().toLowerCase() : null;
-    if (itemWs && workspaceSlug && itemWs !== workspaceSlug) continue;
+    if (itemWs && workspaceSlug && itemWs !== workspaceSlug) return false;
 
     // Optional workspace-scoped visibility allowlist (e.g. show the 4 bootcamps only inside SC workspaces)
     if (Array.isArray(d.visible_in_workspaces) && d.visible_in_workspaces.length > 0) {
       const allowedWs = d.visible_in_workspaces.map((x) => String(x || '').trim().toLowerCase());
-      if (!workspaceSlug || !allowedWs.includes(workspaceSlug)) continue;
+      if (!workspaceSlug || !allowedWs.includes(workspaceSlug)) return false;
     }
 
     // Optional workspace-scoped exclusions (e.g. hide CloudBaud internal Taxes/Ledger inside SC workspaces)
     if (workspaceSlug && Array.isArray(d.hidden_in_workspaces)) {
       if (d.hidden_in_workspaces.map((x) => String(x || '').trim().toLowerCase()).includes(workspaceSlug)) {
-        continue;
+        return false;
       }
     }
 
     // Optional Home-only nav item: only visible on CloudBaud Home (hidden inside any client/recruiter workspace)
-    if (d.home_only === true && workspaceSlug) continue;
+    if (d.home_only === true && workspaceSlug) return false;
+
+    // Strictly lock Primitives (Core) to app_admin + jish.nath@cloudbaud.com
+    if ((navKey === 'settings_blade_primitives' || slug === 'primitives') && !isStrictPrimitivesCaller) {
+      return false;
+    }
 
     // Strict allowlist / denylist for non-admin workspace members
     if (workspaceMemberMode) {
       if (level === 1 && !WORKSPACE_MEMBER_ALLOWED_L1_KEYS.has(navKey) && !WORKSPACE_MEMBER_ALLOWED_L1_KEYS.has(slug)) {
-        continue;
+        return false;
       }
-      if (isDeniedForWorkspaceMember(navKey, slug)) continue;
+      if (isDeniedForWorkspaceMember(navKey, slug)) return false;
     }
 
     // Direct Finance-only L1 access: strictly expose hub_finance at Level 1 (hide Home, Settings, Engineering, Sales, Ops)
     if (financeDomainOnly && level === 1) {
-      if (navKey !== 'hub_finance' && slug !== 'finance') continue;
+      if (navKey !== 'hub_finance' && slug !== 'finance') return false;
     }
 
     // Optional Hub role_l1_template::<role> policy gate for Level 1 items
     if (level === 1 && l1Allowlist && navKey !== 'hub_home' && navKey !== 'hub_settings') {
-      if (!l1Allowlist.has(navKey) && !l1Allowlist.has(slug)) continue;
+      if (!l1Allowlist.has(navKey) && !l1Allowlist.has(slug)) return false;
     }
 
     const roles = Array.isArray(d.roles) ? d.roles : [];
     const roleMatch = roles.length === 0 || roles.some((role) => roleSet.has(String(role).toLowerCase()));
-    if (!roleMatch) continue;
+    if (!roleMatch) return false;
 
-    const wsParents = d.workspace_parents && typeof d.workspace_parents === 'object' ? d.workspace_parents : null;
-    const effectiveParentRef =
-      workspaceSlug && wsParents && typeof wsParents[workspaceSlug] === 'string' && wsParents[workspaceSlug].trim()
-        ? wsParents[workspaceSlug].trim()
-        : (d.parent_id || r.parent_id || null);
+    return true;
+  });
 
-    let effectiveParentRow = null;
-    if (effectiveParentRef) {
-      effectiveParentRow = byNavKey.get(effectiveParentRef) || byId.get(effectiveParentRef);
-      if (!effectiveParentRow || !visibleIds.has(effectiveParentRow.id)) continue;
-    }
+  // Fixed-point loop so workspace_parents reparenting works even when the target parent
+  // has a higher rank or level than the reparented child (e.g. hub_engineering -> hub_operations).
+  let progressed = true;
+  for (let pass = 0; pass < 6 && progressed; pass += 1) {
+    progressed = false;
+    for (const r of eligible) {
+      if (visibleIds.has(r.id)) continue;
+      const d = r.data || {};
+      const level = Number(d.level ?? 1);
+      const navKey = String(d.nav_key || r.slug || '').toLowerCase();
+      const slug = String(d.slug || r.slug || '').toLowerCase();
 
-    const wsLevels = d.workspace_levels && typeof d.workspace_levels === 'object' ? d.workspace_levels : null;
-    const explicitWsLevel =
-      workspaceSlug && wsLevels && wsLevels[workspaceSlug] !== undefined && Number.isFinite(Number(wsLevels[workspaceSlug]))
-        ? Number(wsLevels[workspaceSlug])
-        : null;
-    const parentResolved = effectiveParentRow
-      ? visible.find((vr) => vr.id === effectiveParentRow.id)
-      : null;
-    const parentResolvedLevel = parentResolved ? Number(parentResolved.data?.level ?? parentResolved.level ?? 1) : null;
-    const reparented = effectiveParentRef && effectiveParentRef !== (d.parent_id || r.parent_id || null);
-    const parentShifted =
-      parentResolved && parentResolvedLevel !== Number(effectiveParentRow.data?.level ?? effectiveParentRow.level ?? 1);
-    const effectiveLevel =
-      explicitWsLevel != null
-        ? explicitWsLevel
-        : reparented || parentShifted
-          ? Math.min(4, Math.max(1, (parentResolvedLevel ?? 0) + 1))
-          : level;
+      const wsParents = d.workspace_parents && typeof d.workspace_parents === 'object' ? d.workspace_parents : null;
+      const effectiveParentRef =
+        workspaceSlug && wsParents && typeof wsParents[workspaceSlug] === 'string' && wsParents[workspaceSlug].trim()
+          ? wsParents[workspaceSlug].trim()
+          : (d.parent_id || r.parent_id || null);
 
-    visibleIds.add(r.id);
-    // Apply optional data-driven workspace_labels / role_labels & workspace_slugs / role_slugs overrides
-    const wsLabels = d.workspace_labels && typeof d.workspace_labels === 'object' ? d.workspace_labels : null;
-    const roleLabels = d.role_labels && typeof d.role_labels === 'object' ? d.role_labels : null;
-    const wsSlugs = d.workspace_slugs && typeof d.workspace_slugs === 'object' ? d.workspace_slugs : null;
-    const roleSlugs = d.role_slugs && typeof d.role_slugs === 'object' ? d.role_slugs : null;
+      let effectiveParentRow = null;
+      if (effectiveParentRef) {
+        effectiveParentRow = byNavKey.get(effectiveParentRef) || byId.get(effectiveParentRef);
+        if (!effectiveParentRow || !visibleIds.has(effectiveParentRow.id)) continue;
+      }
 
-    let displayLabel = null;
-    if (workspaceSlug && wsLabels && typeof wsLabels[workspaceSlug] === 'string' && wsLabels[workspaceSlug].trim()) {
-      displayLabel = wsLabels[workspaceSlug].trim();
-    } else if (roleLabels) {
-      for (const role of callerRoles || []) {
-        const key = String(role || '').trim().toLowerCase();
-        if (key && typeof roleLabels[key] === 'string' && roleLabels[key].trim()) {
-          displayLabel = roleLabels[key].trim();
-          break;
+      const wsLevels = d.workspace_levels && typeof d.workspace_levels === 'object' ? d.workspace_levels : null;
+      const explicitWsLevel =
+        workspaceSlug && wsLevels && wsLevels[workspaceSlug] !== undefined && Number.isFinite(Number(wsLevels[workspaceSlug]))
+          ? Number(wsLevels[workspaceSlug])
+          : null;
+      const parentResolved = effectiveParentRow ? resolvedById.get(effectiveParentRow.id) : null;
+      const parentResolvedLevel = parentResolved ? Number(parentResolved.data?.level ?? parentResolved.level ?? 1) : null;
+      const reparented = effectiveParentRef && effectiveParentRef !== (d.parent_id || r.parent_id || null);
+      const parentShifted =
+        parentResolved && parentResolvedLevel !== Number(effectiveParentRow.data?.level ?? effectiveParentRow.level ?? 1);
+      const effectiveLevel =
+        explicitWsLevel != null
+          ? explicitWsLevel
+          : reparented || parentShifted
+            ? Math.min(4, Math.max(1, (parentResolvedLevel ?? 0) + 1))
+            : level;
+
+      visibleIds.add(r.id);
+      progressed = true;
+      // Apply optional data-driven workspace_labels / role_labels & workspace_slugs / role_slugs overrides
+      const wsLabels = d.workspace_labels && typeof d.workspace_labels === 'object' ? d.workspace_labels : null;
+      const roleLabels = d.role_labels && typeof d.role_labels === 'object' ? d.role_labels : null;
+      const wsSlugs = d.workspace_slugs && typeof d.workspace_slugs === 'object' ? d.workspace_slugs : null;
+      const roleSlugs = d.role_slugs && typeof d.role_slugs === 'object' ? d.role_slugs : null;
+
+      let displayLabel = null;
+      if (workspaceSlug && wsLabels && typeof wsLabels[workspaceSlug] === 'string' && wsLabels[workspaceSlug].trim()) {
+        displayLabel = wsLabels[workspaceSlug].trim();
+      } else if (roleLabels) {
+        for (const role of callerRoles || []) {
+          const key = String(role || '').trim().toLowerCase();
+          if (key && typeof roleLabels[key] === 'string' && roleLabels[key].trim()) {
+            displayLabel = roleLabels[key].trim();
+            break;
+          }
         }
       }
-    }
-    if (workspaceMemberMode && (navKey === 'app_home_portal' || slug === 'app_home_portal')) {
-      displayLabel = workspaceName || 'Workspace Home';
-    }
+      if (workspaceMemberMode && (navKey === 'app_home_portal' || slug === 'app_home_portal')) {
+        displayLabel = workspaceName || 'Workspace Home';
+      }
 
-    let displaySlug = null;
-    if (workspaceSlug && wsSlugs && typeof wsSlugs[workspaceSlug] === 'string' && wsSlugs[workspaceSlug].trim()) {
-      displaySlug = wsSlugs[workspaceSlug].trim();
-    } else if (roleSlugs) {
-      for (const role of callerRoles || []) {
-        const key = String(role || '').trim().toLowerCase();
-        if (key && typeof roleSlugs[key] === 'string' && roleSlugs[key].trim()) {
-          displaySlug = roleSlugs[key].trim();
-          break;
+      let displaySlug = null;
+      if (workspaceSlug && wsSlugs && typeof wsSlugs[workspaceSlug] === 'string' && wsSlugs[workspaceSlug].trim()) {
+        displaySlug = wsSlugs[workspaceSlug].trim();
+      } else if (roleSlugs) {
+        for (const role of callerRoles || []) {
+          const key = String(role || '').trim().toLowerCase();
+          if (key && typeof roleSlugs[key] === 'string' && roleSlugs[key].trim()) {
+            displaySlug = roleSlugs[key].trim();
+            break;
+          }
         }
       }
-    }
 
-    const levelChanged = effectiveLevel !== level;
-    if (displayLabel || displaySlug || reparented || levelChanged) {
-      const nextData = {
-        ...d,
-        ...(displayLabel ? { label: displayLabel } : {}),
-        ...(displaySlug ? { slug: displaySlug } : {}),
-        ...(reparented ? { parent_id: effectiveParentRef } : {}),
-        ...(levelChanged ? { level: effectiveLevel } : {}),
-      };
-      // If landing_page starts with the old segment (e.g. /engineering/...), rewrite it to the friendly slug
-      if (displaySlug && typeof d.landing_page === 'string' && d.slug) {
-        const oldSeg = String(d.slug).replace(/^\/+|\/+$/g, '');
-        if (oldSeg) {
-          nextData.landing_page = d.landing_page.replace(new RegExp(`^/${oldSeg}(?=/|$)`), `/${displaySlug}`);
+      const levelChanged = effectiveLevel !== level;
+      let resolvedRow = r;
+      if (displayLabel || displaySlug || reparented || levelChanged) {
+        const nextKind = levelChanged
+          ? effectiveLevel === 1
+            ? 'hub_item'
+            : effectiveLevel === 2
+              ? 'app_nav_item'
+              : effectiveLevel === 3
+                ? 'left_nav_item'
+                : 'filter_nav_item'
+          : d.kind;
+        const nextData = {
+          ...d,
+          ...(displayLabel ? { label: displayLabel } : {}),
+          ...(displaySlug ? { slug: displaySlug } : {}),
+          ...(reparented ? { parent_id: effectiveParentRef } : {}),
+          ...(levelChanged ? { level: effectiveLevel, kind: nextKind } : {}),
+        };
+        // If landing_page starts with the old segment (e.g. /engineering/...), rewrite it to the friendly slug
+        if (displaySlug && typeof d.landing_page === 'string' && d.slug) {
+          const oldSeg = String(d.slug).replace(/^\/+|\/+$/g, '');
+          if (oldSeg) {
+            nextData.landing_page = d.landing_page.replace(new RegExp(`^/${oldSeg}(?=/|$)`), `/${displaySlug}`);
+          }
         }
+        resolvedRow = {
+          ...r,
+          ...(displayLabel ? { name: displayLabel } : {}),
+          ...(displaySlug ? { slug: displaySlug } : {}),
+          data: nextData,
+        };
       }
-      visible.push({
-        ...r,
-        ...(displayLabel ? { name: displayLabel } : {}),
-        ...(displaySlug ? { slug: displaySlug } : {}),
-        data: nextData,
-      });
-    } else {
-      visible.push(r);
+      resolvedById.set(r.id, resolvedRow);
+      visible.push(resolvedRow);
     }
   }
 
@@ -1212,8 +1383,18 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
           workspaceMemberMode,
           workspaceName: workspaceConfig?.name || null,
           financeDomainOnly,
+          callerEmail: isViewAsWorkspaceMember ? '' : caller.email,
         });
-    const items = isAdmin && !isViewAsWorkspaceMember ? rawItems : rawItems.map(sanitizeNavItemForNonAdmin);
+    const sanitizedBase = isAdmin && !isViewAsWorkspaceMember ? rawItems : rawItems.map(sanitizeNavItemForNonAdmin);
+    const shouldApplyUserPrefs = !includeAll && !isViewAsWorkspaceMember && Boolean(caller.userId);
+    const userPrefRow = shouldApplyUserPrefs
+      ? await fetchUserNavPrefs(cfg, caller.userId, activeWorkspace || null, navAppSlug || APP_SLUG)
+      : null;
+    const includeHidden =
+      parsedUrl.searchParams.get('includeUserHidden') === '1' ||
+      parsedUrl.searchParams.get('includeUserHidden') === 'true';
+    const mergedItems = userPrefRow ? applyUserNavPrefs(sanitizedBase, userPrefRow) : sanitizedBase;
+    const items = includeHidden ? mergedItems : mergedItems.filter((r) => !r?.data?.user_hidden);
 
     return {
       status: 200,
@@ -1239,10 +1420,63 @@ export async function handleNavRequest({ method, url, headers, body, env = proce
         includeAll,
         count: items.length,
         items,
+        userNavPrefs: {
+          scope: activeWorkspace || 'global',
+          overrides: userPrefRow?.data?.overrides || {},
+          hasOverrides: Boolean(
+            userPrefRow?.data?.overrides && Object.keys(userPrefRow.data.overrides).length > 0
+          ),
+        },
         topbarScreen,
         mobileShellScreen,
         tier2L2Screen,
         screens,
+      },
+    };
+  }
+
+  // Per-user Navigation Builder preferences (Policy: nav.user_navigation_builder).
+  // Every authenticated user may customize/reset ONLY their own navigation overrides.
+  const bodyAction = String(body?.action || '').trim().toLowerCase();
+  if (
+    (upperMethod === 'POST' || upperMethod === 'PATCH' || upperMethod === 'PUT') &&
+    (bodyAction === 'save_user_prefs' || bodyAction === 'reset_user_prefs')
+  ) {
+    const realRoleSet = expandRoleAliases(caller.roles);
+    if (realRoleSet.has('sys_admin') && !realRoleSet.has('app_admin')) {
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          code: 'break_glass_boundary',
+          error: 'sys_admin break-glass identity cannot modify personal navigation preferences.',
+        },
+      };
+    }
+    const viewAsHeaderRole = String(getHeader(headers, 'x-synolic-view-as-role') || '').trim().toLowerCase();
+    if (viewAsHeaderRole && viewAsHeaderRole !== 'app_admin' && viewAsHeaderRole !== 'app_owner') {
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          code: 'read_only_view_as',
+          error: 'Navigation preferences are read-only during View As preview.',
+        },
+      };
+    }
+    const prefWs = body?.workspace_slug ? String(body.workspace_slug).trim().toLowerCase() : null;
+    if (prefWs && !SLUG_RE.test(prefWs)) {
+      return { status: 400, body: { ok: false, error: 'Invalid workspace_slug.' } };
+    }
+    const nextOverrides = bodyAction === 'reset_user_prefs' ? {} : (body?.overrides || {});
+    const saved = await saveUserNavPrefs(cfg, caller, prefWs, nextOverrides, APP_SLUG);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        action: bodyAction,
+        scope: prefWs || 'global',
+        overrides: saved.overrides,
       },
     };
   }

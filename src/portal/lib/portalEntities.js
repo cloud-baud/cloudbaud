@@ -32,7 +32,11 @@ const byIndustryOrder = (a, b) => {
 const INDUSTRY_SLUG_ALIASES = {
   technology: 'it',
   'financial-services': 'finance',
-  retail: 'ecommerce',
+  govt: 'public-sector',
+  government: 'public-sector',
+  health: 'healthcare',
+  nonprofit: 'non-profit',
+  realestate: 'real-estate',
 };
 
 export async function listIndustries() {

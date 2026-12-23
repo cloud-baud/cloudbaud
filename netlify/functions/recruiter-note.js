@@ -4,11 +4,23 @@ import { getStore } from '@netlify/blobs';
 import crypto from 'crypto';
 import { loadActiveThemeConfig, resolveEmailTheme } from './_emailTheme.js';
 import { sendTransactionalHostingerEmail } from './_hostingerMailClient.js';
+import { DEFAULT_OWNER_EMAIL, jobApplicationExists, resolveWorkspaceOwner } from './_workspaceOwner.js';
 
 const RESEND_API = 'https://api.resend.com/emails';
-const NOTIFY_TO = 'jish.nath@cloudbaud.com';
 const FROM_ADDR = 'CloudBaud Recruiter Workspace <team@cloudbaud.com>';
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+// A custom path also disables the default /.netlify/functions/recruiter-note URL,
+// so the rate limit cannot be bypassed.
+export const config = {
+  path: '/api/recruiter-note',
+  rateLimit: {
+    windowLimit: 5,
+    windowSize: 60,
+    aggregateBy: ['ip', 'domain'],
+  },
+};
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -42,7 +54,8 @@ export default async (req) => {
     return jsonResponse({ ok: true, id: 'ignored' }, 200);
   }
 
-  const roleSlug = String(payload.roleSlug || '').trim().toLowerCase().slice(0, 80);
+  const rawRoleSlug = String(payload.roleSlug || '').trim().slice(0, 80);
+  const roleSlug = rawRoleSlug.toLowerCase();
   if (!roleSlug || !SLUG_RE.test(roleSlug)) {
     return jsonResponse({ ok: false, error: 'Valid roleSlug workspace identifier is required.' }, 400);
   }
@@ -53,14 +66,32 @@ export default async (req) => {
   const topic = String(payload.topic || 'General Question').trim().slice(0, 100);
   const preferredTime = String(payload.preferredTime || '').trim().slice(0, 200);
   const message = String(payload.message || '').trim().slice(0, 4000);
-  const rawOwnerEmail = String(payload.ownerEmail || '').trim().toLowerCase().slice(0, 160);
-  const notifyTo = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawOwnerEmail) ? rawOwnerEmail : NOTIFY_TO;
 
   if (!name || !email || (!message && !preferredTime)) {
     return jsonResponse(
       { ok: false, error: 'Please provide your name, email, and a note or preferred call time.' },
       400
     );
+  }
+
+  const appSlug = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
+  const appDomain = String(process.env.APP_DOMAIN || process.env.VITE_APP_DOMAIN || 'cloudbaud.com').trim().toLowerCase();
+  const spokeUrl = String(process.env.CLOUDBAUD_SUPABASE_SPOKE_URL || '').trim().replace(/\/$/, '');
+  const spokeKey = String(process.env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY || '').trim();
+
+  // The recipient is resolved server-side; any address in the payload is ignored.
+  let notifyTo = DEFAULT_OWNER_EMAIL;
+  try {
+    if (!spokeUrl || !spokeKey) throw new Error('Spoke database is not configured.');
+    const cfg = { spokeUrl, spokeKey };
+    if (!(await jobApplicationExists(cfg, appSlug, [roleSlug, rawRoleSlug]))) {
+      return jsonResponse({ ok: false, error: 'Recruiter workspace was not found.' }, 404);
+    }
+    const { ownerEmail } = await resolveWorkspaceOwner(cfg, appSlug, roleSlug);
+    if (EMAIL_RE.test(ownerEmail)) notifyTo = ownerEmail;
+  } catch (err) {
+    console.warn('recruiter-note workspace lookup failed:', err?.message || err);
+    return jsonResponse({ ok: false, error: 'Could not send your note right now. Please try again shortly.' }, 503);
   }
 
   const id = `rn_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
@@ -90,10 +121,6 @@ export default async (req) => {
 
   let emailed = false;
   const resendKey = String(process.env.RESEND_API_KEY || '').trim();
-  const appSlug = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
-  const appDomain = String(process.env.APP_DOMAIN || process.env.VITE_APP_DOMAIN || 'cloudbaud.com').trim().toLowerCase();
-  const spokeUrl = String(process.env.CLOUDBAUD_SUPABASE_SPOKE_URL || '').trim().replace(/\/$/, '');
-  const spokeKey = String(process.env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY || '').trim();
   const activeThemeConfig = await loadActiveThemeConfig({ spokeUrl, spokeKey }, appSlug);
   const emailTheme = resolveEmailTheme(activeThemeConfig, { appDomain, appSlug });
   const headingColor = escapeHtml(emailTheme.headingAccentHex);

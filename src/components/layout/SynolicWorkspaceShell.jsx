@@ -107,6 +107,7 @@ import {
   readEntities,
   readNavContext,
   reorderNavItems,
+  saveUserNavPrefs,
 } from '@/shared/lib/synolicPrimitives';
 import { buildBacklogEpicCatalog } from '@/shared/lib/backlogEpics';
 import OllamaChatPanel from '@/workspace/collaboration/OllamaChatPanel';
@@ -745,6 +746,7 @@ export default function SynolicWorkspaceShell() {
   const [navLoading, setNavLoading] = useState(true);
   const [navAccessDenied, setNavAccessDenied] = useState(null);
   const dragMetaRef = useRef(null);
+  const userNavOverridesRef = useRef({});
   const [draggingNavId, setDraggingNavId] = useState(null);
   const [dropTargetNav, setDropTargetNav] = useState(null);
   const l2HeaderRef = useRef(null);
@@ -939,6 +941,71 @@ export default function SynolicWorkspaceShell() {
     window.addEventListener('synolic:profile_updated', onProfileUpdated);
     return () => window.removeEventListener('synolic:profile_updated', onProfileUpdated);
   }, []);
+
+  const [viewAsProfile, setViewAsProfile] = useState(null);
+  useEffect(() => {
+    const isImpersonating = Boolean(viewAs?.role);
+    const targetEmail = String(viewAs?.personEmail || '').trim().toLowerCase();
+    if (!isImpersonating || !targetEmail) {
+      setViewAsProfile(null);
+      return undefined;
+    }
+    let active = true;
+    setViewAsProfile({
+      avatar_url: null,
+      full_name: viewAs?.personName || null,
+      nickname: null,
+      pronouns: null,
+      email: viewAs?.personEmail || null,
+    });
+    listSpokeEntities('profile', { limit: 50 })
+      .then((rows) => {
+        if (!active) return;
+        const match = Array.isArray(rows)
+          ? rows.find((r) => String(r?.email || '').trim().toLowerCase() === targetEmail)
+          : null;
+        if (match?.avatar_url) {
+          setViewAsProfile({
+            avatar_url: match.avatar_url,
+            full_name: match.full_name || viewAs?.personName || null,
+            nickname: match.nickname || null,
+            pronouns: match.pronouns || null,
+            email: match.email || viewAs?.personEmail || null,
+          });
+          return;
+        }
+        return listSpokeEntities('contact', { limit: 100 }).then((cRows) => {
+          if (!active || !Array.isArray(cRows)) return;
+          const cMatch = cRows.find(
+            (r) => String(r?.email || '').trim().toLowerCase() === targetEmail
+          );
+          if (cMatch) {
+            setViewAsProfile({
+              avatar_url: cMatch.avatar_url || null,
+              full_name: match?.full_name || cMatch.full_name || cMatch.name || viewAs?.personName || null,
+              nickname: match?.nickname || null,
+              pronouns: match?.pronouns || null,
+              email: cMatch.email || viewAs?.personEmail || null,
+            });
+          }
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [viewAs?.role, viewAs?.personEmail, viewAs?.personName]);
+
+  const isViewAsPreview = Boolean(viewAs?.role);
+  const displayedAvatarUrl = isViewAsPreview ? viewAsProfile?.avatar_url || null : liveProfile.avatar_url;
+  const displayedFullName = isViewAsPreview
+    ? viewAsProfile?.full_name || viewAs?.personName || viewAs?.personEmail || viewAs?.role
+    : liveProfile.full_name || user?.user_metadata?.full_name || user?.full_name || branding.name;
+  const displayedNickname = isViewAsPreview ? viewAsProfile?.nickname || null : liveProfile.nickname;
+  const displayedPronouns = isViewAsPreview ? viewAsProfile?.pronouns || null : liveProfile.pronouns;
+  const displayedEmail = isViewAsPreview
+    ? viewAsProfile?.email || viewAs?.personEmail || `Viewing as ${viewAs?.role}`
+    : user?.email || 'Not signed in';
   const [searchQuery, setSearchQuery] = useState('');
   const [searchBoxSpec, setSearchBoxSpec] = useState(() => {
     if (typeof window !== 'undefined') {
@@ -1348,6 +1415,11 @@ export default function SynolicWorkspaceShell() {
           );
         } catch {}
       }
+      if (navCtx.userNavPrefs?.overrides && typeof navCtx.userNavPrefs.overrides === 'object') {
+        userNavOverridesRef.current = { ...navCtx.userNavPrefs.overrides };
+      } else {
+        userNavOverridesRef.current = {};
+      }
       if (navCtx.tier2L2Screen) {
         setTier2L2Spec(extractTier2L2BarSpec(navCtx.tier2L2Screen));
         try {
@@ -1471,28 +1543,16 @@ export default function SynolicWorkspaceShell() {
   );
 
   const l1Items = useMemo(
-    () => appNavItems.filter((n) => n.level === 1 || n.kind === 'hub_item'),
+    () => appNavItems.filter((n) => Number(n.level) === 1 || (n.level == null && n.kind === 'hub_item')),
     [appNavItems]
   );
-  const showHomeInTopbarL1 = useMemo(() => {
-    const roles = viewAs?.role
-      ? [String(viewAs.role).trim().toLowerCase()]
-      : navUserRoles.length > 0
-        ? navUserRoles.map((r) => String(r || '').trim().toLowerCase())
-        : Array.isArray(user?.roles)
-          ? user.roles.map((r) => String(r || '').trim().toLowerCase())
-          : [];
-    if (roles.some((r) => ADMIN_ROLES.has(r))) return false;
-    if (roles.length > 0) return roles.some((r) => shouldShowHomeInL1Tabs(r));
-    return Boolean(activeWorkspaceSlug && !isApplyRoute);
-  }, [viewAs?.role, navUserRoles, user?.roles, activeWorkspaceSlug, isApplyRoute]);
-  // Policy: nav.home_root_menu_governance & settings.shell_housing — Settings (hub_settings) is excluded from Tier 1 topbar tabs; Home (hub_home) is shown as leading L1 tab for non-admin personas.
+  // Home is always accessible behind the Logo + Sitename brand link in Tier 1; exclude Settings (hub_settings) and Home (hub_home) from Tier 1 topbar tabs.
   const topbarL1Items = useMemo(
-    () => l1Items.filter((n) => !isSettingsMenuNode(n) && (showHomeInTopbarL1 || !isHomeRootNode(n))),
-    [l1Items, showHomeInTopbarL1]
+    () => l1Items.filter((n) => !isSettingsMenuNode(n) && !isHomeRootNode(n)),
+    [l1Items]
   );
   const l2All = useMemo(
-    () => appNavItems.filter((n) => n.level === 2 || n.kind === 'app_nav_item'),
+    () => appNavItems.filter((n) => Number(n.level) === 2 || (n.level == null && n.kind === 'app_nav_item')),
     [appNavItems]
   );
   const l3All = useMemo(
@@ -1806,7 +1866,15 @@ export default function SynolicWorkspaceShell() {
     }
     const roleSource = navRealRoles.length > 0 ? navRealRoles : navUserRoles;
     const allowedSet = new Set(tier2L2Spec.allowedRoles);
-    return roleSource.some((r) => allowedSet.has(String(r || '').toLowerCase()));
+    if (roleSource.some((r) => allowedSet.has(String(r || '').toLowerCase()))) {
+      return true;
+    }
+    // Policy: nav.user_navigation_builder — authenticated non-admin users may drag L2 tabs
+    // to customize their own personal layout (saved to user_nav_preference, never shared nav).
+    const isBreakGlassSysAdmin =
+      roleSource.some((r) => String(r || '').toLowerCase() === 'sys_admin') &&
+      !roleSource.some((r) => String(r || '').toLowerCase() === 'app_admin');
+    return !isBreakGlassSysAdmin && !viewAs?.role;
   }, [
     user,
     tier2L2Spec,
@@ -1815,6 +1883,7 @@ export default function SynolicWorkspaceShell() {
     navMeta.navAppSlug,
     navRealRoles,
     navUserRoles,
+    viewAs?.role,
   ]);
 
   const canReorderDesktopHtmlDrag = useMemo(() => {
@@ -1843,14 +1912,36 @@ export default function SynolicWorkspaceShell() {
 
       try {
         const hasPinned = updates.some((u) => String(u.id).startsWith('pinned:'));
-        await reorderNavItems({
-          level,
-          parent_id: parentId ?? null,
-          items: updates,
-          notify: hasPinned ? true : 'external',
-          workspaceSlug: activeWorkspaceSlug,
-          appSlug: navMeta.navMode === 'isolated' ? navMeta.navAppSlug : null,
-        });
+        if (canReorderNav) {
+          await reorderNavItems({
+            level,
+            parent_id: parentId ?? null,
+            items: updates,
+            notify: hasPinned ? true : 'external',
+            workspaceSlug: activeWorkspaceSlug,
+            appSlug: navMeta.navMode === 'isolated' ? navMeta.navAppSlug : null,
+          });
+        } else {
+          // Non-admin personal L2 drag reordering (Policy: nav.user_navigation_builder)
+          const nextOverrides = { ...(userNavOverridesRef.current || {}) };
+          for (const u of updates) {
+            if (String(u.id).startsWith('pinned:')) continue;
+            const match = snapshot.find((item) => String(item.id) === String(u.id));
+            const overrideKey = String(match?.nav_key || match?.slug || u.id || '').trim();
+            if (!overrideKey) continue;
+            nextOverrides[overrideKey] = {
+              ...(nextOverrides[overrideKey] || {}),
+              ...(Number.isFinite(Number(u.rank)) ? { rank: Number(u.rank) } : {}),
+              ...(u.l2_align === 'left' || u.l2_align === 'right' ? { l2_align: u.l2_align } : {}),
+            };
+          }
+          const saved = await saveUserNavPrefs({
+            workspaceSlug: activeWorkspaceSlug,
+            overrides: nextOverrides,
+            notify: hasPinned ? true : 'external',
+          });
+          userNavOverridesRef.current = saved?.overrides || nextOverrides;
+        }
         setLastSyncedLabel(formatTimeWithZone());
       } catch (err) {
         navItemsRef.current = snapshot;
@@ -1858,7 +1949,7 @@ export default function SynolicWorkspaceShell() {
         toast.error(err?.message || 'Failed to reorder menu items.');
       }
     },
-    [activeWorkspaceSlug, navMeta.navMode, navMeta.navAppSlug]
+    [activeWorkspaceSlug, canReorderNav, navMeta.navMode, navMeta.navAppSlug]
   );
 
   const handleNavGroupReorder = useCallback(
@@ -3955,6 +4046,7 @@ export default function SynolicWorkspaceShell() {
   return (
     <div
       data-presentation-mode={presentationMode ? 'true' : 'false'}
+      data-workspace={activeWorkspaceSlug ? String(activeWorkspaceSlug).toLowerCase() : ''}
       className="synolic-shell h-dvh w-full overflow-hidden flex flex-col"
       style={{
         background: 'var(--bg-primary)',
@@ -4073,29 +4165,35 @@ export default function SynolicWorkspaceShell() {
             to={
               viewAs?.role === 'recruiter' || (!user && location.pathname.startsWith('/apply'))
                 ? `/apply/${viewAs?.workspace || 'wtw-ai-architect'}`
-                : !isAdminCaller && isFinanceDomainCaller && !activeWorkspaceSlug
-                  ? '/collaboration/finance'
-                  : !isAdminCaller && (activeWorkspaceSlug || assignedWorkspaceSlug)
-                    ? `/collaboration/${activeWorkspaceSlug || assignedWorkspaceSlug}`
-                    : '/collaboration'
+                : activeWorkspaceSlug
+                  ? `/collaboration/${activeWorkspaceSlug}`
+                  : !isAdminCaller && isFinanceDomainCaller
+                    ? '/collaboration/finance'
+                    : !isAdminCaller && assignedWorkspaceSlug
+                      ? `/collaboration/${assignedWorkspaceSlug}`
+                      : '/collaboration'
             }
             title={
               viewAs?.role === 'recruiter'
                 ? 'Candidate Workspace'
-                : !isAdminCaller && isFinanceDomainCaller && !activeWorkspaceSlug
-                  ? 'Finance'
-                  : !isAdminCaller && (activeWorkspaceSlug || assignedWorkspaceSlug)
-                    ? activeWorkspaceName || activeWorkspaceSlug || assignedWorkspaceSlug
-                    : 'Go to Home'
+                : activeWorkspaceSlug
+                  ? `${activeWorkspaceName || activeWorkspaceSlug} — Home`
+                  : !isAdminCaller && isFinanceDomainCaller
+                    ? 'Finance Home'
+                    : !isAdminCaller && assignedWorkspaceSlug
+                      ? `${assignedWorkspaceSlug} — Home`
+                      : 'Go to Home'
             }
             aria-label={
               viewAs?.role === 'recruiter'
                 ? 'Candidate Workspace'
-                : !isAdminCaller && isFinanceDomainCaller && !activeWorkspaceSlug
-                  ? 'Finance'
-                  : !isAdminCaller && (activeWorkspaceSlug || assignedWorkspaceSlug)
-                    ? activeWorkspaceName || activeWorkspaceSlug || assignedWorkspaceSlug
-                    : 'Go to Home'
+                : activeWorkspaceSlug
+                  ? `${activeWorkspaceName || activeWorkspaceSlug} — Home`
+                  : !isAdminCaller && isFinanceDomainCaller
+                    ? 'Finance Home'
+                    : !isAdminCaller && assignedWorkspaceSlug
+                      ? `${assignedWorkspaceSlug} — Home`
+                      : 'Go to Home'
             }
             className="flex items-center gap-2 shrink-0 min-w-0 hover:opacity-80 active:opacity-70 transition-opacity group text-left"
           >
@@ -4107,6 +4205,8 @@ export default function SynolicWorkspaceShell() {
                 style={{
                   width: isCompactViewport ? `${activeMobileHeights.logoSizePx}px` : 'var(--logo-size, 40px)',
                   height: isCompactViewport ? `${activeMobileHeights.logoSizePx}px` : 'var(--logo-size, 40px)',
+                  maxWidth: isCompactViewport ? undefined : 'calc(var(--tier1-height, 59px) - 12px)',
+                  maxHeight: isCompactViewport ? undefined : 'calc(var(--tier1-height, 59px) - 12px)',
                 }}
               />
             ) : (
@@ -4115,6 +4215,14 @@ export default function SynolicWorkspaceShell() {
                 useConfiguredSize={!isCompactViewport}
                 sizePx={isCompactViewport ? activeMobileHeights.logoSizePx : undefined}
                 className="rounded shrink-0 object-contain"
+                style={
+                  isCompactViewport
+                    ? undefined
+                    : {
+                        maxWidth: 'calc(var(--tier1-height, 59px) - 12px)',
+                        maxHeight: 'calc(var(--tier1-height, 59px) - 12px)',
+                      }
+                }
               />
             )}
             <span
@@ -4315,20 +4423,28 @@ export default function SynolicWorkspaceShell() {
                 borderColor: 'var(--border-topbar-strong, #334155)',
               }}
               title={
-                user?.email
-                  ? `${user.email} (${navUserRoles[0] || 'member'})`
-                  : 'User Account'
+                isViewAsPreview
+                  ? `Viewing as ${displayedFullName}${displayedEmail ? ` (${displayedEmail})` : ''}`
+                  : user?.email
+                    ? `${user.email} (${navUserRoles[0] || 'member'})`
+                    : 'User Account'
               }
               aria-label="Open avatar menu"
             >
-              {liveProfile.avatar_url ? (
+              {displayedAvatarUrl ? (
                 <img
-                  src={liveProfile.avatar_url}
-                  alt="User avatar"
+                  src={displayedAvatarUrl}
+                  alt={displayedFullName || 'User avatar'}
                   className="h-full w-full object-cover"
                 />
               ) : (
-                getInitials(liveProfile.full_name ? { ...user, user_metadata: { ...user?.user_metadata, full_name: liveProfile.full_name } } : user)
+                getInitials(
+                  isViewAsPreview
+                    ? { email: displayedEmail, user_metadata: { full_name: displayedFullName } }
+                    : liveProfile.full_name
+                      ? { ...user, user_metadata: { ...user?.user_metadata, full_name: liveProfile.full_name } }
+                      : user
+                )
               )}
             </button>
 
@@ -4350,16 +4466,16 @@ export default function SynolicWorkspaceShell() {
                   }}
                 >
                   <p className="font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                    {liveProfile.full_name || user?.user_metadata?.full_name || user?.full_name || branding.name}
+                    {displayedFullName}
                   </p>
-                  {(liveProfile.nickname || liveProfile.pronouns) && (
+                  {(displayedNickname || displayedPronouns) && (
                     <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
-                      {liveProfile.nickname && (
+                      {displayedNickname && (
                         <span className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-                          “{liveProfile.nickname}”
+                          “{displayedNickname}”
                         </span>
                       )}
-                      {liveProfile.pronouns && (
+                      {displayedPronouns && (
                         <span
                           className="inline-flex items-center px-1.5 py-0.5 rounded-full font-medium"
                           style={{
@@ -4368,7 +4484,7 @@ export default function SynolicWorkspaceShell() {
                             color: 'var(--accent)',
                           }}
                         >
-                          {liveProfile.pronouns}
+                          {displayedPronouns}
                         </span>
                       )}
                     </div>
@@ -4378,7 +4494,7 @@ export default function SynolicWorkspaceShell() {
                       className="font-mono truncate min-w-0"
                       style={{ color: 'var(--text-muted)' }}
                     >
-                      {user?.email || 'Not signed in'}
+                      {displayedEmail}
                     </p>
                     {navUserRoles[0] && (
                       <span
@@ -4517,15 +4633,16 @@ export default function SynolicWorkspaceShell() {
       {!presentationMode && showTier2Header && (
         <header
           ref={l2HeaderRef}
-          className="synolic-shell-header shrink-0 border-b flex items-center gap-2 px-2.5 sm:px-3 relative z-30 transition-colors"
+          className="synolic-shell-header synolic-tier2-bar shrink-0 border-b flex items-center gap-2 px-2.5 sm:px-3 relative z-30 transition-colors"
           style={{
             height: isCompactViewport
               ? `${activeMobileHeights.tier2HeightPx}px`
               : tier2L2Spec.heightPx
                 ? `${tier2L2Spec.heightPx}px`
                 : 'var(--tier2-height, 40px)',
-            background: 'var(--bg-surface)',
-            borderColor: 'rgb(var(--tw-border))',
+            background: 'var(--bg-l2, var(--bg-surface))',
+            borderColor: 'var(--border-l2, rgb(var(--tw-border)))',
+            color: 'var(--text-l2, var(--text-primary))',
           }}
         >
           {showMobileFilterButton && (
@@ -4872,7 +4989,7 @@ export default function SynolicWorkspaceShell() {
           {tier2L2Spec.showDropIndicator && l2PointerDrag?.indicatorX != null && (
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute z-[60]"
+              className="pointer-events-none absolute z-60"
               style={{
                 top: `${tier2L2Spec.indicatorInsetYPx}px`,
                 bottom: `${tier2L2Spec.indicatorInsetYPx}px`,
@@ -4886,7 +5003,7 @@ export default function SynolicWorkspaceShell() {
           {tier2L2Spec.showDragGhost && l2PointerDrag && (
             <div
               aria-hidden="true"
-              className="pointer-events-none fixed z-[100] shadow-md rounded-md px-3 py-1 flex items-center gap-1.5 font-medium whitespace-nowrap"
+              className="pointer-events-none fixed z-100 shadow-md rounded-md px-3 py-1 flex items-center gap-1.5 font-medium whitespace-nowrap"
               style={{
                 left: `${l2PointerDrag.clientX - l2PointerDrag.grabOffsetX}px`,
                 top: `${l2PointerDrag.pillTop}px`,
@@ -5102,7 +5219,7 @@ export default function SynolicWorkspaceShell() {
             )
               ? 'overflow-hidden'
               : 'overflow-auto'
-          } rounded-none border-0 pb-[var(--mobile-bottom-bar-height,0px)] lg:pb-0 ${
+          } rounded-none border-0 pb-(--mobile-bottom-bar-height,0px) lg:pb-0 ${
             resizingPane ? 'pointer-events-none select-none' : ''
           }`}
           style={{ background: 'var(--bg-primary)' }}
@@ -5273,7 +5390,7 @@ export default function SynolicWorkspaceShell() {
       {/* MOBILE / TABLET SLIDE-OVER DRAWERS */}
       {isCompactViewport && !navAccessDenied && mobileNavOpen && (
         <div
-          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px] flex"
+          className="fixed inset-0 z-60 bg-black/50 backdrop-blur-[1px] flex"
           onClick={() => setMobileNavOpen(false)}
         >
           <aside
@@ -5310,7 +5427,7 @@ export default function SynolicWorkspaceShell() {
 
       {isCompactViewport && !navAccessDenied && mobileFilterOpen && (
         <div
-          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px] flex"
+          className="fixed inset-0 z-60 bg-black/50 backdrop-blur-[1px] flex"
           onClick={() => setMobileFilterOpen(false)}
         >
           <aside
@@ -5348,7 +5465,7 @@ export default function SynolicWorkspaceShell() {
 
       {isCompactViewport && !navAccessDenied && rightOpen && (
         <div
-          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px] flex justify-end"
+          className="fixed inset-0 z-60 bg-black/50 backdrop-blur-[1px] flex justify-end"
           onClick={() => setRightOpen(false)}
         >
           <div
@@ -5435,7 +5552,7 @@ export default function SynolicWorkspaceShell() {
 
       {presentationMode && (
         <div
-          className={`fixed top-3 right-3 z-[80] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-opacity duration-200 ${
+          className={`fixed top-3 right-3 z-80 flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs transition-opacity duration-200 ${
             presentHudVisible ? 'opacity-100' : 'opacity-0 hover:opacity-100 focus-within:opacity-100'
           }`}
           style={{

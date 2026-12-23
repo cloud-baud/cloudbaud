@@ -1603,7 +1603,6 @@ export default function RecruiterWorkspacePage() {
           name: attendeeName,
           email: attendeeEmail,
           company: role.company,
-          ownerEmail: availabilityOwner.email,
           topic: `Interview Booked: ${durationMeta.title}`,
           preferredTime: formattedWindow,
           message: schedForm.notes || `Booked ${durationMeta.title} for ${formattedWindow}`,

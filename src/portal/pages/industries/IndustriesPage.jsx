@@ -13,6 +13,10 @@ import {
     Shield,
     Building2,
     Monitor,
+    Scale,
+    Store,
+    HandHeart,
+    Home,
     ArrowRight,
     Check,
     HelpCircle // Fallback icon
@@ -34,7 +38,11 @@ const iconMap = {
     Server,
     Shield,
     Building2,
-    Monitor
+    Monitor,
+    Scale,
+    Store,
+    HandHeart,
+    Home
 };
 
 const IndustriesPage = () => {

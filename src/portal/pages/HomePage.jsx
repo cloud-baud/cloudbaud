@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import * as THREE from 'three';
 import GLOBE from 'vanta/dist/vanta.globe.min.js';
-import { ArrowRight, Code, Cloud, Database, CheckCircle, Brain, Shield, Bot, ShoppingCart, Landmark, Megaphone, Cpu, Heart, TrendingUp, Building2 } from 'lucide-react';
+import { ArrowRight, Code, Cloud, Database, CheckCircle, Brain, Shield, Bot, ShoppingCart, Landmark, Megaphone, Cpu, Heart, TrendingUp, Building2, Server, Scale, Store, HandHeart, Home } from 'lucide-react';
 import { Button } from '@/shared/ui/button';
 import { useTheme } from 'next-themes';
 import { useContent } from '@/context/ContentContext';
@@ -53,6 +53,11 @@ const HomePage = () => {
     TrendingUp,
     Building2,
     Shield,
+    Server,
+    Scale,
+    Store,
+    HandHeart,
+    Home,
   };
 
   // We need to store the effect instance in a ref to persist across renders 

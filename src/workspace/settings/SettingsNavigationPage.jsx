@@ -14,6 +14,8 @@ import {
   softArchiveNavItem,
   upsertNavItem,
 } from '@/shared/lib/synolicPrimitives';
+import { supabaseHub } from '@/shared/lib/supabase';
+import { getViewAsHeaders } from '@/shared/lib/viewAs';
 
 const LEVEL_OPTIONS = [1, 2, 3, 4];
 
@@ -30,8 +32,14 @@ function formatNowWithZone() {
   }
 }
 
-export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
+export default function SettingsNavigationPage({
+  scopeFilter = 'All Menus',
+  isAdmin = true,
+  workspaceSlug = null,
+  isViewAsReadOnly = false,
+}) {
   const [items, setItems] = useState([]);
+  const [userOverrides, setUserOverrides] = useState({});
   const itemsRef = useRef(items);
   itemsRef.current = items;
   const [loading, setLoading] = useState(true);
@@ -61,14 +69,75 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const data = await readAllNavItems({ includeAll: true });
-      setItems(data);
+      if (isAdmin) {
+        const data = await readAllNavItems({ includeAll: true });
+        setItems(data);
+        setUserOverrides({});
+      } else {
+        const { data: sessionData } = await supabaseHub.auth.getSession();
+        const token = sessionData?.session?.access_token || '';
+        const qs = new URLSearchParams({ includeUserHidden: '1' });
+        if (workspaceSlug) qs.set('workspace', workspaceSlug);
+        const res = await fetch(`/api/nav?${qs.toString()}`, {
+          headers: {
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+            ...getViewAsHeaders(),
+          },
+          cache: 'no-store',
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok || json?.ok === false) {
+          throw new Error(json?.error || `HTTP ${res.status}`);
+        }
+        const rows = (Array.isArray(json?.items) ? json.items : []).map((r) => ({
+          id: r.id,
+          slug: r.slug,
+          name: r.name,
+          ...(r.data || {}),
+          label: r.data?.label || r.name || r.slug,
+        }));
+        setItems(rows);
+        setUserOverrides(json?.userNavPrefs?.overrides || {});
+      }
     } catch (err) {
       setErrorMsg(err?.message || 'Failed to load navigation primitives from Spoke saas.entities');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isAdmin, workspaceSlug]);
+
+  const persistUserOverrides = useCallback(
+    async (nextOverrides, action = 'save_user_prefs') => {
+      if (isViewAsReadOnly) {
+        setErrorMsg('Navigation editing is read-only during View As preview.');
+        return;
+      }
+      const { data: sessionData } = await supabaseHub.auth.getSession();
+      const token = sessionData?.session?.access_token || '';
+      const res = await fetch('/api/nav', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...getViewAsHeaders(),
+        },
+        body: JSON.stringify({
+          action,
+          workspace_slug: workspaceSlug || null,
+          overrides: nextOverrides,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json?.ok === false) {
+        throw new Error(json?.error || `HTTP ${res.status}`);
+      }
+      setUserOverrides(json?.overrides || {});
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('synolic:nav_updated'));
+      }
+    },
+    [isViewAsReadOnly, workspaceSlug]
+  );
 
   useEffect(() => {
     load();
@@ -159,14 +228,26 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
     setReordering(true);
 
     try {
-      const first = siblings[0];
-      await reorderNavItems({
-        level: Number(first?.level ?? 1),
-        parent_id: first?.parent_id || null,
-        items: updates,
-        notify: true,
-      });
-      setNotice(`Reordered ${updates.length} menu item(s) in Spoke saas.entities (${formatNowWithZone()})`);
+      if (isAdmin) {
+        const first = siblings[0];
+        await reorderNavItems({
+          level: Number(first?.level ?? 1),
+          parent_id: first?.parent_id || null,
+          items: updates,
+          notify: true,
+        });
+        setNotice(`Reordered ${updates.length} menu item(s) in Spoke saas.entities (${formatNowWithZone()})`);
+      } else {
+        const nextOv = { ...userOverrides };
+        for (const u of updates) {
+          const item = snapshot.find((x) => x.id === u.id);
+          const key = item?.nav_key || item?.slug;
+          if (!key) continue;
+          nextOv[key] = { ...(nextOv[key] || {}), rank: Number(u.rank ?? u.sort_order ?? 10) };
+        }
+        await persistUserOverrides(nextOv);
+        setNotice(`Saved personal order for ${updates.length} menu item(s) (${formatNowWithZone()})`);
+      }
     } catch (err) {
       itemsRef.current = snapshot;
       setItems(snapshot);
@@ -174,7 +255,7 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
     } finally {
       setReordering(false);
     }
-  }, []);
+  }, [isAdmin, persistUserOverrides, userOverrides]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -221,23 +302,41 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
     setSaving(true);
     setErrorMsg(null);
     try {
-      const roles = formState.rolesText
-        .split(',')
-        .map((r) => r.trim().toLowerCase())
-        .filter(Boolean);
-      await upsertNavItem({
-        id: editingId || undefined,
-        label: formState.label,
-        slug: formState.slug || formState.label,
-        landing_page: lp,
-        level: Number(formState.level),
-        parent_id: formState.parent_id || null,
-        rank: Number(formState.sort_order),
-        roles,
-      });
-      setNotice(
-        `${editingId ? 'Updated' : 'Created'} "${formState.label}" in Spoke saas.entities (${formatNowWithZone()})`
-      );
+      if (isAdmin) {
+        const roles = formState.rolesText
+          .split(',')
+          .map((r) => r.trim().toLowerCase())
+          .filter(Boolean);
+        await upsertNavItem({
+          id: editingId || undefined,
+          label: formState.label,
+          slug: formState.slug || formState.label,
+          landing_page: lp,
+          level: Number(formState.level),
+          parent_id: formState.parent_id || null,
+          rank: Number(formState.sort_order),
+          roles,
+        });
+        setNotice(
+          `${editingId ? 'Updated' : 'Created'} "${formState.label}" in Spoke saas.entities (${formatNowWithZone()})`
+        );
+      } else {
+        const target = items.find((it) => it.id === editingId);
+        const key = target?.nav_key || target?.slug;
+        if (!key) throw new Error('Select an existing menu item to customize.');
+        const nextOv = {
+          ...userOverrides,
+          [key]: {
+            ...(userOverrides[key] || {}),
+            label: formState.label.trim(),
+            level: Number(formState.level),
+            parent_id: formState.parent_id || null,
+            rank: Number(formState.sort_order),
+          },
+        };
+        await persistUserOverrides(nextOv);
+        setNotice(`Saved personal override for "${formState.label}" (${formatNowWithZone()})`);
+      }
       resetForm();
       await load();
     } catch (err) {
@@ -251,12 +350,42 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
     setSaving(true);
     setErrorMsg(null);
     try {
-      await softArchiveNavItem(id);
-      setConfirmArchiveId(null);
-      setNotice(`Archived nav item in Spoke saas.entities (${formatNowWithZone()})`);
+      if (isAdmin) {
+        await softArchiveNavItem(id);
+        setConfirmArchiveId(null);
+        setNotice(`Archived nav item in Spoke saas.entities (${formatNowWithZone()})`);
+      } else {
+        const target = items.find((it) => it.id === id);
+        const key = target?.nav_key || target?.slug;
+        if (!key) return;
+        const nextHidden = !target?.user_hidden;
+        const nextOv = {
+          ...userOverrides,
+          [key]: { ...(userOverrides[key] || {}), hidden: nextHidden },
+        };
+        await persistUserOverrides(nextOv);
+        setConfirmArchiveId(null);
+        setNotice(
+          `${nextHidden ? 'Hid' : 'Restored'} "${target.label}" in your personal navigation (${formatNowWithZone()})`
+        );
+      }
       await load();
     } catch (err) {
-      setErrorMsg(err?.message || 'Failed to archive nav_item');
+      setErrorMsg(err?.message || 'Failed to update nav_item');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleResetUserPrefs = async () => {
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await persistUserOverrides({}, 'reset_user_prefs');
+      setNotice(`Reset your navigation back to default (${formatNowWithZone()})`);
+      await load();
+    } catch (err) {
+      setErrorMsg(err?.message || 'Failed to reset navigation preferences');
     } finally {
       setSaving(false);
     }
@@ -270,12 +399,19 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
         style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       >
         <div>
-          <h2 className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-            Navigation Builder · {scopeFilter}
+          <h2 className="text-xs font-semibold flex items-center gap-2" style={{ color: 'var(--text-primary)' }}>
+            <span>Navigation Builder · {scopeFilter}</span>
+            <span
+              className="px-1.5 py-0.5 rounded text-[10px] font-mono"
+              style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+            >
+              {isAdmin ? 'Global Admin' : 'My Navigation'}
+            </span>
           </h2>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            Live Spoke saas.entities (entity_type = nav_item) · {filtered.length.toLocaleString()} shown of{' '}
-            {items.length.toLocaleString()} active items
+            {isAdmin
+              ? `Live Spoke saas.entities (entity_type = nav_item) · ${filtered.length.toLocaleString()} shown of ${items.length.toLocaleString()} active items`
+              : `Personal view overrides (user_nav_preference) · ${filtered.length.toLocaleString()} shown of ${items.length.toLocaleString()} authorized items${isViewAsReadOnly ? ' · Read-only during View As' : ''}`}
           </p>
         </div>
 
@@ -313,18 +449,35 @@ export default function SettingsNavigationPage({ scopeFilter = 'All Menus' }) {
             <span>Refresh</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              resetForm();
-              setShowAddForm(true);
-            }}
-            className="h-7 px-2.5 rounded text-xs font-medium flex items-center gap-1 cursor-pointer"
-            style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Item</span>
-          </button>
+          {isAdmin ? (
+            <button
+              type="button"
+              onClick={() => {
+                resetForm();
+                setShowAddForm(true);
+              }}
+              className="h-7 px-2.5 rounded text-xs font-medium flex items-center gap-1 cursor-pointer"
+              style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Item</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleResetUserPrefs}
+              disabled={saving || isViewAsReadOnly || Object.keys(userOverrides).length === 0}
+              className="h-7 px-2.5 rounded border text-xs font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              style={{
+                background: 'var(--bg-elevated)',
+                borderColor: 'var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Reset to Default</span>
+            </button>
+          )}
         </div>
       </div>
 

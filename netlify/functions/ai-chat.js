@@ -569,14 +569,14 @@ function buildReadOnlyAssistantSystemPrompt({ botName, appSlug, contextLabel }) 
 
 async function callGeminiFlash({
   apiKey,
-  model = 'gemini-flash-latest',
+  model = 'gemini-3.5-flash-lite',
   systemInstruction,
   messages,
   temperature = 0.3,
   maxOutputTokens = 1400,
 }) {
-  const candidates = [String(model || 'gemini-flash-latest').trim() || 'gemini-flash-latest'];
-  for (const fallback of ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest']) {
+  const candidates = [String(model || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite'];
+  for (const fallback of ['gemini-flash-lite-latest', 'gemini-3.5-flash', 'gemini-flash-latest']) {
     if (!candidates.includes(fallback)) {
       candidates.push(fallback);
     }
@@ -596,22 +596,31 @@ async function callGeminiFlash({
       targetModel
     )}:generateContent`;
 
-    const res = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemInstruction }] },
-        contents,
-        generationConfig: {
-          temperature: temperature ?? 0.3,
-          maxOutputTokens: maxOutputTokens ?? 1400,
+    let res;
+    try {
+      res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
-      }),
-      signal: AbortSignal.timeout(20000),
-    });
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          contents,
+          generationConfig: {
+            temperature: temperature ?? 0.3,
+            maxOutputTokens: maxOutputTokens ?? 1400,
+          },
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err || 'Gemini request failed'));
+      if (i < candidates.length - 1) {
+        continue;
+      }
+      throw lastError;
+    }
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -623,7 +632,7 @@ async function callGeminiFlash({
         if (errText) errMsg = `${errMsg}: ${errText.slice(0, 200)}`;
       }
       lastError = new Error(errMsg);
-      if ((res.status === 404 || res.status === 503) && i < candidates.length - 1) {
+      if ((res.status === 404 || res.status === 429 || res.status === 503 || res.status === 504) && i < candidates.length - 1) {
         continue;
       }
       throw lastError;
@@ -704,7 +713,7 @@ export async function handleAiChatRequest({
     resolveEffectiveBotName(appSlug, config.capabilities.chat.botName, botGeoOpts);
 
   const geminiKey = String(env.GEMINI_API_KEY || env.GOOGLE_AI_API_KEY || '').trim();
-  const geminiModel = String(env.GEMINI_MODEL || 'gemini-flash-latest').trim() || 'gemini-flash-latest';
+  const geminiModel = String(env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim() || 'gemini-3.5-flash-lite';
 
   if (method === 'GET') {
     let model = geminiModel;
@@ -776,6 +785,166 @@ export async function handleAiChatRequest({
 
   if (method !== 'POST') {
     return { status: 405, body: { ok: false, error: 'Method not allowed' } };
+  }
+
+  // Self-service RAG document ingestion right from the chat prompt (available to ALL authenticated workspace users)
+  if (String(body?.action || '').trim().toLowerCase() === 'ingest_doc') {
+    const viewAsRole = String(headers?.['x-synolic-view-as-role'] || headers?.['X-Synolic-View-As-Role'] || '').trim().toLowerCase();
+    if (viewAsRole && viewAsRole !== 'app_admin' && viewAsRole !== 'app_owner') {
+      return {
+        status: 403,
+        body: { ok: false, error: 'Uploading documents to the Knowledge Base is disabled during View As preview.' },
+      };
+    }
+    if (!cfg?.spokeUrl || !cfg?.spokeKey) {
+      return {
+        status: 503,
+        body: { ok: false, error: 'Spoke database is not configured for Knowledge Base ingestion.' },
+      };
+    }
+    const rawTitle = String(body?.title || body?.fileName || '').trim().slice(0, 160);
+    const rawContent = String(body?.content || '').replace(/\u0000/g, '').trim();
+    const rawFileName = String(body?.fileName || '').trim().slice(0, 160);
+    const rawSourceUrl = String(body?.sourceUrl || '').trim();
+    const safeSourceUrl = /^https:\/\//i.test(rawSourceUrl) ? rawSourceUrl.slice(0, 500) : '';
+    const rawAudience = String(body?.audience || 'staff_leadership').trim().toLowerCase();
+    const ALLOWED_INGEST_AUDIENCES = new Set(['public_student', 'staff_leadership', 'internal_c6951']);
+    const audience = ALLOWED_INGEST_AUDIENCES.has(rawAudience) ? rawAudience : 'staff_leadership';
+    const category = String(body?.category || 'uploaded_doc').trim().slice(0, 60) || 'uploaded_doc';
+
+    if (!rawTitle) {
+      return { status: 400, body: { ok: false, error: 'Document title is required.' } };
+    }
+    if (!rawContent || rawContent.length < 10) {
+      return { status: 400, body: { ok: false, error: 'Document text is empty or too short (minimum 10 characters).' } };
+    }
+    if (rawContent.length > 120000) {
+      return { status: 400, body: { ok: false, error: 'Document text exceeds the 120,000-character limit.' } };
+    }
+
+    const CHUNK_SIZE = 2400;
+    const CHUNK_OVERLAP = 200;
+    const MAX_CHUNKS = 20;
+    const chunks = [];
+    for (let offset = 0; offset < rawContent.length && chunks.length < MAX_CHUNKS; offset += CHUNK_SIZE - CHUNK_OVERLAP) {
+      const piece = rawContent.slice(offset, offset + CHUNK_SIZE).trim();
+      if (piece) chunks.push(piece);
+      if (offset + CHUNK_SIZE >= rawContent.length) break;
+    }
+
+    const STOP = new Set([
+      'that', 'this', 'with', 'from', 'have', 'been', 'will', 'would', 'could', 'should',
+      'their', 'there', 'about', 'which', 'when', 'where', 'what', 'your', 'into', 'than',
+      'then', 'they', 'them', 'were', 'also', 'more', 'some', 'such', 'only', 'over', 'most',
+      'after', 'before', 'between', 'through', 'during', 'under', 'each', 'other', 'both',
+    ]);
+    const docSlugBase = rawTitle
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 48) || 'document';
+    const shortHash = Array.from(`${workspaceSlug}|${rawTitle}|${rawContent.slice(0, 200)}`).reduce(
+      (acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0),
+      7
+    ).toString(36);
+    const nowIso = new Date().toISOString();
+    const targetWs = workspaceSlug || 'sc-cont-education';
+    const slugPrefix = isScAdvisorWorkspace ? 'advisor-doc-sc-upload' : 'advisor-doc-upload';
+
+    const entityRows = chunks.map((chunkText, idx) => {
+      const freq = new Map();
+      const words = `${rawTitle} ${chunkText}`.toLowerCase().match(/[a-z0-9][a-z0-9-]{2,}/g) || [];
+      for (const w of words) {
+        if (STOP.has(w) || /^\d+$/.test(w)) continue;
+        freq.set(w, (freq.get(w) || 0) + 1);
+      }
+      const keywords = Array.from(freq.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 12)
+        .map(([k]) => k);
+
+      const partSuffix = chunks.length > 1 ? `-p${idx + 1}` : '';
+      const slug = `${slugPrefix}-${docSlugBase}-${shortHash}${partSuffix}`;
+      const chunkTitle = chunks.length > 1 ? `${rawTitle} (Part ${idx + 1}/${chunks.length})` : rawTitle;
+      return {
+        app_slug: appSlug,
+        entity_type: ADVISOR_DOC_ENTITY_TYPE,
+        slug,
+        name: chunkTitle,
+        status: 'ACTIVE',
+        is_active: true,
+        data: {
+          title: chunkTitle,
+          base_title: rawTitle,
+          content: chunkText,
+          keywords,
+          category,
+          audience,
+          source_domain: 'user_upload',
+          ...(safeSourceUrl ? { source_url: safeSourceUrl } : {}),
+          ...(rawFileName ? { file_name: rawFileName } : {}),
+          workspace_slug: targetWs,
+          chunk_index: idx + 1,
+          chunk_total: chunks.length,
+          uploaded_by: auth.email || 'user',
+          uploaded_at: nowIso,
+        },
+      };
+    });
+
+    const upsertRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?on_conflict=app_slug,entity_type,slug`, {
+      method: 'POST',
+      headers: {
+        ...spokeHeaders(cfg.spokeKey, true),
+        Prefer: 'resolution=merge-duplicates,return=representation',
+      },
+      body: JSON.stringify(entityRows),
+    });
+    if (!upsertRes.ok) {
+      const errText = await upsertRes.text().catch(() => '');
+      return {
+        status: 502,
+        body: { ok: false, error: `Failed to store document in Knowledge Base: ${errText.slice(0, 200)}` },
+      };
+    }
+    const savedRows = await upsertRes.json().catch(() => []);
+    const firstId = savedRows?.[0]?.id || null;
+
+    await fetch(`${cfg.spokeUrl}/rest/v1/events`, {
+      method: 'POST',
+      headers: { ...spokeHeaders(cfg.spokeKey, true), Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        app_slug: appSlug,
+        ...(firstId ? { entity_id: firstId } : {}),
+        entity_type: ADVISOR_DOC_ENTITY_TYPE,
+        entity_slug: entityRows[0].slug,
+        event_type: 'advisor_kb.doc_ingested',
+        actor: auth.email || 'user',
+        payload: {
+          operation_key: `${appSlug}:${targetWs}:advisor_doc:${docSlugBase}-${shortHash}`,
+          workspace_slug: targetWs,
+          title: rawTitle,
+          file_name: rawFileName || null,
+          audience,
+          chunks_created: entityRows.length,
+          char_count: rawContent.length,
+          timestamp: nowIso,
+        },
+      }),
+    }).catch(() => {});
+
+    const refreshedKb = await loadAdvisorKnowledgeBase(cfg, appSlug, { workspaceSlug: targetWs });
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        docTitle: rawTitle,
+        fileName: rawFileName || null,
+        audience,
+        chunksCreated: entityRows.length,
+        kbStats: refreshedKb.stats,
+      },
+    };
   }
 
   const contextLabel = typeof body?.contextLabel === 'string' ? body.contextLabel.trim() : '';

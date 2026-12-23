@@ -23,6 +23,7 @@ import {
   searchHostingerEnvelopesByTerms,
   sendTransactionalHostingerEmail,
 } from './_hostingerMailClient.js';
+import { DEFAULT_OWNER_NAME, resolveWorkspaceOwner } from './_workspaceOwner.js';
 
 const INVITE_SUGGESTIONS_CACHE = new Map();
 const INVITE_SUGGESTIONS_TTL_MS = 60_000;
@@ -3446,8 +3447,6 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         return { status: 403, body: { ok: false, error: 'Access denied.' } };
       }
 
-      const DEFAULT_OWNER_EMAIL = 'jish.nath@cloudbaud.com';
-      const DEFAULT_OWNER_NAME = 'Jishnu Nath';
       const DEFAULT_RULES = {
         timezone: 'America/Los_Angeles',
         working_days: [1, 2, 3, 4, 5],
@@ -3460,47 +3459,10 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         durations_minutes: [15, 30, 45],
       };
 
-      let ownerEmail = DEFAULT_OWNER_EMAIL;
-      let ownerName = DEFAULT_OWNER_NAME;
-      let ownerAccountId = null;
-
-      // 1. Resolve workspace and its owner via saas.relationships (member_of, access = 'owner')
-      const wsRes = await fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&slug=eq.${encodeURIComponent(wsSlug)}&is_active=eq.true&limit=1&select=id,slug,name,data`,
-        { headers: spokeHeaders(cfg.spokeKey, false) }
-      );
-      const wsRows = wsRes.ok ? ((await wsRes.json()) || []) : [];
-      const ws = wsRows[0] || null;
-      if (ws?.data?.owner_email) {
-        ownerEmail = String(ws.data.owner_email).trim().toLowerCase();
-      }
-      if (ws?.data?.owner_name) {
-        ownerName = String(ws.data.owner_name).trim();
-      }
-
-      if (ws?.id) {
-        const relRes = await fetch(
-          `${cfg.spokeUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(appSlug)}&to_entity_id=eq.${encodeURIComponent(ws.id)}&relationship_type=eq.member_of&is_active=eq.true&select=from_entity_id,metadata`,
-          { headers: spokeHeaders(cfg.spokeKey, false) }
-        );
-        const rels = relRes.ok ? ((await relRes.json()) || []) : [];
-        const ownerRel =
-          rels.find((r) => String(r.metadata?.access || '').toLowerCase() === 'owner') ||
-          rels.find((r) => String(r.metadata?.role || '').toLowerCase() === 'owner') ||
-          null;
-        if (ownerRel?.from_entity_id) {
-          ownerAccountId = ownerRel.from_entity_id;
-          const acctRes = await fetch(
-            `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&id=eq.${encodeURIComponent(ownerAccountId)}&is_active=eq.true&limit=1&select=id,slug,name,data`,
-            { headers: spokeHeaders(cfg.spokeKey, false) }
-          );
-          const acct = acctRes.ok ? ((await acctRes.json()) || [])[0] : null;
-          const resolvedEmail = String(acct?.data?.email || ownerRel.metadata?.email || '').trim().toLowerCase();
-          if (resolvedEmail) ownerEmail = resolvedEmail;
-          const resolvedName = String(acct?.data?.full_name || acct?.data?.display_name || acct?.name || '').trim();
-          if (resolvedName && !resolvedName.includes('@')) ownerName = resolvedName;
-        }
-      }
+      // 1. Resolve workspace owner via saas.relationships (member_of, access = 'owner')
+      const owner = await resolveWorkspaceOwner(cfg, appSlug, wsSlug);
+      const { ownerEmail, ownerAccountId } = owner;
+      let { ownerName } = owner;
 
       // 2. Load owner's booking_availability rules from saas.entities
       const availRes = await fetch(

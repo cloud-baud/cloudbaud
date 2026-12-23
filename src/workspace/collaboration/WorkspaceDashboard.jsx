@@ -43,13 +43,25 @@ import WorkspaceDocumentsHub from './WorkspaceDocumentsHub';
 const QuickAction = ({ icon, label, sublabel, onClick }) => {
     const Icon = icon;
     return (
-        <button onClick={onClick} className="flex items-center gap-2.5 group text-left hover:bg-accent/40 p-2 rounded-lg transition-colors w-full cursor-pointer">
-            <div className="p-2 bg-background border border-border rounded-lg shadow-sm group-hover:border-primary/50 group-hover:shadow-md transition-all shrink-0">
-                <Icon className="size-4 text-foreground/80 group-hover:text-primary" />
+        <button
+            type="button"
+            onClick={onClick}
+            className="flex items-center justify-between gap-3 group text-left px-2.5 py-2 rounded-md transition-colors w-full cursor-pointer border-b last:border-b-0"
+            style={{ borderColor: 'var(--border)' }}
+            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-elevated)'; }}
+            onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+        >
+            <div className="flex items-center gap-2.5 min-w-0">
+                <Icon className="size-4 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                <span className="text-sm font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                    {label}
+                </span>
             </div>
-            <div className="flex flex-col min-w-0">
-                <div className="font-semibold text-xs group-hover:text-primary transition-colors truncate">{label}</div>
-                <div className="text-[10px] text-muted-foreground truncate">{sublabel}</div>
+            <div className="flex items-center gap-2 shrink-0">
+                <span className="text-xs truncate hidden sm:inline" style={{ color: 'var(--text-muted)' }}>
+                    {sublabel}
+                </span>
+                <ArrowRight className="size-3.5 opacity-0 group-hover:opacity-100 transition-opacity" style={{ color: 'var(--text-muted)' }} />
             </div>
         </button>
     );
@@ -58,38 +70,54 @@ const QuickAction = ({ icon, label, sublabel, onClick }) => {
 const ContentCard = ({ title, status, date, category, icon = FileText, onClick }) => {
     const Icon = icon;
     return (
-        <div onClick={onClick} className="p-3.5 bg-card border border-border rounded-xl hover:shadow-md transition-all cursor-pointer group hover:border-primary/20">
-            <div className="flex items-start justify-between mb-2">
-                <div className="p-1.5 rounded-lg bg-brand-primary/10 text-brand-primary">
-                    <Icon className="size-4" />
+        <button
+            type="button"
+            onClick={onClick}
+            className="text-left rounded-lg border overflow-hidden transition-colors cursor-pointer group flex flex-col w-full"
+            style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+            onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-elevated)'; }}
+            onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-surface)'; }}
+        >
+            <div
+                className="h-11 w-full flex items-end px-3 pb-1.5 border-b"
+                style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
+            >
+                <div
+                    className="w-6 h-6 rounded-md border flex items-center justify-center translate-y-2.5"
+                    style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                >
+                    <Icon className="size-3.5" />
                 </div>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-brand-surface text-brand-muted border border-brand-border">
-                    {status}
-                </span>
             </div>
-            <h3 className="font-semibold text-xs text-foreground group-hover:text-primary transition-colors mb-1 truncate">{title}</h3>
-            <div className="flex items-center justify-between mt-3 text-[10px] text-muted-foreground">
-                <span>{category}</span>
-                <span>{date}</span>
+            <div className="px-3 pt-4 pb-3 flex flex-col gap-1 flex-1 min-w-0">
+                <div className="font-semibold text-sm truncate" style={{ color: 'var(--text-primary)' }}>
+                    {title}
+                </div>
+                <div className="flex items-center justify-between gap-2 mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
+                    <span className="truncate">{category}</span>
+                    <span className="shrink-0">{date || status}</span>
+                </div>
             </div>
-        </div>
+        </button>
     );
 };
 
-const StatCard = ({ label, value, trend, icon }) => {
-    const Icon = icon;
+const StatCard = ({ label, value, trend }) => {
     return (
-        <div className="p-3.5 bg-card border border-border rounded-xl">
-            <div className="flex items-center justify-between mb-1.5">
-                <span className="text-xs text-muted-foreground">{label}</span>
-                <Icon className="size-3.5 text-muted-foreground" />
-            </div>
-            <div className="flex items-end justify-between">
-                <div className="text-lg font-bold tracking-tight">{value}</div>
-                <div className="text-[10px] font-medium flex items-center gap-1 text-brand-muted">
+        <div
+            className="py-2.5 px-3 border-r last:border-r-0 flex flex-col gap-0.5 min-w-0"
+            style={{ borderColor: 'var(--border)' }}
+        >
+            <span className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                {label}
+            </span>
+            <div className="flex items-baseline gap-2 min-w-0">
+                <span className="text-xl font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                    {value}
+                </span>
+                <span className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
                     {trend}
-                    <Activity className="size-3" />
-                </div>
+                </span>
             </div>
         </div>
     );
@@ -343,209 +371,245 @@ const PortalDashboard = () => {
             )}
         </div>
 
-        {/* Desktop Workspace Dashboard (>= 768px — untouched) */}
-        <div className="hidden md:flex flex-col gap-4 sm:gap-5 p-3 sm:p-4 md:p-6 max-w-7xl mx-auto w-full animate-in fade-in duration-500">
-            {/* Header Section */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                    <h1 className="text-lg sm:text-xl font-bold tracking-tight mb-0.5">
-                        {greeting}, <span className="text-brand-primary">
-                            {user?.user_metadata?.full_name?.split(' ')[0] || user?.email?.split('@')[0] || 'User'}
-                        </span>
-                    </h1>
-                    <p className="text-[11px] sm:text-xs text-muted-foreground">Live workspace overview sourced from Spoke primitives.</p>
-                </div>
-                
-                <div className="flex items-center gap-2">
-                    <button onClick={() => navigate('/collaboration/inbox')} className="p-1.5 hover:bg-accent rounded-full transition-colors relative cursor-pointer text-brand-muted hover:text-brand-text" title="Inbox">
-                        <Bell className="size-4" />
-                    </button>
-                    <button onClick={() => navigate('/settings')} className="p-1.5 hover:bg-accent rounded-full transition-colors cursor-pointer text-brand-muted hover:text-brand-text" title="Settings">
-                        <Settings className="size-4" />
-                    </button>
-                    <button onClick={() => navigate('/collaboration/consulting')} className="flex items-center gap-1.5 bg-primary text-primary-foreground hover:bg-primary/90 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors shadow-sm cursor-pointer">
+        {/* Desktop Workspace Dashboard (>= 768px — Notion-inspired Home) */}
+        <div
+            className="hidden md:flex flex-col gap-9 px-8 py-10 max-w-4xl mx-auto w-full"
+            style={{ color: 'var(--text-primary)' }}
+        >
+            {/* Greeting Header */}
+            <div className="flex flex-col items-center text-center gap-2 pt-2">
+                <h1 className="text-3xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
+                    {greeting}, {firstName}
+                </h1>
+                <div className="flex items-center gap-1.5 mt-1">
+                    <button
+                        type="button"
+                        onClick={() => navigate('/collaboration/consulting')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors"
+                        style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
+                    >
                         <Plus className="size-3.5" />
-                        <span>New Event</span>
+                        <span>New event</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => navigate('/collaboration/inbox')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium cursor-pointer transition-colors"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)', backgroundColor: 'var(--bg-surface)' }}
+                    >
+                        <Mail className="size-3.5" />
+                        <span>Inbox</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => navigate('/settings')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium cursor-pointer transition-colors"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-secondary)', backgroundColor: 'var(--bg-surface)' }}
+                    >
+                        <Settings className="size-3.5" />
+                        <span>Settings</span>
                     </button>
                 </div>
             </div>
 
-            {/* Stats Overview */}
-            <div className="grid grid-cols-2 lg:grid-cols-5 gap-2.5 sm:gap-3">
+            {/* Quiet Hairline Snapshot Row */}
+            <div
+                className="grid grid-cols-5 rounded-lg border overflow-hidden"
+                style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-secondary)' }}
+            >
                 <button
                     type="button"
                     onClick={() => navigate('/collaboration/home/tasks?assignee=me')}
-                    className="text-left cursor-pointer rounded-xl focus:outline-none focus:ring-2 focus:ring-primary/40"
+                    className="text-left cursor-pointer border-r transition-colors"
+                    style={{ borderColor: 'var(--border)' }}
+                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-elevated)'; }}
+                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
                 >
                     <StatCard
-                        label="My Open Tasks"
+                        label="My open tasks"
                         value={myTasksSummary.open.toLocaleString()}
-                        trend={`${myTasksSummary.total.toLocaleString()} assigned`}
-                        icon={ListChecks}
+                        trend={`${myTasksSummary.total.toLocaleString()} total`}
                     />
                 </button>
-                <StatCard label="Upcoming Events" value={upcomingEvents.length.toLocaleString()} trend="Calendar" icon={Clock} />
-                <StatCard label="Open Pipeline" value={formattedPipeline} trend={`${deals.length.toLocaleString()} deals`} icon={Grid} />
-                <StatCard label="Workspaces" value={workspaces.length.toLocaleString()} trend="Active" icon={Users} />
-                <StatCard label="Inbox Messages" value={communications.length.toLocaleString()} trend="Synced" icon={Mail} />
+                <StatCard label="Upcoming events" value={upcomingEvents.length.toLocaleString()} trend="Calendar" />
+                <StatCard label="Open pipeline" value={formattedPipeline} trend={`${deals.length.toLocaleString()} deals`} />
+                <StatCard label="Workspaces" value={workspaces.length.toLocaleString()} trend="Active" />
+                <StatCard label="Inbox" value={communications.length.toLocaleString()} trend="Synced" />
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-                {/* Main Content Area */}
-                <div className="lg:col-span-2 flex flex-col gap-5">
-                    {/* Recent Activity Section */}
-                    <div className="flex flex-col gap-3">
-                        <div className="flex items-center justify-between">
-                            <h2 className="text-sm font-semibold flex items-center gap-2 text-brand-text">
-                                <Clock className="size-4 text-primary" />
-                                Recent Activity
-                            </h2>
-                            <button onClick={() => navigate('/collaboration/inbox')} className="text-xs text-primary hover:underline cursor-pointer">Open inbox</button>
-                        </div>
-                        
-                        {loadingData ? (
-                            <div className="p-6 bg-card border border-border rounded-xl text-xs text-muted-foreground">
-                                Loading workspace activity...
-                            </div>
-                        ) : recentItems.length === 0 ? (
-                            <div className="p-6 bg-card border border-border rounded-xl text-xs text-muted-foreground">
-                                No recent activity recorded yet.
-                            </div>
-                        ) : (
-                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                {recentItems.map((item) => (
-                                    <ContentCard 
-                                        key={item.id}
-                                        {...item}
-                                        onClick={() => navigate(item.href)}
-                                    />
-                                ))}
-                            </div>
-                        )}
-                    </div>
-
-                    {/* Quick Launch Section */}
-                    <div className="bg-card border border-border rounded-xl p-4">
-                         <div className="flex items-center justify-between mb-3">
-                            <h2 className="text-sm font-semibold text-brand-text">Quick Launch</h2>
-                        </div>
-                        <div className="grid grid-cols-2 md:grid-cols-3 gap-2.5">
-                            <QuickAction 
-                                icon={ListChecks} 
-                                label="My Tasks" 
-                                sublabel="All workspaces & products" 
-                                onClick={() => navigate('/collaboration/home/tasks?assignee=me')}
-                            />
-                            <QuickAction 
-                                icon={Activity} 
-                                label="Finance & Tax" 
-                                sublabel="Ledger & returns" 
-                                onClick={() => navigate('/collaboration/finance')}
-                            />
-                            <QuickAction 
-                                icon={Mail} 
-                                label="Unified Inbox" 
-                                sublabel="Workspace mail" 
-                                onClick={() => navigate('/collaboration/inbox')}
-                            />
-                            <QuickAction 
-                                icon={Users} 
-                                label="Directory" 
-                                sublabel="People & access" 
-                                onClick={() => navigate('/collaboration/directory')}
-                            />
-                             <QuickAction 
-                                icon={Users} 
-                                label="Teams" 
-                                sublabel="Authorizations" 
-                                onClick={() => navigate('/collaboration/teams')}
-                            />
-                             <QuickAction 
-                                icon={LayoutTemplate} 
-                                label="Consulting" 
-                                sublabel="Engagements & calendar" 
-                                onClick={() => navigate('/collaboration/consulting')}
-                            />
-                             <QuickAction 
-                                icon={Settings} 
-                                label="Settings" 
-                                sublabel="Shell & primitives" 
-                                onClick={() => navigate('/settings')}
-                            />
-                            {workspaces
-                                .filter((w) => w.workspace_kind === 'job_application')
-                                .map((app) => (
-                                    <QuickAction
-                                        key={app.id || app.slug}
-                                        icon={Share2}
-                                        label={app.name || `${app.company} — ${app.roleTitle}`}
-                                        sublabel="Recruiter workspace & resume"
-                                        onClick={() => navigate(app.route || `/apply/${app.slug}`)}
-                                    />
-                                ))}
-                        </div>
-                    </div>
+            {/* Recently Visited (Notion Page Tiles) */}
+            <section className="flex flex-col gap-3">
+                <div className="flex items-center justify-between">
+                    <h2 className="text-xs font-medium flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
+                        <Clock className="size-3.5" />
+                        Recently visited
+                    </h2>
+                    <button
+                        type="button"
+                        onClick={() => navigate('/collaboration/inbox')}
+                        className="text-xs cursor-pointer hover:underline"
+                        style={{ color: 'var(--text-muted)' }}
+                    >
+                        View inbox
+                    </button>
                 </div>
 
-                {/* Sidebar / Secondary Area */}
-                <div className="flex flex-col gap-4">
-                    {/* Workspace Summary */}
-                    <div className="bg-gradient-to-br from-primary/5 to-primary/10 border border-primary/10 rounded-xl p-4">
-                        <h3 className="font-semibold text-xs mb-1.5 text-brand-text">Workspace Status</h3>
-                        <p className="text-xs text-muted-foreground mb-2 leading-relaxed">
-                            {user?.email ? `Signed in as ${user.email}` : 'Not signed in'}
-                        </p>
-                        <div className="flex justify-between text-[10px] text-muted-foreground">
-                            <span>Spoke Sync</span>
-                            <span>{loadingData ? 'Syncing...' : `${workspaces.length.toLocaleString()} workspaces`}</span>
-                        </div>
+                {loadingData ? (
+                    <div
+                        className="py-8 px-4 rounded-lg border text-xs text-center"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-muted)', backgroundColor: 'var(--bg-secondary)' }}
+                    >
+                        Loading workspace activity...
                     </div>
+                ) : recentItems.length === 0 ? (
+                    <div
+                        className="py-8 px-4 rounded-lg border text-xs text-center"
+                        style={{ borderColor: 'var(--border)', color: 'var(--text-muted)', backgroundColor: 'var(--bg-secondary)' }}
+                    >
+                        No recent activity yet.
+                    </div>
+                ) : (
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                        {recentItems.map((item) => (
+                            <ContentCard
+                                key={item.id}
+                                {...item}
+                                onClick={() => navigate(item.href)}
+                            />
+                        ))}
+                    </div>
+                )}
+            </section>
 
-                     {/* Upcoming Events (Unified Calendar) */}
-                     <div className="bg-card border border-border rounded-xl p-4">
-                        <h3 className="font-semibold text-xs mb-3 flex items-center justify-between gap-2">
-                            <span className="flex items-center gap-1.5 text-brand-text"><Clock className="size-3.5" /> Unified Calendar</span>
-                            <span className="text-[10px] text-muted-foreground font-normal truncate">{user?.email || ''}</span>
-                        </h3>
+            {/* Two-column Jump To + Upcoming */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                {/* Jump To List */}
+                <section className="lg:col-span-2 flex flex-col gap-2">
+                    <h2 className="text-xs font-medium flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
+                        <LayoutTemplate className="size-3.5" />
+                        Jump to
+                    </h2>
+                    <div
+                        className="rounded-lg border overflow-hidden"
+                        style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
+                    >
+                        <QuickAction
+                            icon={ListChecks}
+                            label="My Tasks"
+                            sublabel="All workspaces & products"
+                            onClick={() => navigate('/collaboration/home/tasks?assignee=me')}
+                        />
+                        <QuickAction
+                            icon={Activity}
+                            label="Finance & Tax"
+                            sublabel="Ledger & returns"
+                            onClick={() => navigate('/collaboration/finance')}
+                        />
+                        <QuickAction
+                            icon={Mail}
+                            label="Unified Inbox"
+                            sublabel="Hostinger, Gmail & Resend"
+                            onClick={() => navigate('/collaboration/inbox')}
+                        />
+                        <QuickAction
+                            icon={Users}
+                            label="Directory"
+                            sublabel="People & access"
+                            onClick={() => navigate('/collaboration/directory')}
+                        />
+                        <QuickAction
+                            icon={Users}
+                            label="Teams"
+                            sublabel="Authorizations"
+                            onClick={() => navigate('/collaboration/teams')}
+                        />
+                        <QuickAction
+                            icon={LayoutTemplate}
+                            label="Consulting"
+                            sublabel="Engagements & calendar"
+                            onClick={() => navigate('/collaboration/consulting')}
+                        />
+                        <QuickAction
+                            icon={Settings}
+                            label="Settings"
+                            sublabel="Shell & primitives"
+                            onClick={() => navigate('/settings')}
+                        />
+                        {workspaces
+                            .filter((w) => w.workspace_kind === 'job_application')
+                            .map((app) => (
+                                <QuickAction
+                                    key={app.id || app.slug}
+                                    icon={Share2}
+                                    label={app.name || `${app.company} — ${app.roleTitle}`}
+                                    sublabel="Recruiter workspace"
+                                    onClick={() => navigate(app.route || `/apply/${app.slug}`)}
+                                />
+                            ))}
+                    </div>
+                </section>
+
+                {/* Upcoming Calendar */}
+                <section className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between">
+                        <h2 className="text-xs font-medium flex items-center gap-1.5" style={{ color: 'var(--text-muted)' }}>
+                            <Clock className="size-3.5" />
+                            Upcoming events
+                        </h2>
+                        <button
+                            type="button"
+                            onClick={() => navigate('/collaboration/consulting')}
+                            className="text-xs cursor-pointer hover:underline"
+                            style={{ color: 'var(--text-muted)' }}
+                        >
+                            Calendar
+                        </button>
+                    </div>
+                    <div
+                        className="rounded-lg border p-2.5 flex flex-col gap-1"
+                        style={{ borderColor: 'var(--border)', backgroundColor: 'var(--bg-surface)' }}
+                    >
                         {upcomingEvents.length === 0 ? (
-                            <p className="text-xs text-muted-foreground py-3">
+                            <p className="text-xs py-5 px-2 text-center" style={{ color: 'var(--text-muted)' }}>
                                 No upcoming calendar events.
                             </p>
                         ) : (
-                            <div className="space-y-2.5">
-                                {upcomingEvents.map((ev) => {
-                                    const dt = new Date(ev.start_time || ev.date);
-                                    const monthLabel = Number.isNaN(dt.getTime()) ? 'TBD' : dt.toLocaleString('en-US', { month: 'short' });
-                                    const dayLabel = Number.isNaN(dt.getTime()) ? '--' : String(dt.getDate());
-                                    return (
+                            upcomingEvents.map((ev) => {
+                                const dt = new Date(ev.start_time || ev.date);
+                                const monthLabel = Number.isNaN(dt.getTime()) ? 'TBD' : dt.toLocaleString('en-US', { month: 'short' });
+                                const dayLabel = Number.isNaN(dt.getTime()) ? '--' : String(dt.getDate());
+                                return (
+                                    <button
+                                        key={ev.id}
+                                        type="button"
+                                        onClick={() => navigate('/collaboration/consulting')}
+                                        className="flex gap-2.5 items-center text-left p-2 rounded-md transition-colors cursor-pointer w-full"
+                                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = 'var(--bg-elevated)'; }}
+                                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                                    >
                                         <div
-                                            key={ev.id}
-                                            onClick={() => navigate('/collaboration/consulting')}
-                                            className="flex gap-2.5 items-start group hover:bg-brand-surface p-2 rounded-lg transition-colors cursor-pointer border border-transparent hover:border-brand-border"
+                                            className="rounded px-2 py-1 text-center min-w-[2.5rem] border"
+                                            style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
                                         >
-                                            <div className="bg-brand-primary/10 text-brand-primary p-1.5 rounded-md text-[10px] font-bold text-center min-w-[2.5rem]">
-                                                <div>{monthLabel}</div>
-                                                <div className="text-sm">{dayLabel}</div>
-                                            </div>
-                                            <div className="min-w-0">
-                                                <h4 className="font-medium text-xs truncate">{ev.title || ev.name || 'Scheduled Event'}</h4>
-                                                {ev.description && (
-                                                    <p className="text-[10px] text-muted-foreground truncate">{ev.description}</p>
-                                                )}
-                                            </div>
+                                            <div className="text-xs leading-none" style={{ color: 'var(--text-muted)' }}>{monthLabel}</div>
+                                            <div className="text-sm font-semibold leading-tight mt-0.5" style={{ color: 'var(--text-primary)' }}>{dayLabel}</div>
                                         </div>
-                                    );
-                                })}
-                            </div>
+                                        <div className="min-w-0 flex-1">
+                                            <div className="font-medium text-xs truncate" style={{ color: 'var(--text-primary)' }}>
+                                                {ev.title || ev.name || 'Scheduled Event'}
+                                            </div>
+                                            {ev.description && (
+                                                <div className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                                                    {ev.description}
+                                                </div>
+                                            )}
+                                        </div>
+                                    </button>
+                                );
+                            })
                         )}
-                        <button 
-                            onClick={() => navigate('/collaboration/consulting')}
-                            className="w-full mt-3 text-[10px] text-muted-foreground hover:text-brand-primary transition-colors flex items-center justify-center gap-1 cursor-pointer"
-                        >
-                            <LinkIcon className="size-2.5" /> Open Calendar & Bookings
-                        </button>
                     </div>
-                </div>
+                </section>
             </div>
         </div>
         </>

@@ -23,6 +23,7 @@ import {
 import { ProfileAvatarControl, ThemeBrandingWorkspace } from 'synolic.core/blueprints';
 import { toast } from 'sonner';
 import { useAuth } from '@/shared/contexts/AuthContext';
+import { getViewAsHeaders } from '@/shared/lib/viewAs';
 import { supabaseHub } from '@/shared/lib/supabase';
 import { listSpokeEntities, saveSpokeEntity, updateSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
 import CorporateEntitiesWorkspace from '@/workspace/shared/CorporateEntitiesWorkspace';
@@ -60,7 +61,7 @@ const BLADE_META = {
     label: 'Company Profile',
     category: 'General',
     icon: Building2,
-    adminOnly: true,
+    adminOnly: false,
     filters: [
       { label: 'Legal Entity', slug: 'legal-entity' },
       { label: 'Tax IDs (UBI & EIN)', slug: 'tax-ids' },
@@ -72,7 +73,7 @@ const BLADE_META = {
     label: 'Theme & Branding',
     category: 'General',
     icon: Palette,
-    adminOnly: true,
+    adminOnly: false,
     filters: [
       { label: 'All Studio', slug: 'all' },
       { label: 'Brand Identity', slug: 'branding' },
@@ -85,7 +86,7 @@ const BLADE_META = {
     label: 'Navigation Builder',
     category: 'Shell',
     icon: GitBranch,
-    adminOnly: true,
+    adminOnly: false,
     filters: [
       { label: 'All Menus', slug: 'all' },
       { label: 'App Menu', slug: 'app-menu' },
@@ -96,7 +97,7 @@ const BLADE_META = {
     label: 'Communication Channels',
     category: 'Integrations',
     icon: MessagesSquare,
-    adminOnly: true,
+    adminOnly: false,
     filters: [
       { label: 'Email', slug: 'email' },
       { label: 'SMS', slug: 'sms' },
@@ -221,6 +222,7 @@ export default function CloudBaudSettingsPage() {
   const [profileCustomPronouns, setProfileCustomPronouns] = useState('');
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileSaveMsg, setProfileSaveMsg] = useState('');
+  const [viewAsAvatarUrl, setViewAsAvatarUrl] = useState('');
 
   const loadWorkspaces = useCallback(async () => {
     try {
@@ -284,7 +286,7 @@ export default function CloudBaudSettingsPage() {
         throw new Error('Sign in with a Hub session to load Settings from CBDC-HUB and CBDC-SPOKE.');
       }
       const res = await fetch('/api/settings', {
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${token}`, ...getViewAsHeaders() },
         cache: 'no-store',
       });
       const json = await res.json().catch(() => ({}));
@@ -297,7 +299,7 @@ export default function CloudBaudSettingsPage() {
     } finally {
       setLoading(false);
     }
-  }, [session?.access_token]);
+  }, [session?.access_token, viewAs?.role, viewAs?.workspace, viewAs?.personEmail, viewAs?.personName]);
 
   useEffect(() => {
     void loadSettings();
@@ -321,17 +323,54 @@ export default function CloudBaudSettingsPage() {
     }
   }, []);
 
+  const isViewAsActive = Boolean(viewAs?.role);
+  const isViewAsPerson = Boolean(viewAs?.personEmail || viewAs?.personName);
+  const effectiveUserEmail = (isViewAsActive && viewAs?.personEmail) || data?.user?.email || user?.email || '';
+  const effectiveUserName =
+    (isViewAsActive && viewAs?.personName) ||
+    data?.user?.fullName ||
+    (isViewAsPerson ? '' : (user?.user_metadata?.display_name || user?.user_metadata?.full_name || user?.full_name || ''));
+
   useEffect(() => {
-    const metaFull =
-      data?.user?.fullName ||
-      user?.user_metadata?.display_name ||
-      user?.user_metadata?.full_name ||
-      user?.full_name ||
-      '';
-    const metaNick = data?.user?.nickname || user?.user_metadata?.nickname || '';
-    const metaPronouns = data?.user?.pronouns || user?.user_metadata?.pronouns || '';
+    const metaFull = isViewAsActive
+      ? (viewAs?.personName || data?.user?.fullName || '')
+      : (data?.user?.fullName ||
+          user?.user_metadata?.display_name ||
+          user?.user_metadata?.full_name ||
+          user?.full_name ||
+          '');
+    const metaNick = isViewAsActive ? '' : (data?.user?.nickname || user?.user_metadata?.nickname || '');
+    const metaPronouns = isViewAsActive ? '' : (data?.user?.pronouns || user?.user_metadata?.pronouns || '');
     applyProfileFields(metaFull, metaNick, metaPronouns);
 
+    if (isViewAsActive) {
+      setViewAsAvatarUrl('');
+      const targetEmail = String(viewAs?.personEmail || '').trim().toLowerCase();
+      if (!targetEmail) return undefined;
+      let active = true;
+      listSpokeEntities('profile', { limit: 50 })
+        .then((rows) => {
+          if (!active || !Array.isArray(rows)) return;
+          const match = rows.find(
+            (r) => String(r?.email || '').trim().toLowerCase() === targetEmail && r?.avatar_url
+          );
+          if (match?.avatar_url) {
+            setViewAsAvatarUrl(match.avatar_url);
+            return;
+          }
+          return listSpokeEntities('contact', { limit: 100 }).then((cRows) => {
+            if (!active || !Array.isArray(cRows)) return;
+            const cMatch = cRows.find(
+              (r) => String(r?.email || '').trim().toLowerCase() === targetEmail && r?.avatar_url
+            );
+            if (cMatch?.avatar_url) setViewAsAvatarUrl(cMatch.avatar_url);
+          });
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    }
     const uid = user?.id;
     if (!uid) return undefined;
     let active = true;
@@ -350,6 +389,9 @@ export default function CloudBaudSettingsPage() {
       active = false;
     };
   }, [
+    isViewAsActive,
+    viewAs?.personName,
+    viewAs?.personEmail,
     user?.id,
     user?.full_name,
     user?.user_metadata?.display_name,
@@ -364,6 +406,10 @@ export default function CloudBaudSettingsPage() {
 
   const handleSaveProfile = async (e) => {
     e.preventDefault();
+    if (isViewAsActive) {
+      toast.info('Profile editing is disabled during View As preview.');
+      return;
+    }
     if (!user?.id || profileSaving) return;
     setProfileSaving(true);
     setProfileSaveMsg('');
@@ -565,7 +611,12 @@ export default function CloudBaudSettingsPage() {
   if (activeBlade === 'navigation') {
     return (
       <div className="flex-1 min-h-0 flex flex-col">
-        <SettingsNavigationPage scopeFilter={navScopeFilter} />
+        <SettingsNavigationPage
+          scopeFilter={navScopeFilter}
+          isAdmin={isAdmin && !isViewAsActive}
+          workspaceSlug={viewAs?.workspace || null}
+          isViewAsReadOnly={isViewAsActive}
+        />
       </div>
     );
   }
@@ -603,6 +654,28 @@ export default function CloudBaudSettingsPage() {
         activeFilter={activeFilter}
         onFilterChange={(slug) => navigate(`/settings/channels/${slug}`)}
       />
+    );
+  }
+
+  const isStrictPrimitivesUser =
+    !isViewAsActive &&
+    isAppOwnerOrAdmin &&
+    String(user?.email || '').trim().toLowerCase() === 'jish.nath@cloudbaud.com';
+
+  if (activeBlade === 'primitives' && !isStrictPrimitivesUser) {
+    return (
+      <div className="flex-1 min-h-0 flex flex-col p-6" style={{ background: 'var(--bg-primary)' }}>
+        <div
+          className="p-4 rounded-lg border flex items-center gap-2.5 text-xs max-w-2xl"
+          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--status-warn)' }}
+        >
+          <ShieldAlert className="w-4 h-4 shrink-0" />
+          <span>
+            <strong>Primitives (Core)</strong> is strictly restricted to{' '}
+            <code className="font-mono">app_admin</code> (<code className="font-mono">jish.nath@cloudbaud.com</code>).
+          </span>
+        </div>
+      </div>
     );
   }
 
@@ -716,20 +789,70 @@ export default function CloudBaudSettingsPage() {
 
         {activeBlade === 'profile' && activeFilterObj.slug !== 'login-activity' && (
           <div className="space-y-3">
+            {isViewAsActive && (
+              <div
+                className="p-3 rounded-lg border flex items-center gap-2 text-xs"
+                style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--text-primary)' }}
+              >
+                <User className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+                <span>
+                  Viewing Settings as{' '}
+                  <strong className="font-semibold">
+                    {effectiveUserName || effectiveUserEmail || viewAs?.role}
+                  </strong>
+                  {effectiveUserEmail && effectiveUserName ? ` (${effectiveUserEmail})` : ''} —{' '}
+                  <span className="font-mono">{viewAs?.role}</span>
+                  {viewAs?.workspace ? ` in ${viewAs.workspaceName || viewAs.workspace}` : ''}. Read-only preview.
+                </span>
+              </div>
+            )}
             {activeFilterObj.slug === 'account-info' && (
               <div className="space-y-3">
                 <div
                   className="p-4 rounded-xl border space-y-3"
                   style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
                 >
-                  <ProfileAvatarControl
-                    key={user?.id || 'anon'}
-                    supabaseHub={avatarProfileHub}
-                    name={data?.user?.fullName || user?.user_metadata?.full_name || user?.full_name}
-                    email={data?.user?.email || user?.email}
-                    uploadEndpoint={null}
-                    cacheKeyPrefix={user?.id ? `cbdc_user_${user.id}` : 'cbdc_user_anon'}
-                  />
+                  {isViewAsActive ? (
+                    <div className="flex items-center gap-3">
+                      {viewAsAvatarUrl ? (
+                        <img
+                          src={viewAsAvatarUrl}
+                          alt={effectiveUserName || effectiveUserEmail || 'Preview User'}
+                          className="w-12 h-12 rounded-full object-cover shrink-0 border"
+                          style={{ borderColor: 'var(--border)' }}
+                        />
+                      ) : (
+                        <div
+                          className="w-12 h-12 rounded-full flex items-center justify-center font-semibold text-sm shrink-0"
+                          style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+                        >
+                          {(effectiveUserName || effectiveUserEmail || '?')
+                            .split(/[\s.@]+/)
+                            .filter(Boolean)
+                            .slice(0, 2)
+                            .map((p) => p[0]?.toUpperCase())
+                            .join('')}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                          {effectiveUserName || effectiveUserEmail || 'Preview User'}
+                        </div>
+                        <div className="text-xs truncate font-mono" style={{ color: 'var(--text-muted)' }}>
+                          {effectiveUserEmail || '—'}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <ProfileAvatarControl
+                      key={user?.id || 'anon'}
+                      supabaseHub={avatarProfileHub}
+                      name={data?.user?.fullName || user?.user_metadata?.full_name || user?.full_name}
+                      email={data?.user?.email || user?.email}
+                      uploadEndpoint={null}
+                      cacheKeyPrefix={user?.id ? `cbdc_user_${user.id}` : 'cbdc_user_anon'}
+                    />
+                  )}
                 </div>
 
                 <form
@@ -913,7 +1036,7 @@ export default function CloudBaudSettingsPage() {
                     value={newWorkspaceName}
                     onChange={(e) => setNewWorkspaceName(e.target.value)}
                     placeholder="New workspace name (e.g. SC Bootcamp)"
-                    className="h-7 px-2 rounded border text-xs min-w-[220px]"
+                    className="h-7 px-2 rounded border text-xs min-w-55"
                     style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                   />
                   <input
@@ -921,7 +1044,7 @@ export default function CloudBaudSettingsPage() {
                     value={newWorkspaceBotName}
                     onChange={(e) => setNewWorkspaceBotName(e.target.value)}
                     placeholder="Bot alias (optional, e.g. SC Assistant)"
-                    className="h-7 px-2 rounded border text-xs min-w-[210px]"
+                    className="h-7 px-2 rounded border text-xs min-w-52.5"
                     style={{ background: 'var(--bg-elevated)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                   />
                   <button

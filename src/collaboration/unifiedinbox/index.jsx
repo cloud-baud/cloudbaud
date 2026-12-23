@@ -192,14 +192,20 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
     [providersInfo]
   );
   const hostingerMailboxes = useMemo(() => hostingerMeta?.mailboxes || [], [hostingerMeta]);
+  const gmailMeta = useMemo(
+    () => (providersInfo || []).find((p) => p.id === 'gmail') || null,
+    [providersInfo]
+  );
+  const gmailMailboxes = useMemo(() => gmailMeta?.mailboxes || [], [gmailMeta]);
+  const isImapProvider = (p) => p === 'hostinger' || p === 'gmail';
 
   const triageKeyFor = useCallback((m) => {
     const provider = m.provider || 'resend';
     const rawId = m.rawId || m.id;
-    if (provider === 'hostinger') {
+    if (isImapProvider(provider)) {
       const mb = m.account || m.mailbox || 'default';
       const folder = m.folder || 'INBOX';
-      return `hostinger:${mb}:${folder}:${rawId}`;
+      return `${provider}:${mb}:${folder}:${rawId}`;
     }
     return String(rawId);
   }, []);
@@ -207,8 +213,8 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
   const legacyTriageKeyFor = useCallback((m) => {
     const provider = m.provider || 'resend';
     const rawId = m.rawId || m.id;
-    if (provider === 'hostinger') {
-      return `hostinger:${m.account || m.mailbox || 'default'}:${rawId}`;
+    if (isImapProvider(provider)) {
+      return `${provider}:${m.account || m.mailbox || 'default'}:${rawId}`;
     }
     return String(rawId);
   }, []);
@@ -248,9 +254,11 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
     try {
       const { providers } = await loadDiscovery();
       const hMeta = (providers || []).find((p) => p.id === 'hostinger') || null;
+      const gMeta = (providers || []).find((p) => p.id === 'gmail') || null;
       const rMeta = (providers || []).find((p) => p.id === 'resend') || null;
 
       const readyMailboxes = (hMeta?.mailboxes || []).filter((m) => m.hasPassword);
+      const readyGmailMailboxes = (gMeta?.mailboxes || []).filter((m) => m.hasPassword);
       const tasks = [];
 
       // 1. Fetch ALL ready Hostinger IMAP mailboxes in parallel
@@ -278,6 +286,34 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
               emails: res.emails || [],
             }))
             .catch(() => ({ kind: 'email_outbound', provider: 'hostinger', account: mb.email, emails: [] }))
+        );
+      }
+
+      // 1b. Fetch ALL ready Gmail IMAP mailboxes in parallel
+      for (const mb of readyGmailMailboxes) {
+        const mbQuery = `&mailbox=${encodeURIComponent(mb.email)}`;
+        tasks.push(
+          api(`/api/emails?provider=gmail${mbQuery}&action=list&type=inbox&limit=200`)
+            .then((res) => ({
+              kind: 'email_inbound',
+              provider: 'gmail',
+              account: mb.email,
+              emails: res.emails || [],
+            }))
+            .catch((e) => {
+              warnings.push(`Gmail (${mb.email}): ${e.message}`);
+              return { kind: 'email_inbound', provider: 'gmail', account: mb.email, emails: [] };
+            })
+        );
+        tasks.push(
+          api(`/api/emails?provider=gmail${mbQuery}&action=list&type=sent&limit=100`)
+            .then((res) => ({
+              kind: 'email_outbound',
+              provider: 'gmail',
+              account: mb.email,
+              emails: res.emails || [],
+            }))
+            .catch(() => ({ kind: 'email_outbound', provider: 'gmail', account: mb.email, emails: [] }))
         );
       }
 
@@ -336,14 +372,14 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
         if (r.kind === 'email_inbound') {
           for (const e of r.emails) {
             const matchedTo = (e.to || []).map(bareEmailAddress).find((a) => a.endsWith('@cloudbaud.com'));
-            const acct = r.provider === 'hostinger' ? r.account : matchedTo || r.account;
-            nextInbound.push({ ...e, channel: 'email', provider: r.provider, account: acct, mailbox: r.provider === 'hostinger' ? r.account : '' });
+            const acct = isImapProvider(r.provider) ? r.account : matchedTo || r.account;
+            nextInbound.push({ ...e, channel: 'email', provider: r.provider, account: acct, mailbox: isImapProvider(r.provider) ? r.account : '' });
           }
         } else if (r.kind === 'email_outbound') {
           for (const e of r.emails) {
             const fromAddr = bareEmailAddress(e.from);
-            const acct = r.provider === 'hostinger' ? r.account : fromAddr.endsWith('@cloudbaud.com') ? fromAddr : r.account;
-            nextOutbound.push({ ...e, channel: 'email', provider: r.provider, account: acct, mailbox: r.provider === 'hostinger' ? r.account : '' });
+            const acct = isImapProvider(r.provider) ? r.account : fromAddr.endsWith('@cloudbaud.com') ? fromAddr : r.account;
+            nextOutbound.push({ ...e, channel: 'email', provider: r.provider, account: acct, mailbox: isImapProvider(r.provider) ? r.account : '' });
           }
         } else if (r.kind === 'comms') {
           nextComms.push(...r.items);
@@ -361,12 +397,12 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
               agent_reason: d.agent_reason || '',
             };
             if (d.triage_key) nextTriage[d.triage_key] = meta;
-            if (d.provider === 'hostinger' && d.email_id) {
+            if (isImapProvider(d.provider) && d.email_id) {
               const mb = d.mailbox || 'default';
               const fld = d.folder || 'INBOX';
-              nextTriage[`hostinger:${mb}:${fld}:${d.email_id}`] = meta;
+              nextTriage[`${d.provider}:${mb}:${fld}:${d.email_id}`] = meta;
               if (fld.toUpperCase() === 'INBOX') {
-                nextTriage[`hostinger:${mb}:${d.email_id}`] = meta;
+                nextTriage[`${d.provider}:${mb}:${d.email_id}`] = meta;
               }
             } else if (d.email_id && !d.provider) {
               nextTriage[String(d.email_id)] = meta;
@@ -462,7 +498,7 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
     });
 
     const ob = outbound.map((m) => {
-      const folder = m.folder || (m.provider === 'hostinger' ? 'INBOX.Sent' : '');
+      const folder = m.folder || (isImapProvider(m.provider) ? 'INBOX.Sent' : '');
       const base = {
         rawId: m.id,
         channel: 'email',
@@ -556,8 +592,8 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
         const type = msg.direction === 'outbound' ? 'sent' : 'inbox';
         const mb = msg.account || msg.mailbox || '';
         const query =
-          msg.provider === 'hostinger'
-            ? `/api/emails?provider=hostinger&mailbox=${encodeURIComponent(mb)}&action=get&type=${type}&folder=${encodeURIComponent(folder)}&id=${encodeURIComponent(rawId)}`
+          isImapProvider(msg.provider)
+            ? `/api/emails?provider=${encodeURIComponent(msg.provider)}&mailbox=${encodeURIComponent(mb)}&action=get&type=${type}&folder=${encodeURIComponent(folder)}&id=${encodeURIComponent(rawId)}`
             : `/api/emails?provider=resend&action=get&type=${type}&id=${encodeURIComponent(rawId)}`;
         const { email } = await api(query);
         setDetails((prev) => ({
@@ -568,11 +604,11 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
             attachments: Array.isArray(email.attachments) ? email.attachments : [],
           },
         }));
-        if (msg.provider === 'hostinger' && msg.seen === false) {
+        if (isImapProvider(msg.provider) && msg.seen === false) {
           const setter = msg.direction === 'outbound' ? setOutbound : setInbound;
           setter((prev) =>
             prev.map((m) =>
-              m.provider === 'hostinger' && m.account === mb && (m.folder || 'INBOX') === folder && String(m.id) === String(rawId)
+              m.provider === msg.provider && m.account === mb && (m.folder || 'INBOX') === folder && String(m.id) === String(rawId)
                 ? { ...m, seen: true }
                 : m
             )
@@ -611,7 +647,7 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
       type,
       id: String(rawId),
     });
-    if (msg.provider === 'hostinger') {
+    if (isImapProvider(msg.provider)) {
       if (mb) params.set('mailbox', mb);
       if (msg.folder) params.set('folder', msg.folder);
       if (att.index !== undefined && att.index !== null) params.set('index', String(att.index));
@@ -741,10 +777,10 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
         .map((id) => messages.find((m) => m.id === id))
         .filter(Boolean)
         .map((msg) => {
-          const isHostinger = msg.provider === 'hostinger';
+          const isImap = isImapProvider(msg.provider);
           const isEmail = (msg.channel || 'email') === 'email';
           const tKey = isEmail ? triageKeyFor(msg) : `${msg.channel}:${msg.rawId}`;
-          return { msg, tKey, isHostinger, isEmail };
+          return { msg, tKey, isImap, isEmail };
         });
 
       setTriage((t) => {
@@ -757,11 +793,11 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
       });
       try {
         await Promise.all(
-          targets.map(({ msg, tKey, isHostinger, isEmail }) => {
+          targets.map(({ msg, tKey, isImap, isEmail }) => {
             const mb = msg.account || msg.mailbox || 'default';
             const folder = msg.folder || 'INBOX';
-            const slug = isHostinger
-              ? `email-hostinger-${sanitizeSlugPart(mb)}-${sanitizeSlugPart(folder)}-${msg.rawId}`
+            const slug = isImap
+              ? `email-${sanitizeSlugPart(msg.provider)}-${sanitizeSlugPart(mb)}-${sanitizeSlugPart(folder)}-${msg.rawId}`
               : isEmail
                 ? `email-${msg.rawId}`
                 : `comms-${sanitizeSlugPart(msg.channel)}-${sanitizeSlugPart(msg.rawId)}`;
@@ -774,8 +810,8 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
                 data: {
                   email_id: msg.rawId,
                   pipeline_stage: stage,
-                  ...(isHostinger
-                    ? { provider: 'hostinger', mailbox: mb, folder, triage_key: tKey }
+                  ...(isImap
+                    ? { provider: msg.provider, mailbox: mb, folder, triage_key: tKey }
                     : !isEmail
                       ? { channel: msg.channel, provider: msg.provider, triage_key: tKey }
                       : {}),
@@ -797,8 +833,8 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
       if (!ids?.length) return;
       const targetSet = new Set(ids);
       const targets = messages.filter((m) => targetSet.has(m.id));
-      const hostingerTargets = targets.filter((m) => m.provider === 'hostinger');
-      const otherTargets = targets.filter((m) => m.provider !== 'hostinger');
+      const imapTargets = targets.filter((m) => isImapProvider(m.provider));
+      const otherTargets = targets.filter((m) => !isImapProvider(m.provider));
 
       if (otherTargets.length > 0) {
         await saveStage(
@@ -806,15 +842,15 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
           'Deleted'
         );
       }
-      if (hostingerTargets.length === 0) return;
+      if (imapTargets.length === 0) return;
 
       const groups = new Map();
-      for (const m of hostingerTargets) {
+      for (const m of imapTargets) {
         const type = m.direction === 'outbound' ? 'sent' : 'inbox';
         const mb = m.account || m.mailbox || '';
         const folder = m.folder || '';
-        const key = `${mb}|${type}|${folder}`;
-        if (!groups.has(key)) groups.set(key, { mailbox: mb, type, folder, ids: [] });
+        const key = `${m.provider}|${mb}|${type}|${folder}`;
+        if (!groups.has(key)) groups.set(key, { provider: m.provider, mailbox: mb, type, folder, ids: [] });
         groups.get(key).ids.push(m.rawId || m.id);
       }
 
@@ -824,7 +860,7 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
             api('/api/emails', {
               method: 'POST',
               body: JSON.stringify({
-                provider: 'hostinger',
+                provider: g.provider,
                 mailbox: g.mailbox,
                 action: 'delete',
                 type: g.type,
@@ -834,7 +870,7 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
             })
           )
         );
-        const removeIds = new Set(hostingerTargets.map((m) => makeUiId(m)));
+        const removeIds = new Set(imapTargets.map((m) => makeUiId(m)));
         setInbound((prev) => prev.filter((m) => !removeIds.has(makeUiId({ ...m, rawId: m.id, channel: 'email', direction: 'inbound', folder: m.folder || 'INBOX' }))));
         setOutbound((prev) => prev.filter((m) => !removeIds.has(makeUiId({ ...m, rawId: m.id, channel: 'email', direction: 'outbound', folder: m.folder || 'INBOX.Sent' }))));
       } catch (e) {
@@ -845,7 +881,7 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
   );
 
   const handleToggleRead = useCallback(async (msg) => {
-    if (!msg || msg.provider !== 'hostinger') return;
+    if (!msg || !isImapProvider(msg.provider)) return;
     const nextSeen = msg.seen === false;
     const action = nextSeen ? 'mark_read' : 'mark_unread';
     const type = msg.direction === 'outbound' ? 'sent' : 'inbox';
@@ -855,7 +891,7 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
       await api('/api/emails', {
         method: 'POST',
         body: JSON.stringify({
-          provider: 'hostinger',
+          provider: msg.provider,
           mailbox: mb,
           action,
           type,
@@ -866,7 +902,7 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
       const setter = msg.direction === 'outbound' ? setOutbound : setInbound;
       setter((prev) =>
         prev.map((m) =>
-          m.provider === 'hostinger' && m.account === mb && (m.folder || folder) === folder && String(m.id) === String(msg.rawId)
+          m.provider === msg.provider && m.account === mb && (m.folder || folder) === folder && String(m.id) === String(msg.rawId)
             ? { ...m, seen: nextSeen }
             : m
         )
@@ -938,13 +974,13 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
       }
 
       const replyTo = msg.reply_to?.[0] || msg.from;
-      const isHostinger = msg.provider === 'hostinger';
+      const isImap = isImapProvider(msg.provider);
       const account = msg.account || msg.mailbox || '';
       await api('/api/emails', {
         method: 'POST',
         body: JSON.stringify({
-          provider: isHostinger ? 'hostinger' : 'resend',
-          ...(isHostinger ? { mailbox: account } : account && account !== 'cloudbaud.com' ? { from: account } : {}),
+          provider: isImap ? msg.provider : 'resend',
+          ...(isImap ? { mailbox: account } : account && account !== 'cloudbaud.com' ? { from: account } : {}),
           action: 'send',
           to: replyTo,
           subject: /^re:/i.test(msg.subject) ? msg.subject : `Re: ${msg.subject}`,
@@ -967,15 +1003,25 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
         return;
       }
 
-      const isHostinger =
-        provider === 'hostinger' ||
-        (!provider && hostingerMailboxes.some((m) => m.hasPassword && m.email === from));
+      const inferredProvider =
+        provider ||
+        (hostingerMailboxes.some((m) => m.hasPassword && m.email === from)
+          ? 'hostinger'
+          : gmailMailboxes.some((m) => m.hasPassword && m.email === from)
+            ? 'gmail'
+            : 'resend');
+      const isImap = isImapProvider(inferredProvider);
       await api('/api/emails', {
         method: 'POST',
         body: JSON.stringify({
-          provider: isHostinger ? 'hostinger' : 'resend',
-          ...(isHostinger
-            ? { mailbox: from || hostingerMeta?.defaultMailbox || '' }
+          provider: inferredProvider,
+          ...(isImap
+            ? {
+                mailbox:
+                  from ||
+                  (inferredProvider === 'gmail' ? gmailMeta?.defaultMailbox : hostingerMeta?.defaultMailbox) ||
+                  '',
+              }
             : from
               ? { from }
               : {}),
@@ -1031,7 +1077,7 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
     for (const key of keys) {
       const connected =
         key === 'email'
-          ? Boolean(hostingerMeta?.configured || resendMeta?.configured)
+          ? Boolean(hostingerMeta?.configured || gmailMeta?.configured || resendMeta?.configured)
           : Boolean(enabledConnectorForChannel(key));
       list.push({
         id: key,
@@ -1041,7 +1087,7 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
       });
     }
     return list;
-  }, [messages, channelCatalog, hostingerMeta, resendMeta, enabledConnectorForChannel]);
+  }, [messages, channelCatalog, hostingerMeta, gmailMeta, resendMeta, enabledConnectorForChannel]);
 
   const accountOptions = useMemo(() => {
     const opts = [];
@@ -1058,6 +1104,15 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
         label: `${mb.email} (Hostinger)`,
         channel: 'email',
         provider: 'hostinger',
+        ready: Boolean(mb.hasPassword),
+      });
+    }
+    for (const mb of gmailMailboxes) {
+      push({
+        id: mb.email,
+        label: `${mb.email} (Gmail)`,
+        channel: 'email',
+        provider: 'gmail',
         ready: Boolean(mb.hasPassword),
       });
     }
@@ -1089,7 +1144,7 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
       }
     }
     return opts;
-  }, [hostingerMailboxes, resendAccounts, resendMeta, channelCatalog]);
+  }, [hostingerMailboxes, gmailMailboxes, resendAccounts, resendMeta, channelCatalog]);
 
   const composeFromOptions = useMemo(() => {
     const opts = [];
@@ -1100,6 +1155,15 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
         label: `${mb.email} (Hostinger SMTP)`,
         channel: 'email',
         provider: 'hostinger',
+      });
+    }
+    for (const mb of gmailMailboxes) {
+      if (!mb.hasPassword) continue;
+      opts.push({
+        value: mb.email,
+        label: `${mb.email} (Gmail SMTP)`,
+        channel: 'email',
+        provider: 'gmail',
       });
     }
     for (const a of resendAccounts) {
@@ -1128,7 +1192,7 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
       }
     }
     return opts;
-  }, [hostingerMailboxes, resendAccounts, channelCatalog]);
+  }, [hostingerMailboxes, gmailMailboxes, resendAccounts, channelCatalog]);
 
   const composeChannels = useMemo(
     () => channelOptions.filter((c) => c.id !== 'all').map((c) => ({ id: c.id, label: c.label })),
@@ -1158,7 +1222,7 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
   }, [jobAgentProvider, activeAccount, hostingerMailboxes, hostingerMeta]);
 
   const nothingConfigured =
-    providersInfo && !hostingerMeta?.configured && !resendMeta?.configured && commsMessages.length === 0;
+    providersInfo && !hostingerMeta?.configured && !gmailMeta?.configured && !resendMeta?.configured && commsMessages.length === 0;
 
   return (
     <div className="flex flex-col h-full min-h-0" style={{ background: 'var(--bg-primary)' }}>
@@ -1281,7 +1345,7 @@ function CloudBaudInboxPageInner({ workspaceSlug = '', isAdmin = false }) {
         >
           <span>
             No communication channels are connected yet. Enable <strong>Hostinger Email</strong>,{' '}
-            <strong>Resend</strong>, <strong>WhatsApp</strong>, or <strong>SMS</strong> in Settings.
+            <strong>Gmail</strong>, <strong>Resend</strong>, <strong>WhatsApp</strong>, or <strong>SMS</strong> in Settings.
           </span>
           <Link
             to="/settings/channels/email"

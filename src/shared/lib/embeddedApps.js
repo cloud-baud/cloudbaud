@@ -32,6 +32,25 @@ export const KNOWN_APP_URLS = {
 const BARE_HOSTNAME_RE = /^[a-z0-9.-]+\.[a-z]{2,}(?:\/.*)?$/i;
 
 /**
+ * External hostnames known to send X-Frame-Options: SAMEORIGIN / DENY or restrictive CSP frame-ancestors.
+ * EmbeddedAppFrame shows a clean "Open in New Tab" card instead of a broken browser error frame.
+ */
+export const NON_EMBEDDABLE_HOSTS = new Set([
+  'ce.seattlecentral.edu', // Verified: returns X-Frame-Options: SAMEORIGIN
+]);
+
+export function isKnownNonEmbeddableUrl(rawUrl) {
+  const safe = normalizeExternalAppUrl(rawUrl);
+  if (!safe) return false;
+  try {
+    const host = new URL(safe).hostname.toLowerCase();
+    return NON_EMBEDDABLE_HOSTS.has(host);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Validates and normalizes an external app URL or bare hostname to an http(s) URL string.
  * Returns null for invalid, empty, or non-http(s) URLs (e.g. javascript:, data:).
  */

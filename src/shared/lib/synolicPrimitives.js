@@ -145,7 +145,7 @@ export function extractTopbarSearchSpec(screen) {
   if (!ctrl) return { ...DEFAULT_TOPBAR_SEARCH_SPEC, visible: false };
   const props = ctrl.props && typeof ctrl.props === 'object' ? ctrl.props : {};
   return {
-    widthPx: clampInt(ctrl.w, 80, 260, DEFAULT_TOPBAR_SEARCH_SPEC.widthPx),
+    widthPx: clampInt(ctrl.w, 100, 420, DEFAULT_TOPBAR_SEARCH_SPEC.widthPx),
     heightPx: clampInt(ctrl.h, 22, 56, DEFAULT_TOPBAR_SEARCH_SPEC.heightPx),
     placeholder:
       typeof props.placeholder === 'string'
@@ -711,6 +711,7 @@ export async function readNavContext({ includeAll = false, workspaceSlug = null,
       topbarScreen: json.topbarScreen || null,
       mobileShellScreen: json.mobileShellScreen || null,
       tier2L2Screen: json.tier2L2Screen || json.screens?.[TIER2_L2_BAR_SCREEN_SLUG] || null,
+      userNavPrefs: json.userNavPrefs || null,
       screens: json.screens || null,
       source: json.source || 'saas.entities',
       status: res.status,
@@ -1196,6 +1197,44 @@ export async function reorderNavItems({
       parent_id,
       ...(cleanApp ? { app_slug: cleanApp } : {}),
       items,
+    }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || json?.ok === false) {
+    throw new Error(json?.error || `HTTP ${res.status}`);
+  }
+  invalidateNavCache();
+  if (notify === 'external') {
+    notifyNavUpdated({ source: 'shell_optimistic_reorder' });
+  } else if (notify) {
+    notifyNavUpdated();
+  }
+  return json;
+}
+
+/**
+ * Saves per-user navigation overrides (Policy: nav.user_navigation_builder) without mutating shared tenant nav.
+ */
+export async function saveUserNavPrefs({
+  workspaceSlug = null,
+  overrides = {},
+  notify = 'external',
+} = {}) {
+  const token = await getBearerToken();
+  if (!token) throw new Error('Hub session required to save navigation preferences.');
+  const cleanWs = workspaceSlug ? String(workspaceSlug).trim().toLowerCase() : null;
+  const res = await fetch('/api/nav', {
+    method: 'POST',
+    credentials: 'omit',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      ...(cleanWs ? { 'X-Synolic-Workspace': cleanWs } : {}),
+    },
+    body: JSON.stringify({
+      action: 'save_user_prefs',
+      workspace_slug: cleanWs,
+      overrides: overrides && typeof overrides === 'object' ? overrides : {},
     }),
   });
   const json = await res.json().catch(() => ({}));

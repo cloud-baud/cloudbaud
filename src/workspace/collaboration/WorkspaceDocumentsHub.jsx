@@ -12,8 +12,10 @@ import {
   Eye,
   FileText,
   FolderOpen,
+  GitBranch,
   ListChecks,
   Loader2,
+  Lock,
   Paperclip,
   Pencil,
   RefreshCw,
@@ -153,6 +155,9 @@ export default function WorkspaceDocumentsHub({ workspaceSlug }) {
       }
       if (wiRes.status === 'fulfilled') {
         const sortedWi = (Array.isArray(wiRes.value) ? wiRes.value : []).sort((a, b) => {
+          const sa = Number(a.stage_order ?? Number.POSITIVE_INFINITY);
+          const sb = Number(b.stage_order ?? Number.POSITIVE_INFINITY);
+          if (sa !== sb) return sa - sb;
           const pOrder = { high: 0, medium: 1, low: 2 };
           const pa = pOrder[String(a.priority || '').toLowerCase()] ?? 3;
           const pb = pOrder[String(b.priority || '').toLowerCase()] ?? 3;
@@ -246,6 +251,14 @@ export default function WorkspaceDocumentsHub({ workspaceSlug }) {
     () => workItems.filter((w) => String(w.status || '').toLowerCase() === 'done').length,
     [workItems]
   );
+
+  const workItemBySlug = useMemo(() => {
+    const map = new Map();
+    for (const w of workItems) {
+      if (w.slug) map.set(w.slug, w);
+    }
+    return map;
+  }, [workItems]);
 
   const handleCopy = async (key, text) => {
     try {
@@ -1063,10 +1076,17 @@ export default function WorkspaceDocumentsHub({ workspaceSlug }) {
                 const isDone = status === 'done';
                 const isInProgress = status === 'in_progress';
                 const isBusy = togglingWorkId === item.id;
+                const deps = Array.isArray(item.depends_on) ? item.depends_on : [];
+                const unmetDeps = deps.filter((slug) => {
+                  const depItem = workItemBySlug.get(slug);
+                  return depItem && String(depItem.status || '').toLowerCase() !== 'done';
+                });
+                const isBlocked = !isDone && unmetDeps.length > 0;
+                const blocks = Array.isArray(item.blocks) ? item.blocks : [];
                 return (
                   <div
                     key={item.id || item.slug}
-                    className="p-3.5 rounded-lg border flex items-start gap-3"
+                    className={`p-3.5 rounded-lg border flex items-start gap-3 ${isBlocked ? 'opacity-80' : ''}`}
                     style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
                   >
                     <button
@@ -1074,7 +1094,11 @@ export default function WorkspaceDocumentsHub({ workspaceSlug }) {
                       onClick={() => handleToggleWorkItem(item)}
                       disabled={isBusy}
                       className="mt-0.5 shrink-0 cursor-pointer hover:opacity-80"
-                      title={`Status: ${STATUS_LABEL[status] || status} (click to cycle)`}
+                      title={
+                        isBlocked
+                          ? `Blocked by ${unmetDeps.length} prerequisite task${unmetDeps.length === 1 ? '' : 's'} (click to override status)`
+                          : `Status: ${STATUS_LABEL[status] || status} (click to cycle)`
+                      }
                       aria-label={`Toggle status for ${item.name}`}
                     >
                       {isBusy ? (
@@ -1083,6 +1107,8 @@ export default function WorkspaceDocumentsHub({ workspaceSlug }) {
                         <CheckCircle2 className="w-4 h-4" style={{ color: 'var(--status-ok, var(--accent))' }} />
                       ) : isInProgress ? (
                         <Clock className="w-4 h-4" style={{ color: 'var(--status-warn, var(--accent))' }} />
+                      ) : isBlocked ? (
+                        <Lock className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
                       ) : (
                         <Circle className="w-4 h-4" style={{ color: 'var(--text-muted)' }} />
                       )}
@@ -1090,13 +1116,40 @@ export default function WorkspaceDocumentsHub({ workspaceSlug }) {
 
                     <div className="flex-1 min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span
-                          className={`text-xs font-semibold ${isDone ? 'line-through opacity-70' : ''}`}
-                          style={{ color: 'var(--text-primary)' }}
-                        >
-                          {item.name || item.slug}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                          {item.stage_label && (
+                            <span
+                              className="px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold shrink-0"
+                              style={{
+                                background: 'var(--accent-soft)',
+                                color: 'var(--accent)',
+                              }}
+                            >
+                              {item.stage_order ? `${item.stage_order}. ` : ''}
+                              {item.stage_label}
+                            </span>
+                          )}
+                          <span
+                            className={`text-xs font-semibold ${isDone ? 'line-through opacity-70' : ''}`}
+                            style={{ color: 'var(--text-primary)' }}
+                          >
+                            {item.name || item.slug}
+                          </span>
+                        </div>
                         <div className="flex items-center gap-1.5 shrink-0">
+                          {isBlocked && (
+                            <span
+                              className="px-1.5 py-0.5 rounded text-[10px] font-mono border inline-flex items-center gap-1"
+                              style={{
+                                borderColor: 'var(--border)',
+                                background: 'var(--bg-secondary)',
+                                color: 'var(--text-muted)',
+                              }}
+                            >
+                              <Lock className="w-2.5 h-2.5" />
+                              <span>Blocked ({unmetDeps.length})</span>
+                            </span>
+                          )}
                           {item.priority && (
                             <span
                               className="px-1.5 py-0.5 rounded text-[10px] font-mono border uppercase"
@@ -1130,6 +1183,45 @@ export default function WorkspaceDocumentsHub({ workspaceSlug }) {
                         <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                           {item.description}
                         </p>
+                      )}
+                      {(deps.length > 0 || blocks.length > 0) && (
+                        <div
+                          className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11px]"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          {deps.length > 0 && (
+                            <span className="inline-flex items-center gap-1">
+                              <GitBranch className="w-3 h-3 shrink-0" />
+                              <span>
+                                Depends on:{' '}
+                                {deps.map((slug, idx) => {
+                                  const depItem = workItemBySlug.get(slug);
+                                  const depDone =
+                                    depItem && String(depItem.status || '').toLowerCase() === 'done';
+                                  const label = depItem?.name || slug;
+                                  return (
+                                    <span
+                                      key={slug}
+                                      className={depDone ? 'line-through opacity-75' : 'font-medium'}
+                                      style={depDone ? { color: 'var(--accent)' } : undefined}
+                                    >
+                                      {label}
+                                      {idx < deps.length - 1 ? '; ' : ''}
+                                    </span>
+                                  );
+                                })}
+                              </span>
+                            </span>
+                          )}
+                          {blocks.length > 0 && (
+                            <span>
+                              Unlocks:{' '}
+                              {blocks
+                                .map((slug) => workItemBySlug.get(slug)?.name || slug)
+                                .join('; ')}
+                            </span>
+                          )}
+                        </div>
                       )}
                       {item.source_doc_slug && (
                         <button
