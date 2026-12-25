@@ -18,11 +18,13 @@ const POLICY_SPECS = [
     scope: 'shell',
     rule: {
       description:
-        '40px Tier 2 domain sub-header renders only clean L2 domain tabs — zero redundant breadcrumbs, zero duplicated Settings blades, and zero pane toggles — hydrated dynamically from saas.entities (entity_type = screen, slug = component-tier2-l2-bar). Supports data-driven l2_align: right and mouse pointer drag reordering.',
+        '40px Tier 2 domain sub-header renders only clean, flat horizontal L2 underline tabs (h-full, border-b-2, transparent background, rounded-none; never pill/chip boxes) — zero redundant breadcrumbs, zero duplicated Settings blades, and zero pane toggles — hydrated dynamically from saas.entities (entity_type = screen, slug = component-tier2-l2-bar). Supports data-driven l2_align: right and mouse pointer drag reordering.',
       app_domain: 'cloudbaud.com',
       screen_entity_type: 'screen',
       screen_slug: SCREEN_SLUG,
       height_px: 40,
+      tab_style: 'underline',
+      forbid_pill_l2_items: true,
       l2_align_field: 'l2_align',
       allow_data_driven_l2_right_align: true,
       forbid_breadcrumbs_in_tier2: true,
@@ -71,6 +73,8 @@ const TIER2_L2_SCREEN_DATA = {
       label: 'L2 Domain Tabs',
       props: {
         axis: 'horizontal',
+        tabStyle: 'underline',
+        forbidPillItems: true,
         reorderEnabled: true,
         reorderMode: 'pointer',
         allowedRoles: ['app_admin', 'app_owner'],
@@ -251,8 +255,8 @@ async function main() {
     process.exit(2);
   }
 
-  const hubOpKey = 'cbdc-hub:policy:tier2_l2_screen_and_reorder:v1';
-  const spokeOpKey = 'cbdc-spoke:screen:component-tier2-l2-bar:v1';
+  const hubOpKey = 'cbdc-hub:policy:tier2_l2_screen_and_reorder:v2-underline';
+  const spokeOpKey = 'cbdc-spoke:screen:component-tier2-l2-bar:v2-underline';
 
   if (!VERIFY_ONLY) {
     await applyTarget('CBDC-HUB', HUB_URL, HUB_KEY, 'udm', hubOpKey);

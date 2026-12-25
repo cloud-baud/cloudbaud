@@ -4688,7 +4688,7 @@ export default function SynolicWorkspaceShell() {
           {!isSettingsRoute && (
           <nav
             ref={l2NavRef}
-            className="synolic-shell-nav flex items-center gap-1 overflow-x-auto no-scrollbar touch-scroll min-w-0 flex-1"
+            className="synolic-shell-nav flex items-center gap-1 h-full overflow-x-auto no-scrollbar touch-scroll min-w-0 flex-1"
           >
             {isApplyRoute && applyWorkspaceSlug && (() => {
               const isOnWorkspaceHome = activeL1?.nav_key === 'hub_home';
@@ -4699,19 +4699,19 @@ export default function SynolicWorkspaceShell() {
                 <>
                   <Link
                     to={`/apply/${applyWorkspaceSlug}`}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-medium transition-all whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 h-full px-3 border-b-2 rounded-none bg-transparent font-medium transition-colors whitespace-nowrap"
                     style={
                       isOnWorkspaceHome
                         ? {
                             fontSize: 'var(--font-l2-size, 14px)',
                             fontWeight: 600,
                             color: 'var(--accent)',
-                            background: 'var(--accent-soft)',
-                            border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
+                            borderBottomColor: 'var(--accent)',
                           }
                         : {
                             fontSize: 'var(--font-l2-size, 14px)',
                             color: 'var(--text-secondary)',
+                            borderBottomColor: 'transparent',
                           }
                     }
                     title={activeWorkspaceName ? `Back to ${activeWorkspaceName} Home` : 'Back to Workspace Home'}
@@ -4834,7 +4834,7 @@ export default function SynolicWorkspaceShell() {
                       if (shouldSuppressL2Click()) e.preventDefault();
                     }}
                     title={canDragThisTab && tier2L2Spec.reorderTooltip ? tier2L2Spec.reorderTooltip : undefined}
-                    className={`group inline-flex items-center gap-1.5 px-3 py-1 rounded-md font-medium transition-all whitespace-nowrap shrink-0 select-none ${
+                    className={`group inline-flex items-center gap-1.5 h-full px-3 border-b-2 rounded-none bg-transparent font-medium transition-colors whitespace-nowrap shrink-0 select-none ${
                       isPointerDragging ? 'opacity-35' : ''
                     } ${canDragThisTab ? 'cursor-grab active:cursor-grabbing' : ''}`}
                     style={
@@ -4843,12 +4843,12 @@ export default function SynolicWorkspaceShell() {
                             fontSize: 'var(--font-l2-size, 14px)',
                             fontWeight: 600,
                             color: 'var(--accent)',
-                            background: 'var(--accent-soft)',
-                            border: '1px solid color-mix(in srgb, var(--accent) 30%, transparent)',
+                            borderBottomColor: 'var(--accent)',
                           }
                         : {
                             fontSize: 'var(--font-l2-size, 14px)',
                             color: 'var(--text-secondary)',
+                            borderBottomColor: 'transparent',
                           }
                     }
                   >
@@ -4902,23 +4902,21 @@ export default function SynolicWorkspaceShell() {
                           ? `${baseTitle} · ${tier2L2Spec.reorderTooltip}`
                           : baseTitle
                       }
-                      className={`group inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border font-medium transition-all whitespace-nowrap shrink-0 hover:opacity-85 select-none ${
+                      className={`group inline-flex items-center gap-1.5 h-full px-2.5 border-b-2 rounded-none bg-transparent font-medium transition-colors whitespace-nowrap shrink-0 hover:opacity-85 select-none ${
                         isPointerDragging ? 'opacity-35' : ''
                       } ${canDragExternalL2 ? 'cursor-grab active:cursor-grabbing' : ''}`}
                       style={
                         isPortalActive
                           ? {
-                              fontSize: 'var(--font-l3-size, 13px)',
+                              fontSize: 'var(--font-l2-size, 14px)',
                               fontWeight: 600,
-                              background: 'var(--accent-soft)',
-                              borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)',
+                              borderBottomColor: 'var(--accent)',
                               color: 'var(--accent)',
                             }
                           : {
-                              fontSize: 'var(--font-l3-size, 13px)',
-                              background: 'var(--bg-elevated)',
-                              borderColor: 'var(--border)',
-                              color: 'var(--text-primary)',
+                              fontSize: 'var(--font-l2-size, 14px)',
+                              borderBottomColor: 'transparent',
+                              color: 'var(--text-secondary)',
                             }
                       }
                     >
@@ -4944,13 +4942,13 @@ export default function SynolicWorkspaceShell() {
                           aria-hidden="true"
                         />
                       )}
-                      <div className="flex items-center gap-1 shrink-0" data-l2-zone="site-links">
+                      <div className="flex items-center gap-1 h-full shrink-0" data-l2-zone="site-links">
                         {renderExternalSiteLinks()}
                       </div>
                     </>
                   )}
                   {hasRightGroup && (
-                    <div className="ml-auto pl-2 flex items-center gap-1 shrink-0">
+                    <div className="ml-auto pl-2 flex items-center gap-1 h-full shrink-0">
                       {rightInternalL2.length > 0 && (
                         <>
                           {hasLeftContent && (
@@ -4960,7 +4958,7 @@ export default function SynolicWorkspaceShell() {
                               aria-hidden="true"
                             />
                           )}
-                          <div ref={l2RightZoneRef} className="flex items-center gap-1 shrink-0">
+                          <div ref={l2RightZoneRef} className="flex items-center gap-1 h-full shrink-0">
                             {rightInternalL2.map((l2) => renderInternalL2Tab(l2, 'right'))}
                           </div>
                         </>
@@ -4974,7 +4972,7 @@ export default function SynolicWorkspaceShell() {
                               aria-hidden="true"
                             />
                           )}
-                          <div className="flex items-center gap-1 shrink-0" data-l2-zone="site-links">
+                          <div className="flex items-center gap-1 h-full shrink-0" data-l2-zone="site-links">
                             {renderExternalSiteLinks()}
                           </div>
                         </>
@@ -5003,15 +5001,15 @@ export default function SynolicWorkspaceShell() {
           {tier2L2Spec.showDragGhost && l2PointerDrag && (
             <div
               aria-hidden="true"
-              className="pointer-events-none fixed z-100 shadow-md rounded-md px-3 py-1 flex items-center gap-1.5 font-medium whitespace-nowrap"
+              className="pointer-events-none fixed z-100 shadow-md rounded-none border-b-2 px-3 flex items-center gap-1.5 font-medium whitespace-nowrap"
               style={{
                 left: `${l2PointerDrag.clientX - l2PointerDrag.grabOffsetX}px`,
                 top: `${l2PointerDrag.pillTop}px`,
                 height: `${l2PointerDrag.pillHeight}px`,
-                fontSize: l2PointerDrag.kind === 'external' ? 'var(--font-l3-size, 13px)' : 'var(--font-l2-size, 14px)',
-                background: 'var(--bg-elevated)',
-                border: '1px solid var(--accent)',
-                color: 'var(--text-primary)',
+                fontSize: 'var(--font-l2-size, 14px)',
+                background: 'var(--bg-surface)',
+                borderBottomColor: 'var(--accent)',
+                color: 'var(--accent)',
               }}
             >
               {tier2L2Spec.showGripHandle && (

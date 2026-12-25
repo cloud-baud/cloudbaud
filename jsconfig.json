@@ -5,5 +5,18 @@
     "paths": {
       "@/*": ["src/*"]
     }
-  }
+  },
+  "exclude": [
+    "node_modules",
+    "**/node_modules",
+    ".netlify",
+    "dist",
+    "dist-finance",
+    "build",
+    ".venv",
+    ".synolic-snapshots",
+    "public",
+    "docs",
+    "data"
+  ]
 }

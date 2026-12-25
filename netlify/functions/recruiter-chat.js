@@ -50,7 +50,7 @@ function getHeader(headers, name) {
   return '';
 }
 
-function resolveEnv(env = process.env) {
+export function resolveEnv(env = process.env) {
   return {
     hubUrl: String(env.VITE_CLOUDBAUD_SUPABASE_HUB_URL || env.VITE_SUPABASE_HUB_URL || '')
       .trim()
@@ -78,7 +78,7 @@ function spokeHeaders(spokeKey, extra = {}) {
 
 const RECRUITER_ADMIN_ROLES = new Set(['app_admin', 'app_owner', 'sys_admin', 'sysadmin']);
 
-async function verifyHubCaller(headers, cfg, appSlug = APP_SLUG) {
+export async function verifyHubCaller(headers, cfg, appSlug = APP_SLUG) {
   const auth = getHeader(headers, 'authorization');
   const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '';
   if (!token) {
@@ -131,7 +131,7 @@ async function verifyHubCaller(headers, cfg, appSlug = APP_SLUG) {
   return { ok: true, email, userId: user.id || null, roles, isAdmin };
 }
 
-async function isMemberOfWorkspace(cfg, appSlug, caller, wsSlug) {
+export async function isMemberOfWorkspace(cfg, appSlug, caller, wsSlug) {
   if (!cfg.spokeUrl || !cfg.spokeKey || !wsSlug || (!caller?.email && !caller?.userId)) return false;
   try {
     const [acctRes, wsRes] = await Promise.all([
@@ -163,7 +163,7 @@ async function isMemberOfWorkspace(cfg, appSlug, caller, wsSlug) {
   }
 }
 
-async function loadAppAiConfig(cfg, appSlug, botGeoOpts = { domain: APP_DOMAIN }) {
+export async function loadAppAiConfig(cfg, appSlug, botGeoOpts = { domain: APP_DOMAIN }) {
   const appDefault = createDefaultAiSettingsConfig(appSlug, botGeoOpts);
   if (!cfg.spokeUrl || !cfg.spokeKey) return appDefault;
   try {

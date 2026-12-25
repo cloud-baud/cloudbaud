@@ -94,6 +94,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/fde"
+  to = "/.netlify/functions/fde"
+  status = 200
+
+[[redirects]]
   from = "/api/ai/recruiter-chat"
   to = "/.netlify/functions/recruiter-chat"
   status = 200

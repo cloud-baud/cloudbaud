@@ -544,6 +544,28 @@ function cloudbaudNavApiPlugin(env, mode = 'development') {
         }
       });
 
+      server.middlewares.use('/api/fde', async (req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        try {
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          const raw = Buffer.concat(chunks).toString('utf8');
+          const mod = await server.ssrLoadModule('/netlify/functions/fde.js');
+          const result = await mod.handleFdeApiRequest({
+            method: req.method,
+            headers: req.headers,
+            body: raw.trim() ? JSON.parse(raw) : null,
+            env,
+          });
+          res.statusCode = result.status;
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'FDE API middleware error' }));
+        }
+      });
+
       server.middlewares.use('/api/ai/recruiter-chat', async (req, res, next) => {
         if (!req.url) return next();
         try {
@@ -1077,6 +1099,7 @@ export default defineConfig(({ command, mode }) => {
         { find: /^synolic\.core\/blueprints$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/blueprints.ts') },
         { find: /^synolic\.core\/finance$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/finance.ts') },
         { find: /^synolic\.core\/finance-server$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/finance-server.ts') },
+        { find: /^synolic\.core\/rag$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/rag.ts') },
         { find: /^synolic\.core\/ai$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/ai.ts') },
         { find: /^synolic\.core\/auth$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/auth.ts') },
         { find: /^synolic\.core\/invites$/, replacement: path.resolve(__dirname, '../Synolic.Core/lib/invites.ts') },

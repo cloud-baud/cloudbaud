@@ -41,6 +41,8 @@ export const DEFAULT_TOPBAR_SEARCH_SPEC = {
 const EMPTY_TIER2_L2_BAR_SPEC = Object.freeze({
   loaded: false,
   heightPx: null,
+  tabStyle: 'underline',
+  forbidPillItems: true,
   enabled: false,
   mode: null,
   allowedRoles: [],
@@ -102,6 +104,8 @@ export function extractTier2L2BarSpec(screen) {
   return {
     loaded: true,
     heightPx,
+    tabStyle: 'underline',
+    forbidPillItems: merged.forbidPillItems !== false,
     enabled: Boolean(merged.enabled ?? merged.reorderEnabled),
     mode,
     allowedRoles,

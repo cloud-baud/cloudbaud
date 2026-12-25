@@ -31,6 +31,7 @@ import ScEducationHub from '@/workspace/education/ScEducationHub';
 import BootcampTrackWorkbench from '@/workspace/education/BootcampTrackWorkbench';
 import ProgramDocsWorkbench from '@/workspace/education/ProgramDocsWorkbench';
 import ScItMeetingWorkbench from '@/workspace/education/ScItMeetingWorkbench';
+import FdeDemoView from '@/workspace/education/FdeDemoView';
 import EmbeddedAppFrame from './EmbeddedAppFrame';
 import WorkspaceDocumentsHub from './WorkspaceDocumentsHub';
 import { buildEmbeddedAppRoute, resolveEmbeddedAppForNavNode } from '@/shared/lib/embeddedApps';
@@ -882,6 +883,11 @@ export default function SynolicSectionView() {
         subtitle={embeddedApp.subtitle}
       />
     );
+  }
+
+  // FDE Workbench demo for custom workspaces: /collaboration/<workspace>/fde
+  if (urlWorkspaceSlug && !urlWorkspaceSlug.startsWith('sc-') && subPath.replace(/\/+$/, '') === '/collaboration/fde') {
+    return <FdeDemoView key={urlWorkspaceSlug} workspaceSlug={urlWorkspaceSlug} />;
   }
 
   // Reusable Documents & Knowledge Hub for custom workspaces (non-SC, e.g. great-learning)

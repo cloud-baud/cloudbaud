@@ -43,7 +43,7 @@ export const getSpokeAsUser = async () => {
 export const sendMagicLink = async (email) => {
   return await supabaseHub.auth.signInWithOtp({
     email,
-    options: { emailRedirectTo: window.location.origin + '/collaboration/consulting' }
+    options: { emailRedirectTo: `${window.location.origin}/auth/confirm` }
   });
 };
 

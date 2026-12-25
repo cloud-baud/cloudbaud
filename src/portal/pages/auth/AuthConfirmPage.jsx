@@ -4,6 +4,30 @@ import { BrandLogo } from 'synolic.core/blueprints';
 import { supabaseHub } from '@/shared/lib/supabase';
 import { consumePostLoginNext } from '@/shared/lib/postLoginRedirect';
 
+// Module-level deduplication map prevents React 18 <StrictMode> double-mount
+// from firing two parallel single-use POST /verify or PKCE exchange requests.
+const inFlightAuthConfirmations = new Map();
+
+function extractParamWithMalformedQueryFallback(searchParams, url, key) {
+  const direct = searchParams.get(key) || url.searchParams.get(key);
+  if (direct) return direct;
+  const match = String(url.href || '').match(new RegExp(`[?&]${key}=([^&#]+)`));
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+function verifyOnce(dedupeKey, factory) {
+  if (!dedupeKey) return factory();
+  const existing = inFlightAuthConfirmations.get(dedupeKey);
+  if (existing) return existing;
+  const promise = factory().finally(() => {
+    setTimeout(() => {
+      inFlightAuthConfirmations.delete(dedupeKey);
+    }, 15000);
+  });
+  inFlightAuthConfirmations.set(dedupeKey, promise);
+  return promise;
+}
+
 export default function AuthConfirmPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
@@ -11,45 +35,54 @@ export default function AuthConfirmPage() {
   const [status, setStatus] = useState('Confirming sign-in...');
 
   useEffect(() => {
+    let cancelled = false;
+
+    const finishSignInRedirect = () => {
+      if (cancelled) return;
+      const targetPath = consumePostLoginNext({
+        search: window.location.search,
+        pathname: window.location.pathname,
+        fallback: '/collaboration',
+      });
+      window.location.replace(targetPath);
+    };
+
     const run = async () => {
       try {
         const url = new URL(window.location.href);
-        const code = searchParams.get('code') || url.searchParams.get('code');
-        const token_hash = searchParams.get('token_hash') || url.searchParams.get('token_hash');
-        const type = searchParams.get('type') || url.searchParams.get('type') || 'magiclink';
+        const code = extractParamWithMalformedQueryFallback(searchParams, url, 'code');
+        const token_hash = extractParamWithMalformedQueryFallback(searchParams, url, 'token_hash');
+        const type =
+          extractParamWithMalformedQueryFallback(searchParams, url, 'type') || 'magiclink';
 
         // 1. PKCE flow (Google OAuth, etc) - ?code=...
         if (code) {
-          setStatus('Exchanging code for session...');
-          const { error: err } = await supabaseHub.auth.exchangeCodeForSession(window.location.href);
-          if (err) throw err;
-          navigate(
-            consumePostLoginNext({
-              search: window.location.search,
-              pathname: window.location.pathname,
-              fallback: '/collaboration',
-            }),
-            { replace: true }
+          if (!cancelled) setStatus('Exchanging code for session...');
+          const { error: err } = await verifyOnce(`code:${code}`, () =>
+            supabaseHub.auth.exchangeCodeForSession(window.location.href)
           );
+          if (err) {
+            const { data: existing } = await supabaseHub.auth.getSession();
+            if (!existing?.session) throw err;
+          }
+          finishSignInRedirect();
           return;
         }
 
         // 2. Magiclink / OTP flow - ?token_hash=...&type=magiclink|email|recovery
         if (token_hash) {
-          setStatus(`Verifying ${type} link...`);
-          const { error: err } = await supabaseHub.auth.verifyOtp({
-            type,
-            token_hash,
-          });
-          if (err) throw err;
-          navigate(
-            consumePostLoginNext({
-              search: window.location.search,
-              pathname: window.location.pathname,
-              fallback: '/collaboration',
-            }),
-            { replace: true }
+          if (!cancelled) setStatus(`Verifying ${type} link...`);
+          const { error: err } = await verifyOnce(`otp:${type}:${token_hash}`, () =>
+            supabaseHub.auth.verifyOtp({
+              type,
+              token_hash,
+            })
           );
+          if (err) {
+            const { data: existing } = await supabaseHub.auth.getSession();
+            if (!existing?.session) throw err;
+          }
+          finishSignInRedirect();
           return;
         }
 
@@ -58,26 +91,37 @@ export default function AuthConfirmPage() {
         const access_token = hash.get('access_token');
         const refresh_token = hash.get('refresh_token');
         if (access_token && refresh_token) {
-          setStatus('Setting session from link...');
-          const { error: err } = await supabaseHub.auth.setSession({ access_token, refresh_token });
-          if (err) throw err;
-          navigate(
-            consumePostLoginNext({
-              search: window.location.search,
-              pathname: window.location.pathname,
-              fallback: '/collaboration',
-            }),
-            { replace: true }
+          if (!cancelled) setStatus('Setting session from link...');
+          const { error: err } = await verifyOnce(`hash:${access_token.slice(-24)}`, () =>
+            supabaseHub.auth.setSession({ access_token, refresh_token })
           );
+          if (err) {
+            const { data: existing } = await supabaseHub.auth.getSession();
+            if (!existing?.session) throw err;
+          }
+          finishSignInRedirect();
+          return;
+        }
+
+        // 4. If a session was already established (e.g. auto-detected in URL), proceed directly
+        const { data: current } = await supabaseHub.auth.getSession();
+        if (current?.session) {
+          finishSignInRedirect();
           return;
         }
 
         throw new Error('No verification code or token found. This link may have expired.');
       } catch (err) {
-        setError(err?.message || 'Sign-in link verification failed.');
+        if (!cancelled) {
+          setError(err?.message || 'Sign-in link verification failed.');
+        }
       }
     };
     void run();
+
+    return () => {
+      cancelled = true;
+    };
   }, [navigate, searchParams]);
 
   return (
