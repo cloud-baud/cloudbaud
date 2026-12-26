@@ -539,49 +539,40 @@ def build_deck():
     add_footer(s6, 6)
     add_notes(s6, (
         "TIMING: ~1.5 mins (finishes Step 02 at ~7:00 elapsed total).\n"
-        "Transition line into Step 03: 'Now let's look at a compact, pre-written LangGraph snippet implementing that exact retrieve → grade → generate/rewrite loop.'"
+        "Transition line into Step 03: 'Now let's watch these ideas in a working system: a team of agents drafting a letter of intent, with plain code checking their work.'"
     ))
 
     # ── SLIDE 7: STEP 03 - CODE RUN-THROUGH (3 mins) ────────────────────────────
     s7 = prs.slides.add_slide(blank)
     set_bg(s7, BG)
-    add_header(s7, "Step 03 · Code Run-through (3 mins)", "Pre-written Agentic RAG graph: Retrieve → Grade → Route (Generate or Rewrite).")
+    add_header(s7, "Step 03 · Code Run-through (3 mins)", "Deal Draft Desk: agents draft one document, a person decides, and evals show what to trust.")
 
     # Dark code block
     add_rect(s7, Inches(0.55), Inches(1.62), Inches(7.75), Inches(5.06),
              fill_color=CODE_BG, shape_type=MSO_SHAPE.ROUNDED_RECTANGLE, radius=0.04)
     add_textbox(s7, Inches(0.75), Inches(1.74), Inches(7.35), Inches(0.32),
-                "rag_agent_graph.py  (LangGraph + Hybrid Search + Guardrail Gate)", size=10,
+                "approvalGraph.mjs  (LangGraph, JavaScript, shortened)", size=10,
                 color=AMBER, bold=True, font_name=MONO)
 
     code_lines = (
-        "class AgentState(TypedDict):\n"
-        "    question: str\n"
-        "    docs: list[str]\n"
-        "    grade: str          # 'relevant' | 'rewrite'\n"
-        "    attempts: int\n"
-        "    answer: str\n\n"
-        "def retrieve(state: AgentState) -> dict:\n"
-        "    hits = hybrid_search(state['question'], top_k=5)\n"
-        "    return {'docs': hits}\n\n"
-        "def grade_docs(state: AgentState) -> dict:\n"
-        "    score = evaluator_llm.score(state['question'], state['docs'])\n"
-        "    return {'grade': 'relevant' if score >= 0.7 else 'rewrite'}\n\n"
-        "def route_after_grade(state: AgentState) -> str:\n"
-        "    if state['grade'] == 'relevant' or state['attempts'] >= 2:\n"
-        "        return 'generate'\n"
-        "    return 'rewrite_query'\n\n"
-        "g = StateGraph(AgentState)\n"
-        "g.add_node('retrieve', retrieve)\n"
-        "g.add_node('grade_docs', grade_docs)\n"
-        "g.add_node('rewrite_query', rewrite_query)\n"
-        "g.add_node('generate', generate_with_guardrails)\n"
-        "g.set_entry_point('retrieve')\n"
-        "g.add_edge('retrieve', 'grade_docs')\n"
-        "g.add_conditional_edges('grade_docs', route_after_grade)\n"
-        "g.add_edge('rewrite_query', 'retrieve')\n"
-        "g.add_edge('generate', END)\n"
-        "app = g.compile()"
+        '// Stop for a person. The state is saved, then picked up again.\n'
+        'function review(state) {\n'
+        '  const check = openChecks(state)[0];\n'
+        '  const answer = interrupt({ check });\n'
+        "  if (answer.decision === 'approve') return { accepted: [check.id] };\n"
+        "  if (answer.decision === 'edit') return { values: answer.value };\n"
+        "  return { outcome: 'rejected' };\n"
+        '}\n'
+        '\n'
+        'const graph = new StateGraph(State)\n'
+        "  .addNode('draft', draft)    // supervisor + 3 parallel drafters\n"
+        "  .addNode('review', review)\n"
+        "  .addEdge(START, 'draft')\n"
+        "  .addConditionalEdges('draft', afterDraft)\n"
+        "  .addConditionalEdges('review', afterReview)  // edit: redraft\n"
+        '  .compile({ checkpointer });\n'
+        '\n'
+        'await graph.invoke(new Command({ resume: answer }), config);'
     )
     add_textbox(s7, Inches(0.75), Inches(2.12), Inches(7.4), Inches(4.4),
                 code_lines, size=10.2, color=CODE_FG, font_name=MONO, line_spacing=1.18)
@@ -594,10 +585,10 @@ def build_deck():
                 "3-MINUTE WALKTHROUGH PLAN", size=12, color=NAVY, bold=True)
 
     cues = [
-        ("0:00 – 0:45  |  Typed State", "Explain why explicit state (question, docs, grade, attempts) makes agent loops debuggable and testable."),
-        ("0:45 – 1:45  |  Conditional Routing", "Walk through `route_after_grade` — bounded retry (`attempts >= 2`) prevents infinite loops and token spikes."),
-        ("1:45 – 2:30  |  Cloud Swap", "Point out `hybrid_search` (Azure AI Search / OpenSearch) and `generate_with_guardrails` (Content Safety / Bedrock Guardrails)."),
-        ("2:30 – 3:00  |  Run & Verify", "Switch to pre-opened IDE/terminal, run sample query, inspect trace + grounded citations."),
+        ("0:00 – 0:20  |  The Slice", "A deal needs dozens of documents. This is one of them: a letter of intent."),
+        ("0:20 – 1:35  |  Agents, Then a Person", "Three drafters work in parallel. The graph stops, a person decides, and it redrafts."),
+        ("1:35 – 2:15  |  The Code", "interrupt saves the state and Command resumes it. Four decisions at most, so the loop ends."),
+        ("2:15 – 3:00  |  The Evals", "Code catches wrong values but misses wrong meaning. We measure which model can fill that gap."),
     ]
     cy = 2.34
     for head, txt in cues:
@@ -612,7 +603,9 @@ def build_deck():
     add_footer(s7, 7)
     add_notes(s7, (
         "TIMING: 3:00 MAX (7:00 → 10:00 elapsed total).\n"
-        "Have your runnable notebook/script open in VS Code side-by-side so you can run one query immediately without typing live."
+        "Sign in to Deal Draft Desk beforehand, choose Instant mode, and keep approvalGraph.mjs open in VS Code.\n"
+        "Full click-by-click script: docs/great-learning/DEAL_DRAFT_DEMO_RUNBOOK.md.\n"
+        "The companies in the letter are invented. The sale notices behind the Vidur Index are real. Keep 'Show law sources' switched off while sharing your screen."
     ))
 
     # ── SLIDE 8: STEP 04 - Q&A ROUND (30 mins · 10 Questions) ───────────────────

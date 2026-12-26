@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * Lawctopus is one workspace shared by Mergers360 and CloudBaud (policy workspace.cross_app_transparency):
- *   - Mergers360 Spoke holds the master record and is the data spoke
+ * Registers one workspace shared by Mergers360 and CloudBaud (policy workspace.cross_app_transparency):
+ *   - Mergers360 Spoke holds the master record
  *   - Synolic Hub holds the shared identity, the two app mounts and the owner's membership
  *   - CloudBaud Spoke holds a pointer row, so the workspace opens there too
- * Safe to run twice; rows that already match are skipped.
- *   node scripts/create_lawctopus_workspace.mjs           (dry run: reads only)
- *   node scripts/create_lawctopus_workspace.mjs --apply
+ * Existing fields, members, invites and documents are kept. Safe to run twice; rows that already match are skipped.
+ *   node scripts/register_shared_workspace.mjs great-learning           (dry run: reads only)
+ *   node scripts/register_shared_workspace.mjs great-learning --apply
  */
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -20,10 +20,33 @@ const cbdc = readEnv('../.env');
 const m360 = readEnv('../../mergers360.in/.env');
 
 const APPLY = process.argv.includes('--apply');
-const SLUG = 'lawctopus';
-const NAME = 'Lawctopus';
+const WORKSPACES = {
+  lawctopus: {
+    name: 'Lawctopus',
+    subtitle: 'Mergers and Acquisitions course',
+    lens: 'deal_drafting',
+    // Only people with a Mergers360 role can open it, and it shows the Mergers360 menu.
+    navMode: 'isolated',
+    dataSpoke: 'mergers360-spoke',
+    description: 'Lawctopus Law School Mergers and Acquisitions course: assignments, sessions and drafting practice.',
+  },
+  'great-learning': {
+    name: 'Great Learning',
+    subtitle: 'AI and Agentic AI Engineering mentorship',
+    lens: 'mentor_demo',
+    // Must stay 'inherit': invited reviewers have no Mergers360 role, so 'isolated' would lock them out.
+    navMode: 'inherit',
+    // Its documents, tasks and invites are still stored in the CloudBaud Spoke.
+    dataSpoke: 'cloudbaud-spoke',
+    description: 'Great Learning AI and Agentic AI Engineering mentorship program: demo preparation and reference documents.',
+  },
+};
+const SLUG = process.argv.slice(2).find((a) => !a.startsWith('--'));
+const WS = Object.hasOwn(WORKSPACES, SLUG ?? '') ? WORKSPACES[SLUG] : null;
+if (!WS) throw new Error(`Name a workspace: ${Object.keys(WORKSPACES).join(', ')}`);
+const NAME = WS.name;
 const UID = `ws:${SLUG}`;
-const ACTOR = 'scripts/create_lawctopus_workspace.mjs';
+const ACTOR = 'scripts/register_shared_workspace.mjs';
 
 function client(label, url, key, schema) {
   const base = String(url || '').trim().replace(/\/$/, '');
@@ -52,7 +75,7 @@ const cbdcSpoke = client('CloudBaud Spoke', cbdc.CLOUDBAUD_SUPABASE_SPOKE_URL, c
 const m360Spoke = client('Mergers360 Spoke', m360.MERGERS360_SUPABASE_SPOKE_URL, m360.MERGERS360_SUPABASE_SPOKE_SERVICE_ROLE_KEY, 'saas');
 
 const MOUNTS = [
-  { app_slug: 'mergers360', domain: 'mergers360.in', mount_role: 'execution_app', lens: 'deal_drafting' },
+  { app_slug: 'mergers360', domain: 'mergers360.in', mount_role: 'execution_app', lens: WS.lens },
   { app_slug: 'cloudbaud', domain: 'cloudbaud.com', mount_role: 'client_owner', lens: 'client_overview' },
 ];
 
@@ -63,16 +86,16 @@ const shared = {
   status: 'active',
   workspace_uid: UID,
   workspace_kind: 'cross_app',
-  data_spoke: 'mergers360-spoke',
+  data_spoke: WS.dataSpoke,
   owner_app_slug: 'mergers360',
   custodian_app_slug: 'mergers360',
   target_app_slug: 'mergers360',
   target_domain: 'mergers360.in',
-  nav_mode: 'isolated',
+  nav_mode: WS.navMode,
   mounted_apps: MOUNTS,
   bot_name: 'Advisor',
-  l3_label: 'Lawctopus',
-  description: 'Lawctopus Law School Mergers and Acquisitions course: assignments, sessions and drafting practice.',
+  l3_label: NAME,
+  description: WS.description,
 };
 
 const hash = (raw) => crypto.createHash('sha256').update(raw).digest('hex').slice(0, 32);
@@ -80,7 +103,7 @@ const report = (action, what) => console.log(`${action.padEnd(7)} ${what}`);
 
 async function upsertEntity(db, where, appSlug, data) {
   const [row] = await db(`entities?select=id,name,is_active,data&app_slug=eq.${appSlug}&entity_type=eq.workspace&slug=eq.${SLUG}&limit=1`);
-  if (row && !row.is_active) throw new Error(`${where} has an archived Lawctopus workspace; restore it instead`);
+  if (row && !row.is_active) throw new Error(`${where} has an archived ${NAME} workspace; restore it instead`);
   const next = { ...(row?.data ?? {}), ...data };
   if (row && isDeepStrictEqual(row.data, next)) {
     report('ok', where);
@@ -135,7 +158,7 @@ if (!owner || !pointer?.data?.user_id || MOUNTS.some((m) => !apps.some((a) => a.
 await upsertEntity(m360Spoke, 'Mergers360 master record', 'mergers360', {
   ...shared,
   title: NAME,
-  subtitle: 'Mergers and Acquisitions course',
+  subtitle: WS.subtitle,
   roleLabel: 'Owner',
   user_id: pointer.data.user_id,
   roles: ['app_admin'],
@@ -151,5 +174,6 @@ for (const m of MOUNTS) {
 await ensureHubEdge('Hub owner membership', owner.id, hubId, 'member_of', {
   access: 'owner', role: 'app_admin', workspace_role: 'owner', allowed_apps: MOUNTS.map((m) => m.app_slug), invited_from_app: 'mergers360', workspace_uid: UID,
 });
-await upsertEntity(cbdcSpoke, 'CloudBaud pointer', 'cloudbaud', shared);
+// Keep the description people already see in CloudBaud.
+await upsertEntity(cbdcSpoke, 'CloudBaud pointer', 'cloudbaud', { ...shared, description: pointer.data.description || WS.description });
 console.log(APPLY ? 'Applied.' : 'Dry run. Add --apply to write it.');
