@@ -1,3 +1,52 @@
+# >>> synolic-managed (edit in Synolic.Core, not here)
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Keys and credentials
+*.pem
+*.key
+*.pfx
+*.p12
+*_ssh
+id_rsa*
+id_ed25519*
+client_secret*.json
+.aws/
+.docker/config.json
+
+# Dependencies
+node_modules/
+.venv/
+
+# Build output and caches
+dist/
+.next/
+.turbo/
+.netlify/
+coverage/
+*.tsbuildinfo
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+supabase/.temp/
+
+# Personal tool profiles
+.gemini/
+.antigravity/
+
+# Logs and OS files
+*.log
+.DS_Store
+Thumbs.db
+
+# Synolic apps only: PDFs live in Google Drive, never in git
+*.pdf
+# <<< synolic-managed
+
+# App-specific rules
 node_modules
 dist
 .env
