@@ -880,6 +880,9 @@ export async function handleAiChatRequest({
           keywords,
           category,
           audience,
+          publish_stage: 'dev_test',
+          embedding_status: 'pending',
+          embedding_dim: 768,
           source_domain: 'user_upload',
           ...(safeSourceUrl ? { source_url: safeSourceUrl } : {}),
           ...(rawFileName ? { file_name: rawFileName } : {}),
@@ -891,6 +894,41 @@ export async function handleAiChatRequest({
         },
       };
     });
+
+    // Generate 768-dim embeddings via Gemini or Ollama (zero OpenAI; non-blocking fallback).
+    let embeddedCount = 0;
+    let embeddingModelUsed = '';
+    if (geminiKey) {
+      for (let i = 0; i < entityRows.length; i += 1) {
+        try {
+          const embRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent?key=${encodeURIComponent(geminiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                model: 'models/gemini-embedding-001',
+                content: { parts: [{ text: entityRows[i].data.content.slice(0, 8000) }] },
+                outputDimensionality: 768,
+              }),
+            }
+          );
+          if (embRes.ok) {
+            const embJson = await embRes.json().catch(() => null);
+            const values = embJson?.embedding?.values;
+            if (Array.isArray(values) && values.length === 768) {
+              entityRows[i].embedding = values;
+              entityRows[i].data.embedding_status = 'indexed';
+              entityRows[i].data.embedding_model = 'gemini-embedding-001';
+              embeddedCount += 1;
+              embeddingModelUsed = 'gemini-embedding-001';
+            }
+          }
+        } catch {
+          // Keep embedding_status: 'pending' if transient error occurs
+        }
+      }
+    }
 
     const upsertRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?on_conflict=app_slug,entity_type,slug`, {
       method: 'POST',
@@ -942,7 +980,90 @@ export async function handleAiChatRequest({
         fileName: rawFileName || null,
         audience,
         chunksCreated: entityRows.length,
+        embeddedCount,
+        embeddingModel: embeddingModelUsed || null,
+        publishStage: 'dev_test',
         kbStats: refreshedKb.stats,
+      },
+    };
+  }
+
+  // Promote a document's chunks from dev_test -> published (zero data cloning).
+  if (body?.action === 'publish_doc') {
+    const targetWs = String(workspaceSlug || body?.workspaceSlug || 'sc-cont-education').trim();
+    const targetBaseTitle = String(body?.baseTitle || body?.title || '').trim();
+    if (!targetBaseTitle) {
+      return { status: 400, body: { ok: false, error: 'baseTitle is required to publish a document.' } };
+    }
+    const listUrl =
+      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}` +
+      `&entity_type=eq.${encodeURIComponent(ADVISOR_DOC_ENTITY_TYPE)}&is_active=eq.true&select=id,slug,name,data&limit=200`;
+    const listRes = await fetch(listUrl, { headers: spokeHeaders(cfg.spokeKey, false) });
+    if (!listRes.ok) {
+      return { status: 502, body: { ok: false, error: 'Failed to load advisor_doc rows for publish.' } };
+    }
+    const allRows = (await listRes.json().catch(() => [])) || [];
+    const stripPart = (s) => String(s || '').replace(/\s*\(Part\s+\d+\s*\/\s*\d+\)\s*$/i, '').trim().toLowerCase();
+    const matchTitleLower = stripPart(targetBaseTitle);
+    const matchingRows = allRows.filter((row) => {
+      const d = row?.data || {};
+      const ws = String(d.workspace_slug || '').trim().toLowerCase();
+      if (ws && ws !== targetWs.toLowerCase()) return false;
+      const rowTitle = stripPart(d.base_title || d.title || row.name || '');
+      return rowTitle === matchTitleLower;
+    });
+
+    if (matchingRows.length === 0) {
+      return { status: 404, body: { ok: false, error: `No chunks found for "${targetBaseTitle}".` } };
+    }
+
+    const publishedAt = new Date().toISOString();
+    const actor = auth.email || 'user';
+    const updatedRows = [];
+    for (const row of matchingRows) {
+      const nextData = {
+        ...(row.data || {}),
+        publish_stage: 'published',
+        published_at: publishedAt,
+        published_by: actor,
+      };
+      const patchRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(row.id)}`, {
+        method: 'PATCH',
+        headers: { ...spokeHeaders(cfg.spokeKey, true), Prefer: 'return=representation' },
+        body: JSON.stringify({ data: nextData }),
+      });
+      if (patchRes.ok) updatedRows.push(row.slug);
+    }
+
+    await fetch(`${cfg.spokeUrl}/rest/v1/events`, {
+      method: 'POST',
+      headers: { ...spokeHeaders(cfg.spokeKey, true), Prefer: 'return=minimal' },
+      body: JSON.stringify({
+        app_slug: appSlug,
+        entity_id: matchingRows[0].id,
+        entity_type: ADVISOR_DOC_ENTITY_TYPE,
+        entity_slug: matchingRows[0].slug,
+        event_type: 'advisor_kb.doc_published',
+        actor,
+        payload: {
+          operation_key: `${appSlug}:${targetWs}:publish:${matchTitleLower}:${publishedAt.slice(0, 10)}`,
+          workspace_slug: targetWs,
+          base_title: targetBaseTitle,
+          chunks_published: updatedRows.length,
+          published_at: publishedAt,
+        },
+      }),
+    }).catch(() => {});
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        baseTitle: targetBaseTitle,
+        chunksPublished: updatedRows.length,
+        publishedAt,
+        publishedBy: actor,
+        authoritySpoke: 'seattle-technical',
       },
     };
   }

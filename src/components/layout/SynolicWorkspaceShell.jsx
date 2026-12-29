@@ -2820,7 +2820,59 @@ export default function SynolicWorkspaceShell() {
     return normalizePath(location.pathname).replace(/\/(ready|in-progress|blocked|done)$/i, '');
   }, [activeL3?.href, location.pathname]);
 
+  const isRagLabRoute = /\/rag-lab(?:\/|$)/i.test(String(location.pathname || ''));
+
   const effectiveL4Items = useMemo(() => {
+    if (isRagLabRoute) {
+      const basePath = String(location.pathname || '').replace(/\/+$/, '');
+      return [
+        {
+          id: 'rag-lab:library',
+          nav_key: 'l4_rag_library',
+          slug: 'library',
+          label: '1. Document Library',
+          href: `${basePath}?step=library`,
+          icon: 'book-open',
+          data: { group: 'Walkthrough Steps' },
+        },
+        {
+          id: 'rag-lab:chunking',
+          nav_key: 'l4_rag_chunking',
+          slug: 'chunking',
+          label: '2. Chunking',
+          href: `${basePath}?step=chunking`,
+          icon: 'layers',
+          data: { group: 'Walkthrough Steps' },
+        },
+        {
+          id: 'rag-lab:embeddings',
+          nav_key: 'l4_rag_embeddings',
+          slug: 'embeddings',
+          label: '3. Transformers & Embeddings',
+          href: `${basePath}?step=embeddings`,
+          icon: 'cpu',
+          data: { group: 'Walkthrough Steps' },
+        },
+        {
+          id: 'rag-lab:pgvector',
+          nav_key: 'l4_rag_pgvector',
+          slug: 'pgvector',
+          label: '4. Supabase pgvector',
+          href: `${basePath}?step=pgvector`,
+          icon: 'database',
+          data: { group: 'Walkthrough Steps' },
+        },
+        {
+          id: 'rag-lab:retrieval',
+          nav_key: 'l4_rag_retrieval',
+          slug: 'retrieval',
+          label: '5. Retrieve · Augment · Generate',
+          href: `${basePath}?step=retrieval`,
+          icon: 'search',
+          data: { group: 'Walkthrough Steps' },
+        },
+      ];
+    }
     if (isHomeCumulativeTasksL3) {
       const sp = new URLSearchParams(location.search || '');
       const selectedWs = String(sp.get('ws') || '').trim().toLowerCase();
@@ -5185,6 +5237,8 @@ export default function SynolicWorkspaceShell() {
                     >
                       {isSettingsRoute
                         ? activeSettingsBladeMeta.label
+                        : isRagLabRoute
+                        ? 'AI & RAG Lab'
                         : isTaxFilingL3Active
                         ? `${activeFilingYear} Filing`
                         : isTaxByYearL3Active

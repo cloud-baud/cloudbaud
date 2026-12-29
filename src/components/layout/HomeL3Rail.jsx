@@ -18,6 +18,8 @@ import {
   PanelLeftOpen,
   Phone,
   PieChart,
+  Pin,
+  PinOff,
   Plus,
   Rocket,
   Server,
@@ -266,9 +268,46 @@ export default function HomeL3Rail({
   }, [activeWsLower, isScCeWorkspace, navItems]);
 
   const backlogItem = navItems.find((n) => n.nav_key === 'app_backlog');
+  const [pinnedFavorites, setPinnedFavorites] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem(`synolic:favorites:${activeWsLower || 'home'}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    const syncPinned = () => {
+      try {
+        const raw = window.localStorage.getItem(`synolic:favorites:${activeWsLower || 'home'}`);
+        const parsed = raw ? JSON.parse(raw) : [];
+        setPinnedFavorites(Array.isArray(parsed) ? parsed : []);
+      } catch {
+        setPinnedFavorites([]);
+      }
+    };
+    syncPinned();
+    window.addEventListener('synolic:favorites-updated', syncPinned);
+    return () => window.removeEventListener('synolic:favorites-updated', syncPinned);
+  }, [activeWsLower]);
+
+  const unpinFavorite = (href) => {
+    const key = `synolic:favorites:${activeWsLower || 'home'}`;
+    const next = pinnedFavorites.filter((item) => item.href !== href);
+    setPinnedFavorites(next);
+    try {
+      window.localStorage.setItem(key, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+    window.dispatchEvent(new CustomEvent('synolic:favorites-updated'));
+  };
+
   const favoriteItems = useMemo(() => {
     if (!isScCeWorkspace) return [];
-    return [
+    const baseItems = [
       {
         id: 'fav_project_backlog',
         label: 'Project Backlog',
@@ -287,8 +326,25 @@ export default function HomeL3Rail({
         href: `${base}/home/classroom-design`,
         icon: BookOpen,
       },
+      {
+        id: 'fav_rag_lab',
+        label: 'AI & RAG Lab',
+        href: `${base}/rag-lab`,
+        icon: FileText,
+      },
     ];
-  }, [base, isScCeWorkspace]);
+    const existingHrefs = new Set(baseItems.map((i) => i.href));
+    const custom = pinnedFavorites
+      .filter((p) => p?.href && p?.label && !existingHrefs.has(p.href))
+      .map((p) => ({
+        id: `pin_${p.href}`,
+        label: p.label,
+        href: p.href,
+        icon: Pin,
+        isCustomPin: true,
+      }));
+    return [...baseItems, ...custom];
+  }, [base, isScCeWorkspace, pinnedFavorites]);
   const displayPeople = useMemo(() => {
     if (activeWorkspace) {
       if (workspaceMembers.length > 0) return workspaceMembers;
@@ -730,20 +786,33 @@ export default function HomeL3Rail({
                       isPathActive(fav.href) ||
                       Boolean(targetPath && curPath.startsWith(`${targetPath}/`));
                     return (
-                      <Link
-                        key={fav.id}
-                        to={fav.href}
-                        onClick={() => onSelectL3?.()}
-                        className="flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
-                        style={
-                          active
-                            ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
-                            : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
-                        }
-                      >
-                        <FavIcon className="w-4 h-4 shrink-0" />
-                        <span className="truncate">{fav.label}</span>
-                      </Link>
+                      <div key={fav.id} className="group flex items-center gap-1">
+                        <Link
+                          to={fav.href}
+                          onClick={() => onSelectL3?.()}
+                          className="flex-1 min-w-0 flex items-center gap-2.5 px-2 py-1.5 rounded-md font-medium"
+                          style={
+                            active
+                              ? { fontSize: 'var(--font-l3-size, 13px)', fontWeight: 600, background: 'var(--accent-soft)', color: 'var(--accent)' }
+                              : { fontSize: 'var(--font-l3-size, 13px)', color: 'color-mix(in srgb, currentColor 76%, transparent)' }
+                          }
+                        >
+                          <FavIcon className="w-4 h-4 shrink-0" />
+                          <span className="truncate">{fav.label}</span>
+                        </Link>
+                        {fav.isCustomPin && (
+                          <button
+                            type="button"
+                            onClick={() => unpinFavorite(fav.href)}
+                            title={`Unpin ${fav.label}`}
+                            aria-label={`Unpin ${fav.label}`}
+                            className="opacity-0 group-hover:opacity-100 p-1 rounded cursor-pointer transition-opacity shrink-0"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            <PinOff className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     );
                   })
                 ) : (

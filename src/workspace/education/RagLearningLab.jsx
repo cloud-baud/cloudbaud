@@ -1,12 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
   Cpu,
   Database,
+  FilePlus2,
   FileText,
   Layers,
+  Pin,
   Play,
   RefreshCw,
   RotateCcw,
@@ -15,13 +18,14 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
+import { supabaseHub } from '@/shared/lib/supabase';
 
 const STAGES = [
   { id: 'library', step: 1, label: 'Document Library', short: 'Upload', icon: BookOpen },
   { id: 'chunking', step: 2, label: 'Chunking', short: 'Split', icon: Layers },
   { id: 'embeddings', step: 3, label: 'Transformers & Embeddings', short: 'Vectors', icon: Cpu },
   { id: 'pgvector', step: 4, label: 'Supabase pgvector', short: 'Store', icon: Database },
-  { id: 'retrieval', step: 5, label: 'Live Retrieval Demo', short: 'Answer', icon: Search },
+  { id: 'retrieval', step: 5, label: 'Retrieve · Augment · Generate', short: 'R·A·G', icon: Search },
 ];
 
 const SHORTLISTED_MODELS = [
@@ -169,7 +173,37 @@ export default function RagLearningLab({
   workspaceSlug = 'sc-cont-education',
   authoritySpoke = 'seattle-technical',
 }) {
-  const [stage, setStage] = useState('library');
+  const location = useLocation();
+  const navigate = useNavigate();
+  const validStageIds = useMemo(() => new Set(STAGES.map((s) => s.id)), []);
+  const [stage, setStageState] = useState(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search || '');
+      const requested = String(sp.get('step') || '').trim().toLowerCase();
+      return ['library', 'chunking', 'embeddings', 'pgvector', 'retrieval'].includes(requested)
+        ? requested
+        : 'library';
+    } catch {
+      return 'library';
+    }
+  });
+  const setStage = useCallback(
+    (next) => {
+      if (!validStageIds.has(next)) return;
+      setStageState(next);
+      const sp = new URLSearchParams(location.search || '');
+      sp.set('step', next);
+      navigate({ pathname: location.pathname, search: sp.toString() }, { replace: true });
+    },
+    [location.pathname, location.search, navigate, validStageIds]
+  );
+  useEffect(() => {
+    const sp = new URLSearchParams(location.search || '');
+    const requested = String(sp.get('step') || '').trim().toLowerCase();
+    if (validStageIds.has(requested) && requested !== stage) {
+      setStageState(requested);
+    }
+  }, [location.search, stage, validStageIds]);
   const [docs, setDocs] = useState([SAMPLE_DOC]);
   const [loadingDocs, setLoadingDocs] = useState(false);
   const [selectedDocId, setSelectedDocId] = useState(SAMPLE_DOC.id);
@@ -183,13 +217,106 @@ export default function RagLearningLab({
   const [query, setQuery] = useState(DEMO_QUESTIONS[0]);
   const [animStep, setAnimStep] = useState(5); // 0 = idle, 1..5 animated stages
   const [attentionExample, setAttentionExample] = useState('funding');
+  const [selectedGenModel, setSelectedGenModel] = useState('Gemini');
+  const [promptCopied, setPromptCopied] = useState(false);
+  const favStorageKey = `synolic:favorites:${String(workspaceSlug || 'home').toLowerCase()}`;
+  const favHref = `/collaboration/${workspaceSlug}/rag-lab`;
+  const [isPinned, setIsPinned] = useState(() => {
+    try {
+      const raw = window.localStorage.getItem(favStorageKey);
+      const list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) && list.some((i) => i?.href === favHref);
+    } catch {
+      return false;
+    }
+  });
+
+  const togglePinFavorite = () => {
+    try {
+      const raw = window.localStorage.getItem(favStorageKey);
+      const list = Array.isArray(raw ? JSON.parse(raw) : []) ? JSON.parse(raw || '[]') : [];
+      const exists = list.some((i) => i?.href === favHref);
+      const next = exists
+        ? list.filter((i) => i?.href !== favHref)
+        : [...list, { label: 'AI & RAG Lab', href: favHref }];
+      window.localStorage.setItem(favStorageKey, JSON.stringify(next));
+      setIsPinned(!exists);
+      window.dispatchEvent(new CustomEvent('synolic:favorites-updated'));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
   const animTimerRef = useRef(null);
 
-  // Inline publish state (no modals)
+  // Inline publish & New Document state (no modals)
   const [publishNotice, setPublishNotice] = useState('');
   const [showPublishConfirm, setShowPublishConfirm] = useState(false);
+  const [showNewDocForm, setShowNewDocForm] = useState(false);
+  const [newDocTitle, setNewDocTitle] = useState('');
+  const [newDocCategory, setNewDocCategory] = useState('Workspace Doc');
+  const [newDocContent, setNewDocContent] = useState('');
+  const uploadInputRef = useRef(null);
   // Presenter / classroom callout annotations with directional arrows
   const [showCallouts, setShowCallouts] = useState(true);
+  // Scoped Library (left) & File Viewer (right) menu state
+  const [libraryFilter, setLibraryFilter] = useState('all'); // all | dev_test | published
+  const [openLeftMenu, setOpenLeftMenu] = useState(null);
+  const [openRightMenu, setOpenRightMenu] = useState(null);
+  const [viewerHighlightOn, setViewerHighlightOn] = useState(false);
+  const [viewerTextSize, setViewerTextSize] = useState('xs'); // xs | sm
+  const [viewerReadableWidth, setViewerReadableWidth] = useState(false);
+  const [viewerWrap, setViewerWrap] = useState(true);
+  // Pagination for both Step 1 panes (keeps panes compact without nested scrollbars)
+  const [libPage, setLibPage] = useState(1);
+  const [libPageSize, setLibPageSize] = useState(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('rag-lab-lib-page-size'));
+      return Number.isFinite(saved) && saved >= 1 ? Math.min(9999, Math.round(saved)) : 10;
+    } catch {
+      return 10;
+    }
+  });
+  const [viewerPage, setViewerPage] = useState(1);
+  const VIEWER_PAGE_CHARS = 1800;
+  // Core Synolic manually resizable split ratio (persisted per browser)
+  const [leftSplitPct, setLeftSplitPct] = useState(() => {
+    try {
+      const saved = Number(window.localStorage.getItem('rag-lab-step1-split-pct'));
+      return Number.isFinite(saved) && saved >= 25 && saved <= 75 ? saved : 56;
+    } catch {
+      return 56;
+    }
+  });
+  const splitContainerRef = useRef(null);
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+
+  const startSplitDrag = (e) => {
+    e.preventDefault();
+    setIsDraggingSplit(true);
+    const onMove = (ev) => {
+      const el = splitContainerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (!rect.width) return;
+      const next = Math.max(25, Math.min(75, ((ev.clientX - rect.left) / rect.width) * 100));
+      setLeftSplitPct(next);
+    };
+    const onUp = () => {
+      setIsDraggingSplit(false);
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      try {
+        setLeftSplitPct((curr) => {
+          window.localStorage.setItem('rag-lab-step1-split-pct', String(Math.round(curr)));
+          return curr;
+        });
+      } catch {
+        // Ignore storage quota errors
+      }
+    };
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  };
 
   const loadWorkspaceDocs = useCallback(async () => {
     setLoadingDocs(true);
@@ -261,6 +388,48 @@ export default function RagLearningLab({
     [docs, selectedDocId]
   );
 
+  const filteredLibraryDocs = useMemo(
+    () => docs.filter((doc) => libraryFilter === 'all' || doc.stage === libraryFilter),
+    [docs, libraryFilter]
+  );
+
+  const libTotalPages = Math.max(1, Math.ceil(filteredLibraryDocs.length / libPageSize));
+  const safeLibPage = Math.min(libPage, libTotalPages);
+  const pagedLibraryDocs = useMemo(() => {
+    const start = (safeLibPage - 1) * libPageSize;
+    return filteredLibraryDocs.slice(start, start + libPageSize);
+  }, [filteredLibraryDocs, safeLibPage, libPageSize]);
+
+  const viewerPages = useMemo(() => {
+    const text = String(activeDoc?.content || '');
+    if (text.length <= VIEWER_PAGE_CHARS) return [text];
+    const pages = [];
+    let cursor = 0;
+    while (cursor < text.length) {
+      let end = Math.min(text.length, cursor + VIEWER_PAGE_CHARS);
+      if (end < text.length) {
+        const paraBreak = text.lastIndexOf('\n\n', end);
+        const spaceBreak = text.lastIndexOf(' ', end);
+        if (paraBreak > cursor + 400) end = paraBreak;
+        else if (spaceBreak > cursor + 400) end = spaceBreak;
+      }
+      pages.push(text.slice(cursor, end).trim());
+      cursor = end;
+    }
+    return pages.length > 0 ? pages : [''];
+  }, [activeDoc?.content]);
+
+  const viewerTotalPages = viewerPages.length;
+  const safeViewerPage = Math.min(viewerPage, viewerTotalPages);
+
+  useEffect(() => {
+    setLibPage(1);
+  }, [libraryFilter]);
+
+  useEffect(() => {
+    setViewerPage(1);
+  }, [selectedDocId]);
+
   const chunks = useMemo(
     () => computeChunks(activeDoc.content, chunkSize, chunkOverlap),
     [activeDoc.content, chunkSize, chunkOverlap]
@@ -313,15 +482,240 @@ export default function RagLearningLab({
     }, 650);
   };
 
-  const handlePublishPreview = () => {
+  const handlePublishPreview = async () => {
     setShowPublishConfirm(false);
-    setDocs((prev) =>
-      prev.map((d) => (d.id === activeDoc.id ? { ...d, stage: 'published' } : d))
-    );
-    setPublishNotice(
-      `"${activeDoc.title}" marked Published in this demo view. Authoritative spoke: ${authoritySpoke} → students on seattle-technical.com read published records only.`
-    );
+    if (activeDoc.isSample) {
+      setDocs((prev) =>
+        prev.map((d) => (d.id === activeDoc.id ? { ...d, stage: 'published' } : d))
+      );
+      setPublishNotice(
+        `Sample catalog "${activeDoc.title}" marked Published locally (demo only). Real uploads promote directly in ${authoritySpoke}.`
+      );
+      return;
+    }
+
+    try {
+      const { data: sessionData } = await supabaseHub.auth.getSession();
+      const token = sessionData?.session?.access_token || '';
+      const res = await fetch('/api/ai/chat', {
+        method: 'POST',
+        credentials: 'omit',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          action: 'publish_doc',
+          workspaceSlug,
+          baseTitle: activeDoc.title,
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json?.ok === false) {
+        setPublishNotice(json?.error || `Publish failed (HTTP ${res.status}).`);
+        return;
+      }
+      setDocs((prev) =>
+        prev.map((d) => (d.id === activeDoc.id ? { ...d, stage: 'published' } : d))
+      );
+      setPublishNotice(
+        `Published "${activeDoc.title}" (${json.chunksPublished ?? 1} chunk(s)) — students on seattle-technical.com now read it from ${authoritySpoke}.`
+      );
+    } catch (err) {
+      setPublishNotice(`Could not reach publish endpoint: ${err?.message || 'Network error'}`);
+    }
   };
+
+  const handleUploadFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const lower = String(file.name || '').toLowerCase();
+      let text = '';
+      if (lower.endsWith('.pdf')) {
+        const pdfjs = await import('pdfjs-dist');
+        const buf = await file.arrayBuffer();
+        const pdf = await pdfjs.getDocument({ data: buf, disableWorker: true }).promise;
+        const pages = [];
+        for (let p = 1; p <= Math.min(pdf.numPages || 0, 30); p += 1) {
+          const page = await pdf.getPage(p);
+          const tc = await page.getTextContent();
+          const line = (tc.items || []).map((i) => i?.str || '').join(' ').replace(/\s+/g, ' ').trim();
+          if (line) pages.push(line);
+        }
+        text = pages.join('\n\n');
+      } else if (lower.endsWith('.docx') || lower.endsWith('.pptx')) {
+        const JSZip = (await import('jszip')).default;
+        const zip = await JSZip.loadAsync(await file.arrayBuffer());
+        const targetNames = lower.endsWith('.docx')
+          ? ['word/document.xml'].filter((n) => zip.files[n])
+          : Object.keys(zip.files).filter((k) => /^ppt\/slides\/slide\d+\.xml$/i.test(k)).sort();
+        const parts = [];
+        for (const nm of targetNames) {
+          const xml = await zip.file(nm).async('string');
+          const clean = xml.replace(/<\/w:p>/g, '\n').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+          if (clean) parts.push(clean);
+        }
+        text = parts.join('\n\n');
+      } else {
+        const raw = await file.text();
+        text = lower.endsWith('.html') || lower.endsWith('.htm')
+          ? raw.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+          : raw.trim();
+      }
+      if (!text) {
+        setPublishNotice(`Could not extract readable text from "${file.name}".`);
+        return;
+      }
+      const newDoc = {
+        id: `local-${Date.now()}`,
+        title: file.name.replace(/\.[^.]+$/, ''),
+        fileName: file.name,
+        category: 'Uploaded Draft',
+        stage: 'dev_test',
+        uploadedBy: 'You (Dev Test)',
+        uploadedAt: new Date().toISOString(),
+        isSample: false,
+        content: text,
+      };
+      setDocs((prev) => [newDoc, ...prev]);
+      setSelectedDocId(newDoc.id);
+      setSelectedChunkIdx(1);
+      setStage('library');
+      setPublishNotice(`Added "${file.name}" to Step 1 in Dev Test mode. Click "Chunk →" to inspect splitting.`);
+    } catch (err) {
+      setPublishNotice(`Failed to read "${file.name}": ${err?.message || 'Unknown error'}`);
+    }
+  };
+
+  const handleCreateNewDoc = (e) => {
+    e.preventDefault();
+    const cleanTitle = newDocTitle.trim();
+    const cleanBody = newDocContent.trim();
+    if (!cleanTitle || !cleanBody) return;
+    const newDoc = {
+      id: `draft-${Date.now()}`,
+      title: cleanTitle,
+      fileName: `${cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.txt`,
+      category: newDocCategory.trim() || 'Workspace Doc',
+      stage: 'dev_test',
+      uploadedBy: 'You (Dev Test)',
+      uploadedAt: new Date().toISOString(),
+      isSample: false,
+      content: cleanBody,
+    };
+    setDocs((prev) => [newDoc, ...prev]);
+    setSelectedDocId(newDoc.id);
+    setSelectedChunkIdx(1);
+    setNewDocTitle('');
+    setNewDocContent('');
+    setShowNewDocForm(false);
+    setStage('library');
+    setPublishNotice(`Added "${cleanTitle}" to Document Library in Dev Test mode.`);
+  };
+
+  const standardRibbonTabs = useMemo(
+    () => [
+      {
+        id: 'view',
+        label: 'View',
+        groups: [
+          {
+            id: 'grp-presenter',
+            label: 'Presenter Mode',
+            commands: [
+              {
+                id: 'cmd-callouts',
+                label: showCallouts ? 'Hide Presenter Callouts' : 'Show Presenter Callouts',
+                icon: Sparkles,
+                active: showCallouts,
+                onClick: () => setShowCallouts((v) => !v),
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    [showCallouts]
+  );
+
+  const ribbonFileMenu = useMemo(
+    () => [
+      {
+        id: 'file-new',
+        label: 'New Document…',
+        icon: FilePlus2,
+        variant: 'primary',
+        title: 'Create a new blank document in Dev Test mode',
+        onClick: () => {
+          setStage('library');
+          setShowNewDocForm(true);
+        },
+      },
+      {
+        id: 'file-upload',
+        label: 'Upload File (PDF, DOCX, PPTX, TXT)…',
+        icon: UploadCloud,
+        title: 'Extract text and add a local file to Document Library',
+        onClick: () => uploadInputRef.current?.click(),
+      },
+      {
+        id: 'file-refresh',
+        label: 'Refresh Library',
+        icon: RefreshCw,
+        onClick: () => void loadWorkspaceDocs(),
+      },
+      {
+        id: 'file-publish',
+        label: `Publish “${activeDoc.title}”`,
+        icon: CheckCircle2,
+        onClick: () => {
+          setStage('library');
+          setShowPublishConfirm(true);
+        },
+      },
+    ],
+    [activeDoc.title, loadWorkspaceDocs]
+  );
+
+  const ribbonRightAction = (
+    <div className="flex items-center gap-1.5 shrink-0">
+      <select
+        aria-label="Select source document"
+        value={activeDoc.id}
+        onChange={(e) => {
+          setSelectedDocId(e.target.value);
+          setSelectedChunkIdx(1);
+        }}
+        className="h-6 max-w-[200px] px-2 rounded border text-[11px] font-medium cursor-pointer"
+        style={{
+          background: 'var(--bg-background)',
+          borderColor: 'var(--border)',
+          color: 'var(--text-primary)',
+        }}
+      >
+        {docs.map((doc) => (
+          <option key={doc.id} value={doc.id}>
+            {doc.title} ({doc.stage === 'published' ? 'Published' : 'Dev Test'})
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        onClick={() => setShowCallouts((v) => !v)}
+        className="h-6 px-2 rounded border text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+        style={
+          showCallouts
+            ? { background: 'var(--accent)', borderColor: 'var(--accent)', color: 'var(--accent-fg)' }
+            : { background: 'var(--bg-background)', borderColor: 'var(--border)', color: 'var(--text-muted)' }
+        }
+      >
+        <Sparkles className="w-3 h-3" />
+        <span>{showCallouts ? 'Callouts On' : 'Callouts'}</span>
+      </button>
+    </div>
+  );
 
   const activeStageIndex = STAGES.findIndex((s) => s.id === stage);
 
@@ -355,84 +749,116 @@ export default function RagLearningLab({
 
   return (
     <div className="w-full flex flex-col bg-brand-background text-brand-text">
+      <input
+        ref={uploadInputRef}
+        type="file"
+        accept=".pdf,.docx,.pptx,.txt,.md,.html,.htm"
+        onChange={handleUploadFile}
+        className="sr-only"
+      />
+
+      {/* Compact Inline New Document Composer (zero modals) */}
+      {showNewDocForm && (
+        <form
+          onSubmit={handleCreateNewDoc}
+          className="px-4 py-3 border-b space-y-2"
+          style={{ background: 'var(--bg-surface)', borderColor: 'var(--accent)' }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-bold inline-flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
+              <FilePlus2 className="w-3.5 h-3.5" />
+              Add New Document (Dev Test)
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowNewDocForm(false)}
+              className="text-[11px] cursor-pointer"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              Cancel
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-[1.5fr_1fr] gap-2">
+            <input
+              type="text"
+              required
+              value={newDocTitle}
+              onChange={(e) => setNewDocTitle(e.target.value)}
+              placeholder="Document title (e.g. Spring Cohort FAQ)"
+              className="h-8 px-2.5 rounded border text-xs"
+              style={{ background: 'var(--bg-background)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+            <input
+              type="text"
+              value={newDocCategory}
+              onChange={(e) => setNewDocCategory(e.target.value)}
+              placeholder="Category"
+              className="h-8 px-2.5 rounded border text-xs"
+              style={{ background: 'var(--bg-background)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            />
+          </div>
+          <textarea
+            rows={3}
+            required
+            value={newDocContent}
+            onChange={(e) => setNewDocContent(e.target.value)}
+            placeholder="Paste document text here..."
+            className="w-full px-2.5 py-1.5 rounded border text-xs resize-none"
+            style={{ background: 'var(--bg-background)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+          />
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => uploadInputRef.current?.click()}
+              className="h-7 px-2.5 rounded border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+              style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            >
+              <UploadCloud className="w-3 h-3" />
+              Or upload file
+            </button>
+            <button
+              type="submit"
+              className="h-7 px-3 rounded text-[11px] font-semibold cursor-pointer"
+              style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
+            >
+              Add to Library
+            </button>
+          </div>
+        </form>
+      )}
+
       {/* Compact Header Bar */}
       <div
-        className="px-4 py-3 border-b flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 shrink-0"
+        className="px-3 py-1.5 border-b flex items-center justify-between gap-2 shrink-0"
         style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
       >
-        <div className="space-y-0.5 min-w-0">
-          <div className="inline-flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--accent)' }}>
-            <Sparkles className="w-3.5 h-3.5 shrink-0" />
-            <span>Interactive AI &amp; RAG Learning Lab · Non-Technical Demo</span>
-          </div>
-          <h1 className="text-base md:text-lg font-bold leading-tight truncate" style={{ color: 'var(--text-primary)' }}>
+        <div className="flex items-center gap-2 min-w-0">
+          <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+          <h1 className="text-sm font-bold leading-tight truncate" style={{ color: 'var(--text-primary)' }}>
             How “The Counselor” Reads Your Documents &amp; Answers Students
           </h1>
         </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          <select
-            aria-label="Select source document"
-            value={activeDoc.id}
-            onChange={(e) => {
-              setSelectedDocId(e.target.value);
-              setSelectedChunkIdx(1);
-            }}
-            className="h-7 max-w-[240px] px-2 rounded-md border text-[11px] font-medium cursor-pointer"
-            style={{
-              background: 'var(--bg-background)',
-              borderColor: 'var(--border)',
-              color: 'var(--text-primary)',
-            }}
-          >
-            {docs.map((doc) => (
-              <option key={doc.id} value={doc.id}>
-                {doc.title} ({doc.stage === 'published' ? 'Published' : 'Dev Test'})
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={() => setShowCallouts((v) => !v)}
-            className="h-7 px-2.5 rounded-md border text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-            style={
-              showCallouts
-                ? {
-                    background: 'var(--accent)',
-                    borderColor: 'var(--accent)',
-                    color: 'var(--accent-fg)',
-                  }
-                : {
-                    background: 'var(--bg-background)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text-muted)',
-                  }
-            }
-          >
-            <Sparkles className="w-3 h-3" />
-            <span>{showCallouts ? 'Callouts On' : 'Show Callouts'}</span>
-          </button>
-          {SHORTLISTED_MODELS.map((m) => (
-            <span
-              key={m.name}
-              title={m.role}
-              className="px-2 py-0.5 rounded-full border text-[11px] font-medium"
-              style={{
-                background: 'var(--accent-soft)',
-                borderColor: 'color-mix(in srgb, var(--accent) 30%, transparent)',
-                color: 'var(--accent)',
-              }}
-            >
-              {m.name} · {m.badge}
-            </span>
-          ))}
-        </div>
+        <button
+          type="button"
+          onClick={togglePinFavorite}
+          title={isPinned ? 'Unpin from L3 Favorites' : 'Pin to L3 Favorites'}
+          aria-pressed={isPinned}
+          className="h-6 px-2 rounded border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0"
+          style={
+            isPinned
+              ? { background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }
+              : { background: 'transparent', borderColor: 'var(--border)', color: 'var(--text-muted)' }
+          }
+        >
+          <Pin className="w-3 h-3" />
+          <span>{isPinned ? 'Pinned' : 'Pin'}</span>
+        </button>
       </div>
 
-      {/* 5-Step Pipeline Chevron Stepper */}
+      {/* 5-Step Pipeline Chevron Stepper (balanced typography & crisp SVG arrows) */}
       <nav
         aria-label="RAG pipeline steps"
-        className="flex flex-col sm:flex-row w-full gap-1 sm:gap-0.5 px-3 py-2 border-b shrink-0"
+        className="flex flex-col sm:flex-row w-full gap-1 sm:gap-0 px-2 py-1 border-b shrink-0"
         style={{ background: 'var(--bg-background)', borderColor: 'var(--border)' }}
       >
         {STAGES.map((st, idx) => {
@@ -441,71 +867,68 @@ export default function RagLearningLab({
           const done = idx < activeStageIndex;
           const isFirst = idx === 0;
           const isLast = idx === STAGES.length - 1;
-          const clipPath = isFirst
-            ? 'polygon(0 0, calc(100% - 16px) 0, 100% 50%, calc(100% - 16px) 100%, 0 100%)'
+          const points = isFirst
+            ? '0,2 91,2 99,50 91,98 0,98'
             : isLast
-              ? 'polygon(0 0, 100% 0, 100% 100%, 0 100%, 16px 50%)'
-              : 'polygon(0 0, calc(100% - 16px) 0, 100% 50%, calc(100% - 16px) 100%, 0 100%, 16px 50%)';
+              ? '0,2 99,2 99,98 0,98 8,50'
+              : '0,2 91,2 99,50 91,98 0,98 8,50';
+          const fill = active
+            ? 'var(--accent)'
+            : done
+              ? 'var(--accent-soft)'
+              : 'var(--bg-surface)';
+          const stroke = active
+            ? 'var(--accent)'
+            : done
+              ? 'var(--accent)'
+              : 'var(--border)';
           return (
             <button
               key={st.id}
               type="button"
               onClick={() => setStage(st.id)}
               aria-current={active ? 'step' : undefined}
-              className={`flex-1 min-w-0 text-left py-2 transition-all cursor-pointer ${
-                isFirst ? 'pl-4 pr-6' : isLast ? 'pl-7 pr-4' : 'pl-7 pr-6'
+              className={`relative flex-1 min-w-0 h-10 flex flex-col items-center justify-center text-center cursor-pointer transition-opacity hover:opacity-95 ${
+                isFirst ? 'pl-3 pr-6' : isLast ? 'pl-6 pr-3 sm:-ml-2' : 'pl-6 pr-6 sm:-ml-2'
               }`}
               style={{
-                clipPath,
-                background: active
-                  ? 'var(--accent)'
-                  : done
-                    ? 'var(--accent-soft)'
-                    : 'var(--bg-surface)',
+                background: 'transparent',
                 color: active
                   ? 'var(--accent-fg)'
                   : done
                     ? 'var(--accent)'
-                    : 'var(--text-muted)',
+                    : 'var(--text-primary)',
+                zIndex: active ? 2 : 1,
               }}
             >
-              <div className="flex items-center justify-between gap-1 text-[10px] font-mono mb-0.5">
-                <span>Step {st.step}</span>
+              <svg
+                viewBox="0 0 100 100"
+                preserveAspectRatio="none"
+                className="absolute inset-0 w-full h-full pointer-events-none"
+                aria-hidden="true"
+              >
+                <polygon
+                  points={points}
+                  fill={fill}
+                  stroke={stroke}
+                  strokeWidth={active ? 1.8 : 1.2}
+                  vectorEffect="non-scaling-stroke"
+                />
+              </svg>
+              <div className="relative z-10 inline-flex items-center gap-1.5 text-[11px] font-medium opacity-85 leading-none">
                 <Icon className="w-3 h-3 shrink-0" />
+                <span>Step {st.step}</span>
               </div>
-              <div className="text-xs font-semibold leading-snug truncate">{st.label}</div>
+              <div className="relative z-10 text-xs font-semibold leading-tight truncate max-w-full mt-1">
+                {st.label}
+              </div>
             </button>
           );
         })}
       </nav>
 
       {/* Single Editor Canvas (shell owns the single vertical scrollbar) */}
-      <div className="w-full p-4 md:p-5 space-y-4">
-          {showCallouts && stageCallout && (
-            <div
-              className="rounded-lg border px-3.5 py-2.5 flex items-start gap-2.5 text-xs"
-              style={{
-                background: 'var(--accent-soft)',
-                borderColor: 'var(--accent)',
-                color: 'var(--text-primary)',
-              }}
-            >
-              <span
-                className="w-6 h-6 rounded-full flex items-center justify-center font-bold text-sm shrink-0"
-                style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-                aria-hidden="true"
-              >
-                {stageCallout.arrow}
-              </span>
-              <div className="min-w-0 leading-relaxed">
-                <div className="font-bold" style={{ color: 'var(--accent)' }}>
-                  On-screen note — {stageCallout.title}
-                </div>
-                <div style={{ color: 'var(--text-primary)' }}>{stageCallout.body}</div>
-              </div>
-            </div>
-          )}
-
+      <div className="w-full p-2 space-y-2">
       {publishNotice && (
         <div
           className="rounded-lg border px-3.5 py-2.5 text-xs flex items-center justify-between gap-3"
@@ -530,52 +953,134 @@ export default function RagLearningLab({
         </div>
       )}
 
-      {/* STAGE 1: COMPACT SHAREPOINT LIBRARY + RIGHT-HAND FILE VIEWER */}
+      {/* STAGE 1: RESIZABLE SHAREPOINT LIBRARY + RIGHT-HAND FILE VIEWER */}
       {stage === 'library' && (
-        <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.15fr)_minmax(340px,0.85fr)] gap-3 items-start">
+        <div className="space-y-3">
+          <div
+            ref={splitContainerRef}
+            className="flex flex-col xl:flex-row items-stretch gap-3 xl:gap-0"
+          >
           {/* Left: Compact SharePoint-Style Document Table */}
           <div
-            className="rounded-xl border overflow-hidden min-w-0"
-            style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+            className="rounded-xl border overflow-hidden min-w-0 xl:flex-none"
+            style={{
+              background: 'var(--bg-surface)',
+              borderColor: 'var(--border)',
+              flexBasis: `${leftSplitPct}%`,
+              width: '100%',
+            }}
           >
-            {/* Compact Toolbar */}
+            {/* Row 1 (Topmost): Cohesive Library Menu Bar */}
             <div
-              className="px-3 py-2 border-b flex flex-wrap items-center justify-between gap-2"
-              style={{ borderColor: 'var(--border)' }}
+              className="px-2.5 h-9 border-b flex items-center gap-1 relative"
+              style={{
+                background: 'var(--accent-soft)',
+                borderTop: '2px solid var(--accent)',
+                borderColor: 'var(--border)',
+                borderTopColor: 'var(--accent)',
+              }}
             >
-              <div className="min-w-0">
-                <h2 className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                  Step 1 · Document Library ({docs.length})
-                </h2>
+              <button
+                type="button"
+                onClick={() => setShowNewDocForm(true)}
+                className="h-6 px-2 rounded text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
+              >
+                <FilePlus2 className="w-3 h-3" />
+                New
+              </button>
+              <button
+                type="button"
+                onClick={() => uploadInputRef.current?.click()}
+                className="h-6 px-2 rounded text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 hover:opacity-80"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                <UploadCloud className="w-3 h-3" style={{ color: 'var(--accent)' }} />
+                Upload
+              </button>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setOpenLeftMenu((m) => (m === 'review' ? null : 'review'))}
+                  className="h-6 px-2 rounded text-[11px] font-medium cursor-pointer shrink-0"
+                  style={{
+                    background: openLeftMenu === 'review' ? 'var(--accent-soft)' : 'transparent',
+                    color: openLeftMenu === 'review' ? 'var(--accent)' : 'var(--text-primary)',
+                  }}
+                >
+                  Review ▾
+                </button>
+                {openLeftMenu === 'review' && (
+                  <div
+                    className="absolute left-0 top-7 z-30 w-48 rounded-lg border p-1 shadow-lg space-y-0.5 text-[11px]"
+                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+                  >
+                    {[
+                      { id: 'all', label: 'Show All Documents' },
+                      { id: 'dev_test', label: 'Filter: Dev Test Only' },
+                      { id: 'published', label: 'Filter: Published Only' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setLibraryFilter(opt.id);
+                          setOpenLeftMenu(null);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded cursor-pointer hover:opacity-90"
+                        style={{
+                          background: libraryFilter === opt.id ? 'var(--accent-soft)' : 'transparent',
+                          color: libraryFilter === opt.id ? 'var(--accent)' : 'var(--text-primary)',
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                    <div className="h-px my-1" style={{ background: 'var(--border)' }} />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpenLeftMenu(null);
+                        setShowPublishConfirm(true);
+                      }}
+                      className="w-full text-left px-2.5 py-1.5 rounded cursor-pointer font-medium"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      Approve &amp; Publish Active…
+                    </button>
+                  </div>
+                )}
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={loadWorkspaceDocs}
+                disabled={loadingDocs}
+                title="Refresh Library"
+                className="ml-auto h-6 w-6 rounded inline-flex items-center justify-center cursor-pointer shrink-0 hover:opacity-80"
+                style={{ color: 'var(--text-muted)' }}
+              >
+                <RefreshCw className={`w-3 h-3 ${loadingDocs ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+
+            {/* Row 2: Library Title Bar (below menu) */}
+            <div
+              className="px-3 py-1.5 border-b flex items-center justify-between gap-2"
+              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+            >
+              <h2 className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
+                Document Library ({docs.length})
+              </h2>
+              {libraryFilter !== 'all' && (
                 <button
                   type="button"
-                  onClick={loadWorkspaceDocs}
-                  disabled={loadingDocs}
-                  className="h-6 px-2 rounded border text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                  style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                  onClick={() => setLibraryFilter('all')}
+                  className="text-[11px] font-medium cursor-pointer shrink-0"
+                  style={{ color: 'var(--accent)' }}
                 >
-                  <RefreshCw className={`w-3 h-3 ${loadingDocs ? 'animate-spin' : ''}`} />
-                  Refresh
+                  Filter: {libraryFilter === 'published' ? 'Published' : 'Dev Test'} ×
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setShowPublishConfirm(true)}
-                  className="h-6 px-2 rounded border text-[11px] font-medium cursor-pointer"
-                  style={{ borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                >
-                  Publish
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setStage('chunking')}
-                  className="h-6 px-2.5 rounded text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
-                  style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
-                >
-                  Chunk <ArrowRight className="w-3 h-3" />
-                </button>
-              </div>
+              )}
             </div>
 
             {showPublishConfirm && (
@@ -622,7 +1127,7 @@ export default function RagLearningLab({
                   </tr>
                 </thead>
                 <tbody className="divide-y" style={{ borderColor: 'var(--border)' }}>
-                  {docs.map((doc) => {
+                  {pagedLibraryDocs.map((doc) => {
                     const selected = doc.id === activeDoc.id;
                     const extMatch = String(doc.fileName || '').match(/\.([a-z0-9]{2,5})$/i);
                     const fileType = extMatch ? extMatch[1].toUpperCase() : 'TXT';
@@ -647,7 +1152,7 @@ export default function RagLearningLab({
                             : { background: 'transparent' }
                         }
                       >
-                        <td className="px-2.5 py-2 max-w-[240px]">
+                        <td className="px-2 py-1 max-w-[240px]">
                           <div className="flex items-center gap-1.5 min-w-0">
                             <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
                             <span className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
@@ -655,16 +1160,16 @@ export default function RagLearningLab({
                             </span>
                           </div>
                         </td>
-                        <td className="px-2 py-2 font-mono whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
+                        <td className="px-1.5 py-1 font-mono whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
                           {fileType}
                         </td>
-                        <td className="px-2 py-2 font-mono whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
+                        <td className="px-1.5 py-1 font-mono whitespace-nowrap" style={{ color: 'var(--text-muted)' }}>
                           {uploadedDate}
                         </td>
-                        <td className="px-2 py-2 max-w-[120px] truncate" style={{ color: 'var(--text-primary)' }}>
+                        <td className="px-1.5 py-1 max-w-[120px] truncate" style={{ color: 'var(--text-primary)' }}>
                           {doc.uploadedBy || '—'}
                         </td>
-                        <td className="px-2 py-2 whitespace-nowrap">
+                        <td className="px-1.5 py-1 whitespace-nowrap">
                           <span
                             className="px-1.5 py-0.5 rounded-full text-[10px] font-medium border"
                             style={
@@ -688,21 +1193,247 @@ export default function RagLearningLab({
                 </tbody>
               </table>
             </div>
+
+            {filteredLibraryDocs.length > 0 && (
+              <div
+                className="px-3 py-1.5 border-t flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                style={{ background: 'var(--bg-background)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+              >
+                <div className="flex items-center gap-2">
+                  <span>
+                    Page <strong className="font-mono" style={{ color: 'var(--text-primary)' }}>{safeLibPage}</strong> of{' '}
+                    <strong className="font-mono" style={{ color: 'var(--text-primary)' }}>{libTotalPages}</strong>{' '}
+                    ({filteredLibraryDocs.length} docs)
+                  </span>
+                  <label className="inline-flex items-center gap-1">
+                    <span>Show</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      aria-label="Records per page"
+                      value={libPageSize >= 9999 ? '' : libPageSize}
+                      placeholder="All"
+                      onChange={(e) => {
+                        const raw = e.target.value.trim();
+                        if (!raw) {
+                          setLibPageSize(9999);
+                          setLibPage(1);
+                          try {
+                            window.localStorage.setItem('rag-lab-lib-page-size', '9999');
+                          } catch {
+                            // Ignore storage quota errors
+                          }
+                          return;
+                        }
+                        const parsed = Math.max(1, Math.min(500, Math.round(Number(raw) || 10)));
+                        setLibPageSize(parsed);
+                        setLibPage(1);
+                        try {
+                          window.localStorage.setItem('rag-lab-lib-page-size', String(parsed));
+                        } catch {
+                          // Ignore storage quota errors
+                        }
+                      }}
+                      className="w-14 h-6 px-1.5 rounded border text-[11px] font-mono text-center"
+                      style={{
+                        background: 'var(--bg-surface)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLibPageSize(9999);
+                        setLibPage(1);
+                        try {
+                          window.localStorage.setItem('rag-lab-lib-page-size', '9999');
+                        } catch {
+                          // Ignore
+                        }
+                      }}
+                      className="h-6 px-1.5 rounded border text-[10px] cursor-pointer"
+                      style={{
+                        background: libPageSize >= 9999 ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                        borderColor: libPageSize >= 9999 ? 'var(--accent)' : 'var(--border)',
+                        color: libPageSize >= 9999 ? 'var(--accent)' : 'var(--text-muted)',
+                      }}
+                    >
+                      All
+                    </button>
+                  </label>
+                </div>
+                {libTotalPages > 1 && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={safeLibPage <= 1}
+                      onClick={() => setLibPage((p) => Math.max(1, p - 1))}
+                      className="h-6 px-2 rounded border cursor-pointer disabled:opacity-40"
+                      style={{ borderColor: 'var(--border)', color: 'var(--text-primary)', background: 'var(--bg-surface)' }}
+                    >
+                      Prev
+                    </button>
+                    <button
+                      type="button"
+                      disabled={safeLibPage >= libTotalPages}
+                      onClick={() => setLibPage((p) => Math.min(libTotalPages, p + 1))}
+                      className="h-6 px-2 rounded border cursor-pointer disabled:opacity-40"
+                      style={{ borderColor: 'var(--border)', color: 'var(--text-primary)', background: 'var(--bg-surface)' }}
+                    >
+                      Next
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* Right: Integrated File Viewer Pane */}
+          {/* Core Synolic Runtime Drag Splitter (double-click to reset) */}
           <div
-            className="rounded-xl border overflow-hidden min-w-0"
-            style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize Document Library and File Viewer panes"
+            title="Drag to resize panes (double-click to reset)"
+            onMouseDown={startSplitDrag}
+            onDoubleClick={() => {
+              setLeftSplitPct(56);
+              try {
+                window.localStorage.setItem('rag-lab-step1-split-pct', '56');
+              } catch {
+                // Ignore
+              }
+            }}
+            className="hidden xl:flex w-3 shrink-0 items-center justify-center cursor-col-resize select-none group"
           >
             <div
-              className="px-3 py-2 border-b flex items-center justify-between gap-2"
-              style={{ borderColor: 'var(--border)' }}
+              className="w-1 h-16 rounded-full transition-colors"
+              style={{
+                background: isDraggingSplit ? 'var(--accent)' : 'var(--border)',
+              }}
+            />
+          </div>
+
+          {/* Right: Integrated File Viewer Pane (Menu strictly topmost) */}
+          <div
+            className="rounded-xl border overflow-hidden min-w-0 flex-1"
+            style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+          >
+            {/* Row 1 (Topmost): File-Level Menu Bar */}
+            <div
+              className="px-2.5 h-9 border-b flex items-center gap-1 text-[11px] relative"
+              style={{
+                background: 'var(--accent-soft)',
+                borderTop: '2px solid var(--accent)',
+                borderColor: 'var(--border)',
+                borderTopColor: 'var(--accent)',
+              }}
+            >
+              {[
+                {
+                  id: 'insert',
+                  label: 'Insert',
+                  items: [
+                    { label: 'New Document…', onClick: () => setShowNewDocForm(true) },
+                    { label: 'Upload Attachment…', onClick: () => uploadInputRef.current?.click() },
+                  ],
+                },
+                {
+                  id: 'draw',
+                  label: 'Draw',
+                  items: [
+                    {
+                      label: viewerHighlightOn ? 'Disable Highlight Accent' : 'Highlight Key Text',
+                      onClick: () => setViewerHighlightOn((v) => !v),
+                    },
+                  ],
+                },
+                {
+                  id: 'design',
+                  label: 'Design',
+                  items: [
+                    { label: 'Text Size: Compact', onClick: () => setViewerTextSize('xs') },
+                    { label: 'Text Size: Reading', onClick: () => setViewerTextSize('sm') },
+                  ],
+                },
+                {
+                  id: 'layout',
+                  label: 'Layout',
+                  items: [
+                    {
+                      label: viewerReadableWidth ? 'Full Width' : 'Readable Column Width',
+                      onClick: () => setViewerReadableWidth((v) => !v),
+                    },
+                  ],
+                },
+                {
+                  id: 'view',
+                  label: 'View',
+                  items: [
+                    { label: viewerWrap ? 'Disable Word Wrap' : 'Enable Word Wrap', onClick: () => setViewerWrap((v) => !v) },
+                  ],
+                },
+              ].map((menu) => (
+                <div key={menu.id} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setOpenRightMenu((m) => (m === menu.id ? null : menu.id))}
+                    className="h-6 px-2 rounded cursor-pointer font-medium"
+                    style={{
+                      background: openRightMenu === menu.id ? 'var(--accent-soft)' : 'transparent',
+                      color: openRightMenu === menu.id ? 'var(--accent)' : 'var(--text-primary)',
+                    }}
+                  >
+                    {menu.label} ▾
+                  </button>
+                  {openRightMenu === menu.id && (
+                    <div
+                      className="absolute left-0 top-7 z-30 w-48 rounded-lg border p-1 shadow-lg space-y-0.5 text-[11px]"
+                      style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+                    >
+                      {menu.items.map((item) => (
+                        <button
+                          key={item.label}
+                          type="button"
+                          onClick={() => {
+                            setOpenRightMenu(null);
+                            item.onClick();
+                          }}
+                          className="w-full text-left px-2.5 py-1.5 rounded cursor-pointer hover:opacity-90"
+                          style={{ color: 'var(--text-primary)' }}
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+              {activeDoc.stage !== 'published' && (
+                <div className="ml-auto flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowPublishConfirm(true)}
+                    className="h-6 px-2 rounded border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer"
+                    style={{ borderColor: 'var(--accent)', color: 'var(--accent)', background: 'var(--accent-soft)' }}
+                  >
+                    <CheckCircle2 className="w-3 h-3" />
+                    Publish
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Row 2: Document Title & Metadata (below menu) */}
+            <div
+              className="px-3 py-1.5 border-b flex flex-wrap items-center justify-between gap-2"
+              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
             >
               <div className="flex items-center gap-1.5 min-w-0">
-                <UploadCloud className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                <FileText className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
                 <span className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                  File Viewer — {activeDoc.title}
+                  {activeDoc.title}
                 </span>
               </div>
               <span className="text-[11px] font-mono shrink-0" style={{ color: 'var(--text-muted)' }}>
@@ -710,8 +1441,8 @@ export default function RagLearningLab({
               </span>
             </div>
             <div
-              className="px-3 py-1.5 border-b flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px]"
-              style={{ background: 'var(--bg-background)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+              className="px-3 py-1 border-b flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px]"
+              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
             >
               <span className="truncate">{activeDoc.fileName}</span>
               <span>·</span>
@@ -719,9 +1450,65 @@ export default function RagLearningLab({
               <span>·</span>
               <span>By {activeDoc.uploadedBy || '—'}</span>
             </div>
-            <div className="p-3 text-xs leading-relaxed whitespace-pre-wrap" style={{ color: 'var(--text-primary)' }}>
-              {activeDoc.content}
+            <div
+              className={`p-2.5 leading-snug ${viewerTextSize === 'sm' ? 'text-sm' : 'text-xs'} ${
+                viewerWrap ? 'whitespace-pre-wrap' : 'whitespace-pre overflow-x-auto'
+              } ${viewerReadableWidth ? 'max-w-xl mx-auto' : ''}`}
+              style={{
+                color: 'var(--text-primary)',
+                background: viewerHighlightOn ? 'var(--accent-soft)' : 'transparent',
+              }}
+            >
+              {viewerPages[safeViewerPage - 1] || ''}
             </div>
+
+            {viewerTotalPages > 1 && (
+              <div
+                className="px-3 py-1.5 border-t flex items-center justify-between gap-2 text-[11px]"
+                style={{ background: 'var(--bg-background)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+              >
+                <span>
+                  Page <strong className="font-mono" style={{ color: 'var(--text-primary)' }}>{safeViewerPage}</strong> of{' '}
+                  <strong className="font-mono" style={{ color: 'var(--text-primary)' }}>{viewerTotalPages}</strong>
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={safeViewerPage <= 1}
+                    onClick={() => setViewerPage((p) => Math.max(1, p - 1))}
+                    className="h-6 px-2 rounded border cursor-pointer disabled:opacity-40"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-primary)', background: 'var(--bg-surface)' }}
+                  >
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safeViewerPage >= viewerTotalPages}
+                    onClick={() => setViewerPage((p) => Math.min(viewerTotalPages, p + 1))}
+                    className="h-6 px-2 rounded border cursor-pointer disabled:opacity-40"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text-primary)', background: 'var(--bg-surface)' }}
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+          </div>
+
+          <div className="sticky bottom-3 z-20 flex justify-end pointer-events-none pt-1">
+            <button
+              type="button"
+              onClick={() => setStage('chunking')}
+              className="pointer-events-auto h-9 px-4 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-lg border"
+              style={{
+                background: 'var(--accent)',
+                color: 'var(--accent-fg)',
+                borderColor: 'color-mix(in srgb, var(--accent-fg) 20%, transparent)',
+              }}
+            >
+              Next: Step 2 · Chunking <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
       )}
@@ -1213,65 +2000,28 @@ export default function RagLearningLab({
 
       {/* STAGE 4: SUPABASE PGVECTOR STORAGE */}
       {stage === 'pgvector' && (
-        <div className="space-y-4">
+        <div className="space-y-3">
           <div
-            className="rounded-xl border p-4 space-y-4"
+            className="rounded-xl border p-3.5 space-y-3"
             style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
           >
-            <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
               <div>
                 <h2 className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                  Step 4 · Supabase pgvector — One Shared Filing Cabinet
+                  Step 4 · Supabase pgvector Storage
                 </h2>
-                <p className="text-xs max-w-3xl leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                  Both <strong>cloudbaud.com</strong> (where Rachael tests drafts) and <strong>seattle-technical.com</strong> (where students chat) point to the exact same authoritative <code>{authoritySpoke}</code> Spoke — zero duplicated data, zero split chat history.
+                <p className="text-xs max-w-2xl leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  Each chunk is stored alongside its <strong>768-number embedding vector</strong> inside Postgres (<code>pgvector 0.8.0</code>). When a question arrives, Postgres compares cosine distance across vectors to find the closest meaning matches in milliseconds.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setStage('retrieval')}
-                className="h-8 px-3 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                className="h-7 px-3 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shrink-0"
                 style={{ background: 'var(--accent)', color: 'var(--accent-fg)' }}
               >
                 Next: Retrieval Demo <ArrowRight className="w-3.5 h-3.5" />
               </button>
-            </div>
-
-            {/* Clean Architecture Flow */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div
-                className="rounded-lg border p-3.5 space-y-1"
-                style={{ background: 'var(--bg-background)', borderColor: 'var(--border)' }}
-              >
-                <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                  1. cloudbaud.com (Dev Test)
-                </div>
-                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  Reads &amp; tests <strong>dev_test + published</strong> chunks, edits <em>The Counselor</em> name/buttons, and clicks <strong>Publish</strong>.
-                </p>
-              </div>
-              <div
-                className="rounded-lg border p-3.5 space-y-1"
-                style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)' }}
-              >
-                <div className="text-xs font-bold" style={{ color: 'var(--accent)' }}>
-                  Authoritative Spoke: {authoritySpoke}
-                </div>
-                <p className="text-[11px]" style={{ color: 'var(--text-primary)' }}>
-                  <code>saas.entities</code> + <strong>pgvector 0.8.0</strong> storing <code>advisor_doc</code> chunks, embeddings, chat threads &amp; memory.
-                </p>
-              </div>
-              <div
-                className="rounded-lg border p-3.5 space-y-1"
-                style={{ background: 'var(--bg-background)', borderColor: 'var(--border)' }}
-              >
-                <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                  2. seattle-technical.com (Live)
-                </div>
-                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  Reads <strong>published ONLY</strong> from the same spoke — students never see unreviewed drafts.
-                </p>
-              </div>
             </div>
 
             {/* Visual Vector Table */}
@@ -1434,32 +2184,34 @@ export default function RagLearningLab({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-[1.2fr_1fr] gap-4">
-            {/* Ranked Chunks */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            {/* R — RETRIEVE */}
             <div
-              className="rounded-xl border p-4 space-y-2.5"
-              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+              className="rounded-xl border p-3.5 space-y-2.5"
+              style={{ background: 'var(--bg-surface)', borderColor: animStep >= 2 ? 'var(--accent)' : 'var(--border)' }}
             >
-              <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                Top Retrieved Cards from pgvector
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold" style={{ color: 'var(--accent)' }}>
+                  R · Retrieve (Top 3 from pgvector)
+                </span>
               </div>
               {rankedChunks.slice(0, 3).map((c, idx) => {
                 const pct = Math.round(c.score * 100);
                 return (
                   <div
                     key={c.index}
-                    className="rounded-lg border p-3 space-y-2"
+                    className="rounded-lg border p-2.5 space-y-1.5"
                     style={{
                       background: 'var(--bg-background)',
                       borderColor: idx === 0 && animStep >= 3 ? 'var(--accent)' : 'var(--border)',
                     }}
                   >
-                    <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
                       <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                        Rank #{idx + 1} · Chunk {c.index}
+                        #{idx + 1} · Chunk {c.index}
                       </span>
                       <span className="font-mono font-bold" style={{ color: 'var(--accent)' }}>
-                        {pct}% match
+                        {pct}%
                       </span>
                     </div>
                     <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ background: 'var(--border)' }}>
@@ -1468,7 +2220,7 @@ export default function RagLearningLab({
                         style={{ width: animStep >= 2 ? `${pct}%` : '4%', background: 'var(--accent)' }}
                       />
                     </div>
-                    <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    <p className="text-[11px] leading-snug line-clamp-3" style={{ color: 'var(--text-muted)' }}>
                       {c.text}
                     </p>
                     {c.matched.length > 0 && (
@@ -1489,33 +2241,126 @@ export default function RagLearningLab({
               })}
             </div>
 
-            {/* Grounded Answer Preview */}
+            {/* A — AUGMENT (Exact Prompt Sent to LLM) */}
             <div
-              className="rounded-xl border p-4 space-y-3"
-              style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+              className="rounded-xl border p-3.5 space-y-2.5 flex flex-col"
+              style={{ background: 'var(--bg-surface)', borderColor: animStep >= 4 ? 'var(--accent)' : 'var(--border)' }}
             >
-              <div className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                Grounded Answer Preview (Gemini / Ollama / Claude / Grok)
-              </div>
-              {animStep >= 5 && rankedChunks[0] ? (
-                <div
-                  className="rounded-lg border p-3.5 space-y-2 text-xs leading-relaxed"
-                  style={{ background: 'var(--accent-soft)', borderColor: 'color-mix(in srgb, var(--accent) 35%, transparent)', color: 'var(--text-primary)' }}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold" style={{ color: 'var(--accent)' }}>
+                  A · Augment (Prompt Built)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const topCtx = rankedChunks
+                      .slice(0, 3)
+                      .map((c) => `[Chunk ${c.index}]: ${c.text}`)
+                      .join('\n\n');
+                    const built = `SYSTEM: Answer strictly from the context below and cite [Chunk #]. If not present, say you do not know.\n\nCONTEXT:\n${topCtx}\n\nQUESTION: ${query}`;
+                    navigator.clipboard?.writeText(built).catch(() => {});
+                    setPromptCopied(true);
+                    setTimeout(() => setPromptCopied(false), 1800);
+                  }}
+                  className="h-6 px-2 rounded border text-[10px] font-medium cursor-pointer"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-primary)', background: 'var(--bg-background)' }}
                 >
-                  <p>
-                    Based on <strong>{activeDoc.title}</strong> (Chunk {rankedChunks[0].index}):
-                  </p>
-                  <p>{rankedChunks[0].text}</p>
-                  <div className="pt-2 border-t text-[11px]" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
-                    Why this reduces hallucination: the model only answers using the top retrieved cards above and cites the exact source chunk.
+                  {promptCopied ? 'Copied!' : 'Copy Prompt'}
+                </button>
+              </div>
+
+              {animStep >= 4 ? (
+                <div className="space-y-2 text-[11px] flex-1">
+                  <div className="rounded border p-2" style={{ background: 'var(--bg-background)', borderColor: 'var(--border)' }}>
+                    <div className="font-mono font-bold text-[10px] mb-0.5" style={{ color: 'var(--text-muted)' }}>
+                      SYSTEM INSTRUCTION
+                    </div>
+                    <div style={{ color: 'var(--text-primary)' }}>
+                      Answer strictly using the context below and cite <code>[Chunk #]</code>.
+                    </div>
+                  </div>
+                  <div className="rounded border p-2 space-y-1" style={{ background: 'var(--accent-soft)', borderColor: 'color-mix(in srgb, var(--accent) 35%, transparent)' }}>
+                    <div className="font-mono font-bold text-[10px]" style={{ color: 'var(--accent)' }}>
+                      RETRIEVED CONTEXT ({Math.min(3, rankedChunks.length)} chunks pasted in)
+                    </div>
+                    {rankedChunks.slice(0, 3).map((c) => (
+                      <div key={c.index} className="truncate" style={{ color: 'var(--text-primary)' }}>
+                        <strong>[Chunk {c.index}]</strong> {c.text}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="rounded border p-2" style={{ background: 'var(--bg-background)', borderColor: 'var(--border)' }}>
+                    <div className="font-mono font-bold text-[10px] mb-0.5" style={{ color: 'var(--text-muted)' }}>
+                      USER QUESTION
+                    </div>
+                    <div style={{ color: 'var(--text-primary)' }}>{query}</div>
                   </div>
                 </div>
               ) : (
                 <div
-                  className="rounded-lg border p-6 text-center text-xs"
+                  className="rounded-lg border p-5 text-center text-xs flex-1 flex items-center justify-center"
                   style={{ background: 'var(--bg-background)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
                 >
-                  Click <strong>Play Retrieval Flow</strong> to animate the step-by-step search &amp; answer.
+                  Waiting for retrieval step…
+                </div>
+              )}
+            </div>
+
+            {/* G — GENERATE (Final Grounded Answer) */}
+            <div
+              className="rounded-xl border p-3.5 space-y-2.5 flex flex-col"
+              style={{ background: 'var(--bg-surface)', borderColor: animStep >= 5 ? 'var(--accent)' : 'var(--border)' }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold" style={{ color: 'var(--accent)' }}>
+                  G · Generate (Final Answer)
+                </span>
+                <select
+                  aria-label="Generation model"
+                  value={selectedGenModel}
+                  onChange={(e) => setSelectedGenModel(e.target.value)}
+                  className="h-6 px-1.5 rounded border text-[10px] font-medium cursor-pointer"
+                  style={{ background: 'var(--bg-background)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                >
+                  <option value="Gemini">Gemini</option>
+                  <option value="Ollama">Ollama (Local)</option>
+                  <option value="Claude">Claude</option>
+                  <option value="Grok">Grok</option>
+                </select>
+              </div>
+              {animStep >= 5 && rankedChunks[0] ? (
+                <div
+                  className="rounded-lg border p-3 space-y-2 text-xs leading-relaxed flex-1"
+                  style={{ background: 'var(--accent-soft)', borderColor: 'color-mix(in srgb, var(--accent) 35%, transparent)', color: 'var(--text-primary)' }}
+                >
+                  <div className="text-[11px] font-mono" style={{ color: 'var(--accent)' }}>
+                    Generated by {selectedGenModel} (no OpenAI)
+                  </div>
+                  <p>
+                    According to <strong>{activeDoc.title}</strong>, {rankedChunks[0].text.slice(0, 260)}
+                    {rankedChunks[0].text.length > 260 ? '…' : ''}{' '}
+                    <span className="font-mono text-[10px] px-1 py-0.5 rounded" style={{ background: 'var(--bg-surface)', color: 'var(--accent)' }}>
+                      [Chunk {rankedChunks[0].index}]
+                    </span>
+                  </p>
+                  {rankedChunks[1] && (
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      Related detail also available in{' '}
+                      <span className="font-mono text-[10px] px-1 py-0.5 rounded" style={{ background: 'var(--bg-surface)', color: 'var(--accent)' }}>
+                        [Chunk {rankedChunks[1].index}]
+                      </span>.
+                    </p>
+                  )}
+                  <div className="pt-2 border-t text-[11px]" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
+                    <strong>Why it’s trustworthy:</strong> {selectedGenModel} writes natural language strictly from the augmented prompt above and cites the source chunks.
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className="rounded-lg border p-5 text-center text-xs flex-1 flex items-center justify-center"
+                  style={{ background: 'var(--bg-background)', borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                >
+                  Click <strong>Play Retrieval Flow</strong> to animate R → A → G.
                 </div>
               )}
             </div>
