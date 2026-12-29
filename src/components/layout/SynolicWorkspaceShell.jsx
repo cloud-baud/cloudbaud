@@ -273,6 +273,7 @@ const SETTINGS_CATEGORIES_FALLBACK = [
         key: 'llm',
         label: 'LLM & Bots',
         filters: [
+          { label: 'Appearance & Messaging', slug: 'appearance' },
           { label: 'Gemini Model', slug: 'gemini-model' },
           { label: 'Temperature', slug: 'temperature' },
           { label: 'Token Limits', slug: 'token-limits' },

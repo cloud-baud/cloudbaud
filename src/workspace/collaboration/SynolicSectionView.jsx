@@ -28,6 +28,7 @@ import CorporateEntitiesWorkspace from '@/workspace/shared/CorporateEntitiesWork
 import BacklogWorkspace from '@/workspace/engineering/BacklogWorkspace';
 import WeeklyStatusReportWorkbench from '@/workspace/engineering/WeeklyStatusReportWorkbench';
 import ScEducationHub from '@/workspace/education/ScEducationHub';
+import RagLearningLab from '@/workspace/education/RagLearningLab';
 import BootcampTrackWorkbench from '@/workspace/education/BootcampTrackWorkbench';
 import ProgramDocsWorkbench from '@/workspace/education/ProgramDocsWorkbench';
 import ScItMeetingWorkbench from '@/workspace/education/ScItMeetingWorkbench';
@@ -652,6 +653,19 @@ export default function SynolicSectionView() {
 
   if (isScEducationContext) {
     const navKey = String(activeNode?.nav_key || '').toLowerCase();
+    if (
+      String(wsPrefixMatch?.[2] || '').toLowerCase().startsWith('/rag-lab') ||
+      canonicalSubPath.startsWith('/collaboration/rag-lab') ||
+      canonicalSubPath.startsWith('/collaboration/home/rag-lab') ||
+      navKey === 'l3_sc_rag_lab'
+    ) {
+      return (
+        <RagLearningLab
+          workspaceSlug={effectiveWorkspace || 'sc-cont-education'}
+          authoritySpoke="seattle-technical"
+        />
+      );
+    }
     if (urlWorkspaceSlug && (!wsPrefixMatch[2] || wsPrefixMatch[2] === '/')) {
       return <ScEducationHub mode="executive" />;
     }

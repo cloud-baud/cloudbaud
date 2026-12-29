@@ -20,7 +20,16 @@ import {
   Terminal,
   User,
 } from 'lucide-react';
-import { ProfileAvatarControl, ThemeBrandingWorkspace } from 'synolic.core/blueprints';
+import {
+  AI_SETTINGS_ENTITY_SLUG,
+  AI_SETTINGS_ENTITY_TYPE,
+  AI_SETTINGS_UPDATED_EVENT,
+  AiSettingsStudio,
+  ProfileAvatarControl,
+  ThemeBrandingWorkspace,
+  createDefaultAiSettingsConfig,
+  mergeAiSettingsConfig,
+} from 'synolic.core/blueprints';
 import { toast } from 'sonner';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { getViewAsHeaders } from '@/shared/lib/viewAs';
@@ -135,6 +144,7 @@ const BLADE_META = {
     icon: Bot,
     adminOnly: true,
     filters: [
+      { label: 'Appearance & Messaging', slug: 'appearance' },
       { label: 'Gemini Model', slug: 'gemini-model' },
       { label: 'Temperature', slug: 'temperature' },
       { label: 'Token Limits', slug: 'token-limits' },
@@ -220,6 +230,75 @@ export default function CloudBaudSettingsPage() {
   const [profileNickname, setProfileNickname] = useState('');
   const [profilePronounsPreset, setProfilePronounsPreset] = useState('');
   const [profileCustomPronouns, setProfileCustomPronouns] = useState('');
+  const [aiSettingsConfig, setAiSettingsConfig] = useState(() =>
+    createDefaultAiSettingsConfig('cloudbaud')
+  );
+  const [aiSettingsEntityId, setAiSettingsEntityId] = useState(null);
+  const [savingAiSettings, setSavingAiSettings] = useState(false);
+
+  const loadAiSettings = useCallback(async () => {
+    try {
+      const rows = await listSpokeEntities(AI_SETTINGS_ENTITY_TYPE, {
+        slug: AI_SETTINGS_ENTITY_SLUG,
+        limit: 5,
+      });
+      const existing = Array.isArray(rows)
+        ? rows.find((r) => r?.slug === AI_SETTINGS_ENTITY_SLUG) || rows[0]
+        : null;
+      if (existing) {
+        setAiSettingsEntityId(existing.id || null);
+        setAiSettingsConfig(
+          mergeAiSettingsConfig(createDefaultAiSettingsConfig('cloudbaud'), existing.data || existing)
+        );
+      } else {
+        setAiSettingsEntityId(null);
+        setAiSettingsConfig(createDefaultAiSettingsConfig('cloudbaud'));
+      }
+    } catch {
+      // Keep default config if Spoke ai_profile cannot be read yet
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeBlade === 'llm' && isAdmin) {
+      void loadAiSettings();
+    }
+  }, [activeBlade, isAdmin, loadAiSettings]);
+
+  const handleSaveAiSettings = useCallback(async () => {
+    setSavingAiSettings(true);
+    try {
+      const normalized = mergeAiSettingsConfig(
+        createDefaultAiSettingsConfig('cloudbaud'),
+        aiSettingsConfig
+      );
+      if (aiSettingsEntityId) {
+        await updateSpokeEntity(aiSettingsEntityId, AI_SETTINGS_ENTITY_TYPE, {
+          name: 'AI & Bot Settings',
+          data: normalized,
+        });
+      } else {
+        const created = await saveSpokeEntity(AI_SETTINGS_ENTITY_TYPE, normalized, {
+          slug: AI_SETTINGS_ENTITY_SLUG,
+          name: 'AI & Bot Settings',
+        });
+        if (created?.id) setAiSettingsEntityId(created.id);
+      }
+      setAiSettingsConfig(normalized);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent(AI_SETTINGS_UPDATED_EVENT, {
+            detail: { appSlug: 'cloudbaud', config: normalized },
+          })
+        );
+      }
+      toast.success('LLM & Bot settings saved.');
+    } catch (err) {
+      toast.error(err?.message || 'Could not save LLM & Bot settings.');
+    } finally {
+      setSavingAiSettings(false);
+    }
+  }, [aiSettingsConfig, aiSettingsEntityId]);
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileSaveMsg, setProfileSaveMsg] = useState('');
   const [viewAsAvatarUrl, setViewAsAvatarUrl] = useState('');
@@ -1271,27 +1350,33 @@ export default function CloudBaudSettingsPage() {
 
         {/* 6. LLM & Bots */}
         {activeBlade === 'llm' && isAdmin && (
-          <div className="space-y-3">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
-                <div style={{ color: 'var(--text-muted)' }}>Copilot Provider</div>
-                <div className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {data?.llm?.defaultProvider || 'Vidur AI'}
-                </div>
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                Active section:{' '}
+                <strong style={{ color: 'var(--text-primary)' }}>
+                  {BLADES.llm.filters.find((f) => f.slug === activeFilter)?.label || activeFilter}
+                </strong>
               </div>
-              <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
-                <div style={{ color: 'var(--text-muted)' }}>Temperature / Max Tokens</div>
-                <div className="font-mono font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {data?.llm?.defaultTemperature ?? 0.2} / {Number(data?.llm?.maxTokens ?? 4096).toLocaleString()}
-                </div>
-              </div>
-              <div className="p-3 rounded border space-y-1" style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}>
-                <div style={{ color: 'var(--text-muted)' }}>Enabled Tools</div>
-                <div className="font-mono" style={{ color: 'var(--accent)' }}>
-                  {(data?.llm?.toolsEnabled || []).join(', ')}
-                </div>
-              </div>
+              <button
+                type="button"
+                onClick={handleSaveAiSettings}
+                disabled={savingAiSettings}
+                className="h-8 px-3 rounded-md text-xs font-semibold cursor-pointer disabled:opacity-50"
+                style={{
+                  background: 'var(--accent)',
+                  color: 'var(--accent-fg)',
+                }}
+              >
+                {savingAiSettings ? 'Saving...' : 'Save LLM & Bot Settings'}
+              </button>
             </div>
+            <AiSettingsStudio
+              config={aiSettingsConfig}
+              onChange={setAiSettingsConfig}
+              selectedFilter={activeFilter}
+              appSlug="cloudbaud"
+            />
           </div>
         )}
 

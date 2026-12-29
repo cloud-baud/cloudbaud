@@ -441,6 +441,18 @@ export default function ScEducationHub({ mode = 'executive' }) {
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <Link
+            to="/collaboration/sc-cont-education/rag-lab"
+            className="h-7 px-2.5 rounded border text-xs font-medium inline-flex items-center gap-1 hover:opacity-90"
+            style={{
+              background: 'var(--accent-soft)',
+              borderColor: 'color-mix(in srgb, var(--accent) 35%, transparent)',
+              color: 'var(--accent)',
+            }}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>AI &amp; RAG Demo</span>
+          </Link>
           <button
             type="button"
             onClick={() => void loadAll()}
