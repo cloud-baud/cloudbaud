@@ -6,6 +6,7 @@
 // data.owner_scoped_profile_persistence.
 
 import crypto from 'crypto';
+import { validateEntityWrite } from 'synolic.core/schemas';
 import {
   TASK_ENTITY_TYPES,
   TASK_ENTITY_TYPE_LIST,
@@ -2730,6 +2731,323 @@ export function normalizeOrganizationTaxIds(data) {
   return { ok: true, data: out };
 }
 
+function normalizePersonNameServer(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[.,]+/g, '')
+    .replace(/\s+/g, ' ');
+}
+
+function resolveTaskWorkspaceSlugServer(row, rawWorkspaces = []) {
+  const rd = row?.data && typeof row.data === 'object' ? row.data : {};
+  const explicit = String(rd.workspace_slug || rd.source_workspace_slug || '').trim().toLowerCase();
+  if (explicit && SLUG_RE.test(explicit)) return explicit;
+
+  const slugSet = new Set();
+  const compactToSlug = new Map();
+  for (const ws of Array.isArray(rawWorkspaces) ? rawWorkspaces : []) {
+    const s = String(ws?.slug || '').trim().toLowerCase();
+    if (!s) continue;
+    slugSet.add(s);
+    const compactSlug = s.replace(/[^a-z0-9]/g, '');
+    if (compactSlug && !compactToSlug.has(compactSlug)) compactToSlug.set(compactSlug, s);
+    const nameCompact = String(ws?.name || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (nameCompact && !compactToSlug.has(nameCompact)) compactToSlug.set(nameCompact, s);
+    const targetApp = String(ws?.data?.target_app_slug || ws?.target_app_slug || '').trim().toLowerCase();
+    if (targetApp) {
+      const targetCompact = targetApp.replace(/[^a-z0-9]/g, '');
+      if (targetCompact && !compactToSlug.has(targetCompact)) compactToSlug.set(targetCompact, s);
+    }
+  }
+
+  const rowSlug = String(row?.slug || '').trim();
+  const xrefMatch = rowSlug.match(/^xref-([a-z0-9-]+?)-(?:task|item|work|bug)/i);
+  if (xrefMatch) {
+    const raw = String(xrefMatch[1] || '').toLowerCase();
+    if (slugSet.has(raw)) return raw;
+    const compact = raw.replace(/[^a-z0-9]/g, '');
+    if (compactToSlug.has(compact)) return compactToSlug.get(compact);
+  }
+
+  const rawTitle = String(row?.name || rd.title || '').trim();
+  const bracketMatch = rawTitle.match(/^\[([^\]]+)\]/);
+  if (bracketMatch) {
+    const compactTag = String(bracketMatch[1] || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (compactTag && compactToSlug.has(compactTag)) {
+      return compactToSlug.get(compactTag);
+    }
+  }
+
+  const sourceApp = String(rd.source_app_slug || row?.app_slug || '').trim().toLowerCase();
+  if (sourceApp && sourceApp !== 'cloudbaud') {
+    if (slugSet.has(sourceApp)) return sourceApp;
+    const compactApp = sourceApp.replace(/[^a-z0-9]/g, '');
+    if (compactToSlug.has(compactApp)) return compactToSlug.get(compactApp);
+  }
+
+  return null;
+}
+
+async function fetchHubAppRoleAssignees(cfg, targetAppSlug) {
+  if (!cfg.hubUrl || !cfg.hubServiceKey || !targetAppSlug) return [];
+  try {
+    const hRead = hubServiceHeaders(cfg.hubServiceKey, false);
+    const [acctRes, roleRes, relRes] = await Promise.all([
+      fetch(`${cfg.hubUrl}/rest/v1/entities?entity_type=eq.account&is_active=eq.true&select=id,slug,name,data&limit=500`, { headers: hRead }),
+      fetch(`${cfg.hubUrl}/rest/v1/entities?entity_type=eq.role&app_slug=in.(${encodeURIComponent(targetAppSlug)},synolic-hub)&is_active=eq.true&select=id,app_slug,slug,name&limit=200`, { headers: hRead }),
+      fetch(`${cfg.hubUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(targetAppSlug)}&relationship_type=eq.has_role&is_active=eq.true&select=from_entity_id,to_entity_id,metadata&limit=1000`, { headers: hRead }),
+    ]);
+    if (!acctRes.ok || !roleRes.ok || !relRes.ok) return [];
+    const accounts = (await acctRes.json()) || [];
+    const roles = (await roleRes.json()) || [];
+    const rels = (await relRes.json()) || [];
+    const acctById = new Map(accounts.map((a) => [a.id, a]));
+    const roleById = new Map(roles.map((r) => [r.id, r]));
+    const out = [];
+    for (const rel of rels) {
+      const acct = acctById.get(rel.from_entity_id);
+      const roleRow = roleById.get(rel.to_entity_id);
+      if (!acct || !roleRow) continue;
+      const email = String(acct.data?.email || '').trim().toLowerCase();
+      if (!email) continue;
+      const roleSlug = String(roleRow.slug || '').trim().toLowerCase();
+      const isOwner = roleSlug === 'app_admin' || roleSlug === 'app_owner';
+      out.push({
+        id: acct.id,
+        email,
+        name: String(acct.data?.full_name || acct.data?.display_name || acct.name || email).trim(),
+        role: roleSlug,
+        invite_status: isOwner ? 'owner' : 'accepted',
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function loadAllowedAssigneesForWorkspace(cfg, appSlug, appDomain, wsSlug, rawWorkspaces = null) {
+  const cleanWs = wsSlug ? String(wsSlug).trim().toLowerCase() : null;
+  let wsList = Array.isArray(rawWorkspaces) ? rawWorkspaces : null;
+  if (!wsList && cleanWs) {
+    const res = await fetch(
+      `${cfg.spokeUrl}/rest/v1/entities?select=id,slug,name,data&app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&is_active=eq.true&limit=200`,
+      { headers: spokeHeaders(cfg.spokeKey, false) }
+    ).catch(() => null);
+    wsList = res && res.ok ? ((await res.json()) || []) : [];
+  }
+
+  const ws = cleanWs ? (wsList || []).find((w) => String(w?.slug || '').trim().toLowerCase() === cleanWs) || null : null;
+  const statusRank = { owner: 4, accepted: 3, pending: 2, invited: 2, expired: 1 };
+  const byEmail = new Map();
+
+  const upsert = (cand) => {
+    const email = String(cand?.email || '').trim().toLowerCase();
+    if (!email) return;
+    const rawName = String(cand?.name || email).trim();
+    const status = String(cand?.invite_status || 'accepted').trim().toLowerCase();
+    if (status === 'revoked') return;
+    const role = String(cand?.role || '').trim().toLowerCase();
+    const existing = byEmail.get(email);
+    if (!existing) {
+      byEmail.set(email, { id: cand?.id || email, email, name: rawName, role, invite_status: status });
+      return;
+    }
+    const exRank = statusRank[existing.invite_status] || 0;
+    const candRank = statusRank[status] || 0;
+    const betterName =
+      rawName && !rawName.includes('@') && (existing.name.includes('@') || rawName.length > existing.name.length)
+        ? rawName
+        : existing.name;
+    byEmail.set(email, {
+      id: existing.id || cand?.id || email,
+      email,
+      name: betterName,
+      role: candRank > exRank ? role || existing.role : existing.role || role,
+      invite_status: candRank > exRank ? status : existing.invite_status,
+    });
+  };
+
+  // Canonical app owners are always valid assignees.
+  upsert({ email: `admin@${appDomain}`, name: 'App Admin', role: 'app_admin', invite_status: 'owner' });
+  if (appSlug === 'cloudbaud') {
+    upsert({ email: 'jish.nath@cloudbaud.com', name: 'Jishnu Nath', role: 'app_admin', invite_status: 'owner' });
+  }
+
+  if (!cleanWs) {
+    // CloudBaud Root tasks: strictly CloudBaud app Hub role holders.
+    const rootHolders = await fetchHubAppRoleAssignees(cfg, appSlug);
+    for (const h of rootHolders) upsert(h);
+    const items = [...byEmail.values()].sort((a, b) => a.name.localeCompare(b.name));
+    return { workspace: null, workspaceName: 'CloudBaud Root', items };
+  }
+
+  const targetAppSlug = String(ws?.data?.target_app_slug || '').trim().toLowerCase();
+  const hubReadPromise =
+    cfg.hubUrl && cfg.hubServiceKey
+      ? (async () => {
+          const h = hubServiceHeaders(cfg.hubServiceKey, false);
+          const hubWsRes = await fetch(
+            `${cfg.hubUrl}/rest/v1/entities?app_slug=eq.synolic-hub&entity_type=eq.workspace&slug=eq.${encodeURIComponent(cleanWs)}&is_active=eq.true&select=id&limit=1`,
+            { headers: h }
+          ).catch(() => null);
+          const hubWs = hubWsRes && hubWsRes.ok ? ((await hubWsRes.json()) || [])[0] : null;
+          if (!hubWs?.id) return [];
+          const hubRelRes = await fetch(
+            `${cfg.hubUrl}/rest/v1/relationships?app_slug=eq.synolic-hub&to_entity_id=eq.${encodeURIComponent(hubWs.id)}&relationship_type=in.(member_of,invited_to)&is_active=eq.true&select=from_entity_id,relationship_type,metadata&limit=500`,
+            { headers: h }
+          ).catch(() => null);
+          const hubRels = hubRelRes && hubRelRes.ok ? ((await hubRelRes.json()) || []) : [];
+          const ids = [...new Set(hubRels.map((r) => r.from_entity_id).filter(Boolean))];
+          if (ids.length === 0) return [];
+          const entRes = await fetch(
+            `${cfg.hubUrl}/rest/v1/entities?id=in.(${ids.join(',')})&is_active=eq.true&select=id,name,data`,
+            { headers: h }
+          ).catch(() => null);
+          const entById = new Map((entRes && entRes.ok ? ((await entRes.json()) || []) : []).map((e) => [e.id, e]));
+          return hubRels.map((rel) => {
+            const ent = entById.get(rel.from_entity_id);
+            const email = String(ent?.data?.email || rel.metadata?.email || '').trim().toLowerCase();
+            const access = String(rel.metadata?.access || (rel.relationship_type === 'invited_to' ? 'invited' : 'member')).toLowerCase();
+            const role = String(rel.metadata?.role || access).toLowerCase();
+            return {
+              id: ent?.id || rel.from_entity_id,
+              email,
+              name: String(ent?.data?.full_name || ent?.data?.display_name || ent?.name || email).trim(),
+              role,
+              invite_status: access === 'owner' ? 'owner' : rel.relationship_type === 'member_of' ? 'accepted' : 'pending',
+            };
+          });
+        })()
+      : Promise.resolve([]);
+
+  const spokeRelPromise = ws?.id
+    ? (async () => {
+        const relRes = await fetch(
+          `${cfg.spokeUrl}/rest/v1/relationships?app_slug=eq.${encodeURIComponent(appSlug)}&to_entity_id=eq.${encodeURIComponent(ws.id)}&relationship_type=in.(member_of,invited_to)&is_active=eq.true&select=from_entity_id,relationship_type,metadata&limit=500`,
+          { headers: spokeHeaders(cfg.spokeKey, false) }
+        ).catch(() => null);
+        const rels = relRes && relRes.ok ? ((await relRes.json()) || []) : [];
+        const ids = [...new Set(rels.map((r) => r.from_entity_id).filter(Boolean))];
+        const entById = new Map();
+        if (ids.length > 0) {
+          const entRes = await fetch(
+            `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&id=in.(${ids.join(',')})&is_active=eq.true&select=id,name,data`,
+            { headers: spokeHeaders(cfg.spokeKey, false) }
+          ).catch(() => null);
+          if (entRes && entRes.ok) {
+            for (const e of (await entRes.json()) || []) entById.set(e.id, e);
+          }
+        }
+        return rels.map((rel) => {
+          const ent = entById.get(rel.from_entity_id);
+          const email = String(ent?.data?.email || rel.metadata?.email || '').trim().toLowerCase();
+          const access = String(rel.metadata?.access || (rel.relationship_type === 'invited_to' ? 'invited' : 'member')).toLowerCase();
+          const role = String(rel.metadata?.role || ent?.data?.role || access).toLowerCase();
+          return {
+            id: ent?.id || rel.from_entity_id,
+            email,
+            name: String(ent?.data?.full_name || ent?.data?.display_name || ent?.name || email).trim(),
+            role,
+            invite_status: access === 'owner' ? 'owner' : rel.relationship_type === 'member_of' ? 'accepted' : 'pending',
+          };
+        });
+      })()
+    : Promise.resolve([]);
+
+  const invitePromise = fetch(
+    `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=in.(invite,workspace_invite,member_invite)&data->>workspace_slug=eq.${encodeURIComponent(cleanWs)}&is_active=eq.true&select=id,name,status,data&limit=300`,
+    { headers: spokeHeaders(cfg.spokeKey, false) }
+  )
+    .then((r) => (r.ok ? r.json() : []))
+    .catch(() => []);
+
+  const targetAppRolesPromise =
+    targetAppSlug && SLUG_RE.test(targetAppSlug)
+      ? fetchHubAppRoleAssignees(cfg, targetAppSlug)
+      : Promise.resolve([]);
+
+  const [spokeMembers, hubMembers, inviteRows, targetRoleMembers] = await Promise.all([
+    spokeRelPromise,
+    hubReadPromise,
+    invitePromise,
+    targetAppRolesPromise,
+  ]);
+
+  for (const m of spokeMembers) upsert(m);
+  for (const m of hubMembers) upsert(m);
+  for (const m of targetRoleMembers) upsert(m);
+  for (const inv of Array.isArray(inviteRows) ? inviteRows : []) {
+    const upperStatus = String(inv?.status || '').trim().toUpperCase();
+    if (upperStatus === 'REVOKED') continue;
+    const email = String(inv?.data?.email || inv?.data?.invitee_email || '').trim().toLowerCase();
+    if (!email) continue;
+    const status = upperStatus === 'ACCEPTED' || inv?.data?.accepted_at ? 'accepted' : 'pending';
+    upsert({
+      id: inv.id,
+      email,
+      name: String(inv?.data?.name || inv?.name || email).trim(),
+      role: String(inv?.data?.role || 'member').trim().toLowerCase(),
+      invite_status: status,
+    });
+  }
+
+  const items = [...byEmail.values()].sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    workspace: cleanWs,
+    workspaceName: ws?.name || cleanWs,
+    items,
+  };
+}
+
+async function validateTaskAssigneeInWorkspace({ cfg, appSlug, appDomain, taskRow, incomingData }) {
+  const rawAssignee = incomingData?.assignee;
+  const rawEmail = incomingData?.assignee_email;
+  const cleanEmail = rawEmail ? String(rawEmail).trim().toLowerCase() : '';
+  const cleanName = rawAssignee ? String(rawAssignee).trim() : '';
+
+  if ((!cleanEmail && !cleanName) || cleanName.toLowerCase() === 'unassigned') {
+    return { ok: true, cleared: true };
+  }
+
+  const wsRes = await fetch(
+    `${cfg.spokeUrl}/rest/v1/entities?select=id,slug,name,data&app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.workspace&is_active=eq.true&limit=200`,
+    { headers: spokeHeaders(cfg.spokeKey, false) }
+  ).catch(() => null);
+  const rawWorkspaces = wsRes && wsRes.ok ? ((await wsRes.json()) || []) : [];
+
+  const taskWsSlug = resolveTaskWorkspaceSlugServer(taskRow, rawWorkspaces);
+  const allowed = await loadAllowedAssigneesForWorkspace(cfg, appSlug, appDomain, taskWsSlug, rawWorkspaces);
+
+  const normCandidate = normalizePersonNameServer(cleanName);
+  const matched =
+    (cleanEmail && allowed.items.find((p) => p.email === cleanEmail)) ||
+    allowed.items.find(
+      (p) =>
+        (cleanName && p.email === cleanName.toLowerCase()) ||
+        (normCandidate && normalizePersonNameServer(p.name) === normCandidate)
+    ) ||
+    null;
+
+  if (!matched) {
+    return {
+      ok: false,
+      status: 422,
+      code: 'ASSIGNEE_NOT_IN_WORKSPACE',
+      error: `Assignee must belong to workspace "${allowed.workspaceName}". Invite them to "${allowed.workspaceName}" first.`,
+    };
+  }
+
+  return {
+    ok: true,
+    canonicalAssignee: matched.name || matched.email,
+    canonicalEmail: matched.email || null,
+    workspace: allowed.workspace,
+    workspaceName: allowed.workspaceName,
+  };
+}
+
 export async function handleEntitiesRequest({ method, url, headers, body, env = process.env }) {
   const cfg = resolveEnv(env);
   const { appSlug, appDomain } = resolveAppIdentity(env);
@@ -3271,6 +3589,56 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
           canManage,
           summary,
           items: visibleItems,
+        },
+      };
+    }
+
+    if (kind === 'task_assignees') {
+      const caller = await verifyHubCaller(headers, cfg, appSlug, appDomain);
+      if (!caller.ok) {
+        return { status: caller.status, body: { ok: false, error: caller.error } };
+      }
+      const rawWsParam = String(parsedUrl.searchParams.get('workspace') || '').trim().toLowerCase();
+      const targetWs = rawWsParam && rawWsParam !== 'root' ? rawWsParam : null;
+      if (targetWs && !SLUG_RE.test(targetWs)) {
+        return { status: 400, body: { ok: false, error: 'Invalid workspace slug.' } };
+      }
+
+      if (!isAdmin(caller)) {
+        if (targetWs) {
+          const authz = await authorizeWorkspaceAccess(cfg, appSlug, appDomain, headers, targetWs);
+          if (!authz.ok) {
+            return { status: authz.status, body: { ok: false, error: authz.error } };
+          }
+        } else {
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              workspace: null,
+              workspaceName: 'CloudBaud Root',
+              items: [
+                {
+                  id: caller.userId || caller.email,
+                  email: caller.email,
+                  name: caller.email,
+                  role: (caller.roles && caller.roles[0]) || 'member',
+                  invite_status: 'accepted',
+                },
+              ],
+            },
+          };
+        }
+      }
+
+      const result = await loadAllowedAssigneesForWorkspace(cfg, appSlug, appDomain, targetWs);
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          workspace: result.workspace,
+          workspaceName: result.workspaceName,
+          items: result.items,
         },
       };
     }
@@ -6354,6 +6722,25 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     };
     if (TASK_ENTITY_TYPES.has(entityType)) {
       finalData = stampTaskProvenance({ entityType, slug, data: finalData, appSlug, appDomain });
+      if (finalData.assignee || finalData.assignee_email) {
+        const assigneeCheck = await validateTaskAssigneeInWorkspace({
+          cfg,
+          appSlug,
+          appDomain,
+          taskRow: { slug, name, app_slug: appSlug, entity_type: entityType, data: finalData },
+          incomingData: finalData,
+        });
+        if (!assigneeCheck.ok) {
+          return {
+            status: assigneeCheck.status,
+            body: { ok: false, code: assigneeCheck.code, error: assigneeCheck.error },
+          };
+        }
+        if (!assigneeCheck.cleared) {
+          finalData.assignee = assigneeCheck.canonicalAssignee;
+          finalData.assignee_email = assigneeCheck.canonicalEmail;
+        }
+      }
     }
     if (entityType === 'organization') {
       const norm = normalizeOrganizationTaxIds(finalData);
@@ -6361,6 +6748,21 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         return { status: 400, body: { ok: false, error: norm.error } };
       }
       finalData = norm.data;
+    }
+
+    const schemaCheck = validateEntityWrite(entityType, finalData, {
+      operation: existing?.id ? 'update' : 'create',
+    });
+    if (!schemaCheck.ok) {
+      return {
+        status: schemaCheck.status,
+        body: {
+          ok: false,
+          code: schemaCheck.code,
+          error: schemaCheck.error,
+          issues: schemaCheck.issues,
+        },
+      };
     }
 
     if (existing?.id) {
@@ -6639,6 +7041,35 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         appSlug: targetAppSlug,
         appDomain,
       });
+      if ('assignee' in updates || 'assignee_email' in updates) {
+        const assigneeCheck = await validateTaskAssigneeInWorkspace({
+          cfg,
+          appSlug,
+          appDomain,
+          taskRow: {
+            id: existing.id,
+            slug: existing.slug,
+            name: existing.name,
+            app_slug: targetAppSlug,
+            entity_type: existing.entity_type,
+            data: mergedData,
+          },
+          incomingData: updates,
+        });
+        if (!assigneeCheck.ok) {
+          return {
+            status: assigneeCheck.status,
+            body: { ok: false, code: assigneeCheck.code, error: assigneeCheck.error },
+          };
+        }
+        if (assigneeCheck.cleared) {
+          mergedData.assignee = null;
+          mergedData.assignee_email = null;
+        } else {
+          mergedData.assignee = assigneeCheck.canonicalAssignee;
+          mergedData.assignee_email = assigneeCheck.canonicalEmail;
+        }
+      }
     }
     if (existing.entity_type === 'organization') {
       const norm = normalizeOrganizationTaxIds(mergedData);
@@ -6646,6 +7077,20 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         return { status: 400, body: { ok: false, error: norm.error } };
       }
       mergedData = norm.data;
+    }
+    const patchSchemaCheck = validateEntityWrite(existing.entity_type, mergedData, {
+      operation: 'update',
+    });
+    if (!patchSchemaCheck.ok) {
+      return {
+        status: patchSchemaCheck.status,
+        body: {
+          ok: false,
+          code: patchSchemaCheck.code,
+          error: patchSchemaCheck.error,
+          issues: patchSchemaCheck.issues,
+        },
+      };
     }
     const nextName = String(input.name || updates.name || updates.title || existing.name || existing.slug).trim();
 

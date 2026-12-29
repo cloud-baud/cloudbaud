@@ -1,8 +1,9 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import './App.css';
 import { ThemeProvider } from 'next-themes';
-import { AppearanceProvider, createHttpThemePersistenceAdapter } from 'synolic.core/blueprints';
+import { AppearanceProvider, createHttpThemePersistenceAdapter, useAppearance } from 'synolic.core/blueprints';
+import { getLocalCopyrightYear } from 'synolic.core/footer';
 import { PlaidOAuthCallback } from 'synolic.core/finance';
 import {
   CANONICAL_MENU_FONT_SIZES,
@@ -161,7 +162,7 @@ const CLOUDBAUD_DEFAULT_THEME = {
     name: 'CloudBaud',
     shortCode: 'CBDC',
     tagline: 'Enterprise Architecture & Collaboration Studio',
-    footerBrand: '© 2026 CloudBaud.com',
+    footerBrand: `© ${getLocalCopyrightYear()} CloudBaud.com`,
     logoDarkUrl: logoWhiteForDarkBg,
     logoLightUrl: logoDarkPurpleForLightBg,
     faviconUrl: '',
@@ -200,6 +201,96 @@ const cloudbaudThemePersistence = {
     rawCloudbaudThemePersistence.save(sanitizeThemeConfig(cfg), actorEmail),
 };
 
+function parseColorToRgb(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (s.startsWith('#')) {
+    const hex = s.slice(1);
+    if (hex.length === 3) {
+      return [
+        parseInt(hex[0] + hex[0], 16),
+        parseInt(hex[1] + hex[1], 16),
+        parseInt(hex[2] + hex[2], 16),
+      ];
+    }
+    if (hex.length >= 6) {
+      return [
+        parseInt(hex.slice(0, 2), 16),
+        parseInt(hex.slice(2, 4), 16),
+        parseInt(hex.slice(4, 6), 16),
+      ];
+    }
+    return null;
+  }
+  const m = s.match(/rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/i);
+  if (m) {
+    return [Number(m[1]), Number(m[2]), Number(m[3])];
+  }
+  return null;
+}
+
+function relativeLuminance(rgb) {
+  const [r, g, b] = rgb.map((v) => {
+    const c = Math.max(0, Math.min(255, v)) / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatioRgb(rgbA, rgbB) {
+  const la = relativeLuminance(rgbA);
+  const lb = relativeLuminance(rgbB);
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+function toHexChannel(n) {
+  return Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+}
+
+function DarkAccentContrastGuard() {
+  const { config } = useAppearance();
+
+  useEffect(() => {
+    if (typeof document === 'undefined' || config?.mode !== 'dark') return undefined;
+
+    const applyGuard = () => {
+      const root = document.documentElement;
+      const cs = getComputedStyle(root);
+      const accentRgb = parseColorToRgb(cs.getPropertyValue('--accent'));
+      const surfaceRgb = parseColorToRgb(cs.getPropertyValue('--bg-surface')) || [28, 29, 36];
+      if (!accentRgb) return;
+
+      let ratio = contrastRatioRgb(accentRgb, surfaceRgb);
+      if (ratio >= 5.5) return;
+
+      let lifted = [...accentRgb];
+      for (let t = 0.04; t <= 0.65; t += 0.04) {
+        const candidate = accentRgb.map((c) => c + (255 - c) * t);
+        const nextRatio = contrastRatioRgb(candidate, surfaceRgb);
+        lifted = candidate;
+        ratio = nextRatio;
+        if (nextRatio >= 5.8) break;
+      }
+
+      const [r, g, b] = lifted.map((v) => Math.max(0, Math.min(255, Math.round(v))));
+      const liftedHex = `#${toHexChannel(r)}${toHexChannel(g)}${toHexChannel(b)}`;
+      const useDarkInk = relativeLuminance([r, g, b]) > 0.35;
+
+      root.style.setProperty('--accent', liftedHex);
+      root.style.setProperty('--tw-accent', `${r} ${g} ${b}`);
+      root.style.setProperty('--accent-soft', `rgba(${r}, ${g}, ${b}, 0.16)`);
+      root.style.setProperty('--accent-fg', useDarkInk ? '#09090b' : '#ffffff');
+      root.style.setProperty('--tw-accent-fg', useDarkInk ? '9 9 11' : '255 255 255');
+    };
+
+    applyGuard();
+    const rafId = window.requestAnimationFrame(applyGuard);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [config?.mode, config?.accent, config?.preset, config?.surfaceContrast]);
+
+  return null;
+}
+
 function App() {
   const onAuthRefreshSubscribe = useCallback((reload) => {
     const { data: sub } = supabaseHub.auth.onAuthStateChange((event, session) => {
@@ -222,6 +313,7 @@ function App() {
                   persistence={cloudbaudThemePersistence}
                   onAuthRefreshSubscribe={onAuthRefreshSubscribe}
                 >
+                  <DarkAccentContrastGuard />
                   <Router>
                   <Toaster />
                   <AuthRedirector />

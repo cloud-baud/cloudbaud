@@ -1723,3 +1723,75 @@ export async function readAssignablePeople({ workspaceSlug = null, isAdmin = fal
 
   return dedupeAssignablePeople(rawList);
 }
+
+const taskAssigneesCache = new Map();
+const TASK_ASSIGNEES_TTL_MS = 45_000;
+let taskAssigneesListenersAttached = false;
+
+function ensureTaskAssigneesCacheListener() {
+  if (taskAssigneesListenersAttached || typeof window === 'undefined') return;
+  taskAssigneesListenersAttached = true;
+  window.addEventListener('synolic:workspace-members-updated', () => {
+    taskAssigneesCache.clear();
+  });
+}
+
+export function invalidateTaskAssigneesCache(workspaceSlug = null) {
+  if (workspaceSlug === null) {
+    taskAssigneesCache.clear();
+    return;
+  }
+  const key = String(workspaceSlug || '').trim().toLowerCase() || 'root';
+  taskAssigneesCache.delete(key);
+}
+
+/**
+ * Reads allowed assignees strictly scoped to a specific workspace (or CloudBaud Root when null).
+ * Enforces server-side membership scoping so cross-workspace assignment is impossible.
+ */
+export async function readTaskAssigneesForWorkspace(workspaceSlug = null, { forceRefresh = false } = {}) {
+  ensureTaskAssigneesCacheListener();
+  const ws = workspaceSlug ? String(workspaceSlug).trim().toLowerCase() : '';
+  const key = ws || 'root';
+  const fallbackName = ws || 'CloudBaud Root';
+
+  if (!forceRefresh) {
+    const cached = taskAssigneesCache.get(key);
+    if (cached && Date.now() < cached.expiresAt) {
+      return cached.value;
+    }
+  }
+
+  const token = await getBearerToken();
+  if (!token) {
+    return { workspace: ws || null, workspaceName: fallbackName, items: [] };
+  }
+
+  try {
+    const res = await fetch(
+      `/api/entities?kind=task_assignees&workspace=${encodeURIComponent(key)}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(ws ? { 'X-Synolic-Workspace': ws } : {}),
+          ...getViewAsHeaders(),
+        },
+        credentials: 'omit',
+        cache: 'no-store',
+      }
+    );
+    if (!res.ok) {
+      return { workspace: ws || null, workspaceName: fallbackName, items: [] };
+    }
+    const json = await res.json().catch(() => null);
+    const value = {
+      workspace: json?.workspace || ws || null,
+      workspaceName: json?.workspaceName || fallbackName,
+      items: dedupeAssignablePeople(Array.isArray(json?.items) ? json.items : []),
+    };
+    taskAssigneesCache.set(key, { value, expiresAt: Date.now() + TASK_ASSIGNEES_TTL_MS });
+    return value;
+  } catch {
+    return { workspace: ws || null, workspaceName: fallbackName, items: [] };
+  }
+}

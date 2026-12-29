@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
+  ArrowLeft,
   BookOpen,
   Briefcase,
   Calendar,
   FileText,
   Github,
   GripVertical,
+  Home,
   Linkedin,
   ListChecks,
   Mail,
@@ -344,6 +346,20 @@ export default function HomeL3Rail({
         >
           <PanelLeftOpen className="w-4 h-4" />
         </button>
+        {activeWorkspace && isAdminReal && !viewAs?.role && !isRecruiterView && (
+          <Link
+            to="/collaboration"
+            title="Back to Home Workspace"
+            aria-label="Back to Home Workspace"
+            className="p-1.5 rounded border transition-colors hover:opacity-85"
+            style={{
+              borderColor: 'color-mix(in srgb, currentColor 18%, transparent)',
+              color: 'var(--text-primary)',
+            }}
+          >
+            <Home className="w-4 h-4" />
+          </Link>
+        )}
         {!isRecruiterView && isAdminReal && !viewAs?.role && (
           <Link
             to="/settings/profile/account-info"
@@ -377,6 +393,23 @@ export default function HomeL3Rail({
 
   return (
     <div className="p-2.5 space-y-2.5 flex-1 overflow-y-auto">
+      {activeWorkspace && isAdminReal && !viewAs?.role && !isRecruiterView && (
+        <Link
+          to="/collaboration"
+          className="w-full h-8 px-2.5 rounded-lg border flex items-center gap-2 font-medium transition-colors hover:opacity-90"
+          style={{
+            fontSize: 'var(--font-l3-size, 13px)',
+            borderColor: 'color-mix(in srgb, currentColor 16%, transparent)',
+            background: 'var(--bg-elevated)',
+            color: 'var(--text-primary)',
+          }}
+          title="Return to Home Workspace"
+        >
+          <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+          <Home className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">Home Workspace</span>
+        </Link>
+      )}
       {/* Upper Card: Create New + Overview + Operations */}
       <div
         className="rounded-xl border p-3 space-y-3"

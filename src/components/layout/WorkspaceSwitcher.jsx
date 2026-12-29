@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Plus } from 'lucide-react';
-import { WorkspaceSwitcher } from 'synolic.core/blueprints';
+import { WorkspaceSwitcher, buildStandardHomeWorkspaceOption } from 'synolic.core/blueprints';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 
@@ -238,10 +238,7 @@ export function CloudBaudWorkspaceSwitcher({
       roleBadge={roleBadgeLabel || undefined}
       homeOption={
         isEffectiveAdmin
-          ? {
-              label: `${appName} (Home)`,
-              href: '/collaboration',
-            }
+          ? buildStandardHomeWorkspaceOption({ href: '/collaboration' })
           : undefined
       }
       onSelectWorkspace={(ws) => {

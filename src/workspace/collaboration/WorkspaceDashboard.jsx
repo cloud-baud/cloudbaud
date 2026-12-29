@@ -32,12 +32,14 @@ import {
     ListChecks
 } from 'lucide-react';
 import { MobileKpiRing, MobileSnapCarousel, MobileVisualTile } from 'synolic.core/blueprints';
+import { getLocalGreeting } from 'synolic.core/footer';
 import { Badge } from '@/shared/ui/badge';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import { listSpokeEntities } from '@/shared/lib/spokeEntitiesClient';
 import { readAggregatedBacklog } from '@/shared/lib/synolicPrimitives';
 import ScEducationHub from '@/workspace/education/ScEducationHub';
 import WorkspaceDocumentsHub from './WorkspaceDocumentsHub';
+import DailyPlateSection from './DailyPlateSection';
 
 
 const QuickAction = ({ icon, label, sublabel, onClick }) => {
@@ -127,7 +129,7 @@ const StatCard = ({ label, value, trend }) => {
 const PortalDashboard = () => {
     const navigate = useNavigate();
     const { user, viewAs } = useAuth();
-    const [greeting, setGreeting] = useState('');
+    const [greeting, setGreeting] = useState(() => getLocalGreeting());
     const [loadingData, setLoadingData] = useState(true);
     const [events, setEvents] = useState([]);
     const [deals, setDeals] = useState([]);
@@ -136,10 +138,17 @@ const PortalDashboard = () => {
     const [myTasksSummary, setMyTasksSummary] = useState({ total: 0, open: 0 });
 
     useEffect(() => {
-        const hour = new Date().getHours();
-        if (hour < 12) setGreeting('Good morning');
-        else if (hour < 18) setGreeting('Good afternoon');
-        else setGreeting('Good evening');
+        const update = () => setGreeting(getLocalGreeting());
+        update();
+        const id = window.setInterval(update, 60_000);
+        const onVis = () => {
+            if (!document.hidden) update();
+        };
+        document.addEventListener('visibilitychange', onVis);
+        return () => {
+            window.clearInterval(id);
+            document.removeEventListener('visibilitychange', onVis);
+        };
     }, []);
 
     useEffect(() => {
@@ -259,6 +268,21 @@ const PortalDashboard = () => {
         })),
     ];
 
+    const refreshTaskSummary = () => {
+        if (!user) return;
+        readAggregatedBacklog({ assignee: 'me', limit: 200 })
+            .then((taskRes) => {
+                if (taskRes?.ok) {
+                    const sum = taskRes.summary || {};
+                    const bySt = sum.byStatus || {};
+                    const total = typeof sum.total === 'number' ? sum.total : (taskRes.items || []).length;
+                    const done = typeof bySt.done === 'number' ? bySt.done : 0;
+                    setMyTasksSummary({ total, open: Math.max(0, total - done) });
+                }
+            })
+            .catch(() => {});
+    };
+
     return (
         <>
         {/* Visual-First Mobile Workspace Dashboard (< 768px) */}
@@ -317,6 +341,9 @@ const PortalDashboard = () => {
                     size={54}
                 />
             </div>
+
+            {/* Daily Plate Briefing (Mobile) */}
+            <DailyPlateSection compact onTasksChanged={refreshTaskSummary} />
 
             {/* 2×3 Visual App Launcher Grid */}
             <section className="space-y-2" aria-label="Workspace launcher">
@@ -411,6 +438,9 @@ const PortalDashboard = () => {
                     </button>
                 </div>
             </div>
+
+            {/* Daily Plate Briefing (Desktop Opening View) */}
+            <DailyPlateSection onTasksChanged={refreshTaskSummary} />
 
             {/* Quiet Hairline Snapshot Row */}
             <div
@@ -588,7 +618,7 @@ const PortalDashboard = () => {
                                         onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
                                     >
                                         <div
-                                            className="rounded px-2 py-1 text-center min-w-[2.5rem] border"
+                                            className="rounded px-2 py-1 text-center min-w-10 border"
                                             style={{ backgroundColor: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
                                         >
                                             <div className="text-xs leading-none" style={{ color: 'var(--text-muted)' }}>{monthLabel}</div>

@@ -4165,35 +4165,41 @@ export default function SynolicWorkspaceShell() {
             to={
               viewAs?.role === 'recruiter' || (!user && location.pathname.startsWith('/apply'))
                 ? `/apply/${viewAs?.workspace || 'wtw-ai-architect'}`
-                : activeWorkspaceSlug
-                  ? `/collaboration/${activeWorkspaceSlug}`
-                  : !isAdminCaller && isFinanceDomainCaller
-                    ? '/collaboration/finance'
-                    : !isAdminCaller && assignedWorkspaceSlug
-                      ? `/collaboration/${assignedWorkspaceSlug}`
-                      : '/collaboration'
+                : isAdminCaller && !viewAs?.role && !isApplyRoute
+                  ? '/collaboration'
+                  : activeWorkspaceSlug
+                    ? `/collaboration/${activeWorkspaceSlug}`
+                    : !isAdminCaller && isFinanceDomainCaller
+                      ? '/collaboration/finance'
+                      : !isAdminCaller && assignedWorkspaceSlug
+                        ? `/collaboration/${assignedWorkspaceSlug}`
+                        : '/collaboration'
             }
             title={
               viewAs?.role === 'recruiter'
                 ? 'Candidate Workspace'
-                : activeWorkspaceSlug
-                  ? `${activeWorkspaceName || activeWorkspaceSlug} — Home`
-                  : !isAdminCaller && isFinanceDomainCaller
-                    ? 'Finance Home'
-                    : !isAdminCaller && assignedWorkspaceSlug
-                      ? `${assignedWorkspaceSlug} — Home`
-                      : 'Go to Home'
+                : isAdminCaller && !viewAs?.role && !isApplyRoute
+                  ? 'Home Workspace'
+                  : activeWorkspaceSlug
+                    ? `${activeWorkspaceName || activeWorkspaceSlug} — Home`
+                    : !isAdminCaller && isFinanceDomainCaller
+                      ? 'Finance Home'
+                      : !isAdminCaller && assignedWorkspaceSlug
+                        ? `${assignedWorkspaceSlug} — Home`
+                        : 'Go to Home'
             }
             aria-label={
               viewAs?.role === 'recruiter'
                 ? 'Candidate Workspace'
-                : activeWorkspaceSlug
-                  ? `${activeWorkspaceName || activeWorkspaceSlug} — Home`
-                  : !isAdminCaller && isFinanceDomainCaller
-                    ? 'Finance Home'
-                    : !isAdminCaller && assignedWorkspaceSlug
-                      ? `${assignedWorkspaceSlug} — Home`
-                      : 'Go to Home'
+                : isAdminCaller && !viewAs?.role && !isApplyRoute
+                  ? 'Home Workspace'
+                  : activeWorkspaceSlug
+                    ? `${activeWorkspaceName || activeWorkspaceSlug} — Home`
+                    : !isAdminCaller && isFinanceDomainCaller
+                      ? 'Finance Home'
+                      : !isAdminCaller && assignedWorkspaceSlug
+                        ? `${assignedWorkspaceSlug} — Home`
+                        : 'Go to Home'
             }
             className="flex items-center gap-2 shrink-0 min-w-0 hover:opacity-80 active:opacity-70 transition-opacity group text-left"
           >
@@ -4690,6 +4696,32 @@ export default function SynolicWorkspaceShell() {
             ref={l2NavRef}
             className="synolic-shell-nav flex items-center gap-1 h-full overflow-x-auto no-scrollbar touch-scroll min-w-0 flex-1"
           >
+            {activeWorkspaceSlug && isAdminCaller && !viewAs?.role && !isApplyRoute && (
+              <>
+                <Link
+                  to="/collaboration"
+                  className="inline-flex items-center gap-1.5 h-full px-3 border-b-2 border-transparent rounded-none bg-transparent font-medium transition-colors whitespace-nowrap shrink-0 hover:opacity-90"
+                  style={{
+                    fontSize: 'var(--font-l2-size, 14px)',
+                    color: 'var(--text-secondary)',
+                    borderBottomColor: 'transparent',
+                  }}
+                  title="Back to Home Workspace"
+                >
+                  <Home className="w-3.5 h-3.5 shrink-0" />
+                  <span>Home Workspace</span>
+                </Link>
+                {activeL2Items.some(
+                  (item) => !item.is_external && item.nav_key !== 'app_home_portal' && item.label !== 'Home Workspace'
+                ) && (
+                  <span
+                    className="h-4 w-px mx-1 shrink-0"
+                    style={{ background: 'var(--border)' }}
+                    aria-hidden="true"
+                  />
+                )}
+              </>
+            )}
             {isApplyRoute && applyWorkspaceSlug && (() => {
               const isOnWorkspaceHome = activeL1?.nav_key === 'hub_home';
               const hasOtherL2 = activeL2Items.some(
@@ -4860,7 +4892,9 @@ export default function SynolicWorkspaceShell() {
                 );
               };
               const hasLeftContent =
-                leftInternalL2.length > 0 || (isApplyRoute && Boolean(applyWorkspaceSlug));
+                leftInternalL2.length > 0 ||
+                (isApplyRoute && Boolean(applyWorkspaceSlug)) ||
+                Boolean(activeWorkspaceSlug && isAdminCaller && !viewAs?.role && !isApplyRoute);
               const alignExternalRight = tier2L2Spec.externalPortalsAlign !== 'left';
               const renderExternalSiteLinks = () =>
                 externalL2Portals.map((portal) => {

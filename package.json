@@ -28,7 +28,9 @@
     "typecheck": "tsc --noEmit",
     "healthcheck": "synolic-healthcheck --app .",
     "enforce": "synolic-enforce --app .",
-    "enforce:live": "synolic-enforce --app . --live"
+    "enforce:live": "synolic-enforce --app . --live",
+    "daily-plate:refresh": "node --env-file=.env scripts/refresh_daily_plate.mjs",
+    "daily-plate:install-scheduler": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install_daily_plate_scheduler.ps1"
   },
   "dependencies": {
     "@azure/msal-browser": "^5.1.0",

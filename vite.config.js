@@ -15,6 +15,7 @@ import { handleThemeRequest } from './netlify/functions/theme.js';
 import { handleTaxYearsRequest } from './netlify/functions/tax-years.js';
 import { handleEntitiesRequest } from './netlify/functions/entities.js';
 import { handleBacklogFederationRequest } from './netlify/functions/backlog-federation.js';
+import { handleDailyPlateRequest } from './netlify/functions/daily-plate.js';
 import { handleEmailsRequest } from './netlify/functions/emails.js';
 import { handleJobAgentRequest } from './netlify/functions/job-agent.js';
 import { handleHostingerMailRequest } from './netlify/functions/hostinger-mail.js';
@@ -208,6 +209,43 @@ function cloudbaudNavApiPlugin(env, mode = 'development') {
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json');
           res.end(JSON.stringify({ ok: false, error: err?.message || 'Backlog Federation API middleware error' }));
+        }
+      });
+
+      server.middlewares.use('/api/daily-plate', async (req, res, next) => {
+        if (!req.url) return next();
+        try {
+          let body = null;
+          if (req.method !== 'GET' && req.method !== 'HEAD') {
+            const chunks = [];
+            for await (const chunk of req) chunks.push(chunk);
+            const raw = Buffer.concat(chunks).toString('utf8');
+            if (raw.trim()) {
+              try {
+                body = JSON.parse(raw);
+              } catch {
+                res.statusCode = 400;
+                res.setHeader('Content-Type', 'application/json');
+                res.end(JSON.stringify({ ok: false, error: 'Invalid JSON request body.' }));
+                return;
+              }
+            }
+          }
+          const result = await handleDailyPlateRequest({
+            method: req.method,
+            url: `/api/daily-plate${req.url === '/' ? '' : req.url}`,
+            headers: req.headers,
+            body,
+            env: readFreshEnv(),
+          });
+          res.statusCode = result.status;
+          res.setHeader('Content-Type', 'application/json');
+          res.setHeader('Cache-Control', 'no-store');
+          res.end(JSON.stringify(result.body));
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ ok: false, error: err?.message || 'Daily Plate API middleware error' }));
         }
       });
 

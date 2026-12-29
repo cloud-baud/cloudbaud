@@ -6,10 +6,17 @@ import {
   Building2,
   Calendar,
   Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  Columns3,
   Copy,
   Flag,
   Globe,
   Layers,
+  LayoutGrid,
+  List,
   ListChecks,
   Plus,
   RefreshCw,
@@ -26,6 +33,7 @@ import {
   readAssignablePeople,
   readBacklogFederationStatus,
   readEntities,
+  readTaskAssigneesForWorkspace,
   triggerSdpBacklogSync,
   updateEntity,
 } from '@/shared/lib/synolicPrimitives';
@@ -35,8 +43,19 @@ import {
   normalizeWorkItemStatus,
 } from '@/shared/lib/backlogEpics';
 import { buildClientTaskIdentity, isTaskAssignedToUser, isTaskUnassigned } from '@/shared/lib/taskAssignee';
+import {
+  classifyTaskGroup,
+  cleanTaskDisplay,
+  compareTasksByUrgency,
+  extractTaskDueIso,
+  formatShortDueLabel,
+  getLocalTodayIso,
+  resolveTaskWorkspaceSlug,
+} from '@/shared/lib/taskDisplay';
 import { useAuth } from '@/shared/contexts/AuthContext';
 import SprintKanbanBoard from './SprintKanbanBoard';
+import MyTasksKanbanView from './MyTasksKanbanView';
+import MyTasksCardView from './MyTasksCardView';
 
 const WORK_ITEM_TYPES = ['Story', 'Task', 'Bug', 'Chore'];
 const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];
@@ -193,7 +212,7 @@ function CopyableError({ message, onDismiss }) {
       className="px-3 py-2 rounded border flex items-center justify-between gap-2 text-xs"
       style={{ background: 'var(--bg-surface)', borderColor: 'var(--status-error)', color: 'var(--text-primary)' }}
     >
-      <span className="select-text cursor-text break-words">{message}</span>
+      <span className="select-text cursor-text wrap-break-word">{message}</span>
       <div className="flex items-center gap-1.5 shrink-0">
         <button
           type="button"
@@ -236,7 +255,7 @@ function DetailRow({ label, value }) {
         {label}
       </span>
       <span
-        className="text-right font-medium break-words select-text"
+        className="text-right font-medium wrap-break-word select-text"
         style={{ color: display ? 'var(--text-primary)' : 'var(--text-muted)' }}
       >
         {display || '—'}
@@ -305,14 +324,15 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     if (filter === 'blocked') return 'blocked';
     if (filter === 'done' || filter === 'completed') return 'done';
     if (filter === 'open' && isHomeTasksRoute) return 'open';
+    if (isHomeCumulativeMyTasks) return 'open';
     return 'all';
-  }, [section, searchParams, filter, isHomeTasksRoute]);
+  }, [section, searchParams, filter, isHomeTasksRoute, isHomeCumulativeMyTasks]);
 
   const handleStatusFilterChange = useCallback(
     (nextStatus) => {
       const clean = String(nextStatus || 'all').trim().toLowerCase().replace(/-/g, '_');
       const nextParams = new URLSearchParams(searchParams);
-      if (clean === 'all') nextParams.delete('status');
+      if (clean === 'all' && !isHomeCumulativeMyTasks) nextParams.delete('status');
       else nextParams.set('status', clean);
       const basePath = String(pathname || '').replace(/\/(ready|in-progress|blocked|done|completed|open|assigned)\/?$/i, '');
       if (basePath !== String(pathname || '')) {
@@ -338,6 +358,29 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   const [originFilter, setOriginFilter] = useState('all');
   const [appFilter, setAppFilter] = useState(() => productParam || 'all');
   const [wsFilter, setWsFilter] = useState(() => wsParam || 'all');
+  const [sourceFilter, setSourceFilter] = useState('all');
+  const [priorityQuickFilter, setPriorityQuickFilter] = useState('all');
+  const [collapsedGroups, setCollapsedGroups] = useState({});
+  const [myTasksViewMode, setMyTasksViewMode] = useState(() => {
+    const qView = String(searchParams.get('view') || '').trim().toLowerCase();
+    if (qView === 'list' || qView === 'kanban' || qView === 'cards') return qView;
+    if (typeof window !== 'undefined') {
+      const saved = String(window.localStorage.getItem('cloudbaud_my_tasks_view_mode') || '').trim().toLowerCase();
+      if (saved === 'list' || saved === 'kanban' || saved === 'cards') return saved;
+    }
+    return 'kanban';
+  });
+  const handleMyTasksViewModeChange = useCallback((nextMode) => {
+    const mode = nextMode === 'list' || nextMode === 'cards' ? nextMode : 'kanban';
+    setMyTasksViewMode(mode);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem('cloudbaud_my_tasks_view_mode', mode);
+      } catch {
+        // Ignore storage quota errors.
+      }
+    }
+  }, []);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [selectedId, setSelectedId] = useState(null);
@@ -446,10 +489,51 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   const [assigneeDraft, setAssigneeDraft] = useState('');
   const [showCustomAssignee, setShowCustomAssignee] = useState(false);
   const [assignablePeople, setAssignablePeople] = useState([]);
+  const [assigneesByWs, setAssigneesByWs] = useState({});
+
+  const ensureWorkspaceAssignees = useCallback(async (wsSlug, { forceRefresh = false } = {}) => {
+    const clean = wsSlug ? String(wsSlug).trim().toLowerCase() : null;
+    const key = clean || '__root__';
+    if (!forceRefresh) {
+      let alreadyLoaded = false;
+      setAssigneesByWs((prev) => {
+        if (prev[key]?.loaded || prev[key]?.loading) {
+          alreadyLoaded = true;
+          return prev;
+        }
+        return {
+          ...prev,
+          [key]: { workspaceName: clean || 'CloudBaud Root', items: [], loading: true, loaded: false },
+        };
+      });
+      if (alreadyLoaded) return;
+    } else {
+      setAssigneesByWs((prev) => ({
+        ...prev,
+        [key]: {
+          workspaceName: prev[key]?.workspaceName || clean || 'CloudBaud Root',
+          items: prev[key]?.items || [],
+          loading: true,
+          loaded: prev[key]?.loaded || false,
+        },
+      }));
+    }
+    const res = await readTaskAssigneesForWorkspace(clean, { forceRefresh });
+    setAssigneesByWs((prev) => ({
+      ...prev,
+      [key]: {
+        workspaceName: res.workspaceName || clean || 'CloudBaud Root',
+        items: Array.isArray(res.items) ? res.items : [],
+        loading: false,
+        loaded: true,
+      },
+    }));
+  }, []);
 
   useEffect(() => {
     if (!user?.id) {
       setAssignablePeople([]);
+      setAssigneesByWs({});
       return undefined;
     }
     let alive = true;
@@ -462,13 +546,32 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       });
     };
     loadPeople();
-    const onUpdated = () => loadPeople();
+    const onUpdated = () => {
+      loadPeople();
+      setAssigneesByWs({});
+    };
     window.addEventListener('synolic:workspace-members-updated', onUpdated);
     return () => {
       alive = false;
       window.removeEventListener('synolic:workspace-members-updated', onUpdated);
     };
   }, [effectiveWorkspaceSlug, isEffectiveAdmin, user?.id, viewAs?.role, viewAs?.workspace]);
+
+  const getTaskWsSlugForRow = useCallback(
+    (row) => effectiveWorkspaceSlug || resolveTaskWorkspaceSlug(row, workspaces),
+    [effectiveWorkspaceSlug, workspaces]
+  );
+
+  const getAssigneesForRow = useCallback(
+    (row) => {
+      const ws = getTaskWsSlugForRow(row);
+      const key = ws || '__root__';
+      const entry = assigneesByWs[key];
+      if (entry?.loaded) return entry.items;
+      return assignablePeople;
+    },
+    [getTaskWsSlugForRow, assigneesByWs, assignablePeople]
+  );
 
   const mergedAssignablePeople = useMemo(() => {
     const extras = [];
@@ -769,17 +872,67 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
     return counts;
   }, [epicScopedItems]);
 
+  const todayIso = useMemo(() => getLocalTodayIso(), []);
+
+  const getRowDisplay = useCallback((row) => {
+    const rd = row?.data || {};
+    return cleanTaskDisplay(row?.name || rd.title || row?.slug || '', {
+      sourceWorkspaceName: rd.source_workspace_name || null,
+      sourceAppName: rd.source_app_name || null,
+      sourceAppSlug: rd.source_app_slug || row?.app_slug || null,
+    });
+  }, []);
+
+  const availableSources = useMemo(() => {
+    if (section !== 'items') return [];
+    const set = new Set();
+    for (const w of federationFilteredWorkItems) {
+      const { sourceTag } = getRowDisplay(w);
+      if (sourceTag) set.add(sourceTag);
+    }
+    return [...set].sort((a, b) => a.localeCompare(b));
+  }, [section, federationFilteredWorkItems, getRowDisplay]);
+
+  const urgentCount = useMemo(() => {
+    if (section !== 'items') return 0;
+    return epicScopedItems.filter((w) => {
+      const st = normalizeWorkItemStatus(w.data?.item_status || w.status);
+      if (st === 'done') return false;
+      const prio = String(w.data?.priority || '').toUpperCase();
+      const due = extractTaskDueIso(w.data);
+      return st === 'blocked' || prio === 'P0' || (due && due <= todayIso);
+    }).length;
+  }, [section, epicScopedItems, todayIso]);
+
   const visibleRows = useMemo(() => {
     if (section === 'items') {
-      if (activeStatusFilter === 'all') return epicScopedItems;
+      let rows = epicScopedItems;
       if (activeStatusFilter === 'open') {
-        return epicScopedItems.filter(
+        rows = rows.filter(
           (w) => normalizeWorkItemStatus(w.data?.item_status || w.status) !== 'done'
         );
+      } else if (activeStatusFilter !== 'all') {
+        rows = rows.filter(
+          (w) => normalizeWorkItemStatus(w.data?.item_status || w.status) === activeStatusFilter
+        );
       }
-      return epicScopedItems.filter(
-        (w) => normalizeWorkItemStatus(w.data?.item_status || w.status) === activeStatusFilter
-      );
+
+      if (isHomeCumulativeMyTasks) {
+        if (priorityQuickFilter === 'p0') {
+          rows = rows.filter((w) => {
+            const st = normalizeWorkItemStatus(w.data?.item_status || w.status);
+            if (st === 'done') return false;
+            const prio = String(w.data?.priority || '').toUpperCase();
+            const due = extractTaskDueIso(w.data);
+            return st === 'blocked' || prio === 'P0' || (due && due <= todayIso);
+          });
+        }
+        if (sourceFilter !== 'all') {
+          rows = rows.filter((w) => getRowDisplay(w).sourceTag === sourceFilter);
+        }
+      }
+
+      return [...rows].sort((a, b) => compareTasksByUrgency(a, b, todayIso));
     }
     if (section === 'bugs') {
       return federationFilteredWorkItems.filter((w) => {
@@ -818,7 +971,60 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       if (filter === 'active') return st !== 'completed' && st !== 'done';
       return true;
     });
-  }, [section, filter, activeStatusFilter, epicScopedItems, federationFilteredWorkItems, sprints, combinedEpicsAndMilestones, effectiveWorkspaceSlug]);
+  }, [section, filter, activeStatusFilter, epicScopedItems, federationFilteredWorkItems, sprints, combinedEpicsAndMilestones, effectiveWorkspaceSlug, isHomeCumulativeMyTasks, priorityQuickFilter, sourceFilter, getRowDisplay, todayIso]);
+
+  const groupedMyTasks = useMemo(() => {
+    if (!isHomeCumulativeMyTasks || section !== 'items') return [];
+    const buckets = { urgent: [], high: [], backlog: [], done: [] };
+    for (const row of visibleRows) {
+      const grp = classifyTaskGroup(row, todayIso);
+      buckets[grp].push(row);
+    }
+    const defs = [
+      { key: 'urgent', label: 'Do First — Urgent & P0', dot: 'var(--status-error)', items: buckets.urgent },
+      { key: 'high', label: 'High Priority — P1', dot: 'var(--status-warn)', items: buckets.high },
+      { key: 'backlog', label: 'Later — P2 & Backlog', dot: 'var(--text-muted)', items: buckets.backlog },
+      { key: 'done', label: 'Completed', dot: 'var(--status-ok)', items: buckets.done },
+    ];
+    return defs.filter((g) => g.items.length > 0);
+  }, [isHomeCumulativeMyTasks, section, visibleRows, todayIso]);
+
+  const kanbanRows = useMemo(() => {
+    if (!isHomeCumulativeMyTasks || section !== 'items') return [];
+    let rows = epicScopedItems;
+    if (activeStatusFilter !== 'all' && activeStatusFilter !== 'open') {
+      rows = rows.filter(
+        (w) => normalizeWorkItemStatus(w.data?.item_status || w.status) === activeStatusFilter
+      );
+    }
+    if (priorityQuickFilter === 'p0') {
+      rows = rows.filter((w) => {
+        const st = normalizeWorkItemStatus(w.data?.item_status || w.status);
+        if (st === 'done') return false;
+        const prio = String(w.data?.priority || '').toUpperCase();
+        const due = extractTaskDueIso(w.data);
+        return st === 'blocked' || prio === 'P0' || (due && due <= todayIso);
+      });
+    }
+    if (sourceFilter !== 'all') {
+      rows = rows.filter((w) => getRowDisplay(w).sourceTag === sourceFilter);
+    }
+    return [...rows].sort((a, b) => compareTasksByUrgency(a, b, todayIso));
+  }, [isHomeCumulativeMyTasks, section, epicScopedItems, activeStatusFilter, priorityQuickFilter, sourceFilter, getRowDisplay, todayIso]);
+
+  const toggleGroupCollapsed = useCallback((key) => {
+    setCollapsedGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
+
+  const cycleTaskStatus = useCallback(
+    (row) => {
+      const cur = normalizeWorkItemStatus(row?.data?.item_status || row?.status);
+      const next = cur === 'ready' ? 'in_progress' : cur === 'in_progress' ? 'blocked' : 'ready';
+      void handleQuickPatch(row, buildStatusPatch(row, next));
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [saving]
+  );
 
   const openSprint = useMemo(() => {
     if (section !== 'sprints') return null;
@@ -855,15 +1061,60 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       setSelectedId(null);
       return;
     }
+    if (isHomeCumulativeMyTasks && section === 'items') {
+      const activeList = myTasksViewMode === 'kanban' ? kanbanRows : visibleRows;
+      if (selectedId && !activeList.some((r) => r.id === selectedId)) {
+        setSelectedId(null);
+      }
+      return;
+    }
     if (!selectedId || !visibleRows.some((r) => r.id === selectedId)) {
       setSelectedId(visibleRows[0].id);
     }
-  }, [visibleRows, selectedId]);
+  }, [visibleRows, kanbanRows, myTasksViewMode, selectedId, isHomeCumulativeMyTasks, section]);
 
-  const selectedRow = useMemo(
-    () => visibleRows.find((r) => r.id === selectedId) || null,
-    [visibleRows, selectedId]
+  const selectedRow = useMemo(() => {
+    if (isHomeCumulativeMyTasks && section === 'items' && myTasksViewMode === 'kanban') {
+      return kanbanRows.find((r) => r.id === selectedId) || null;
+    }
+    return visibleRows.find((r) => r.id === selectedId) || null;
+  }, [visibleRows, kanbanRows, myTasksViewMode, selectedId, isHomeCumulativeMyTasks, section]);
+
+  const selectedTaskWsSlug = useMemo(
+    () => (selectedRow && TASK_ENTITY_TYPES.has(selectedRow.entity_type) ? getTaskWsSlugForRow(selectedRow) : null),
+    [selectedRow, getTaskWsSlugForRow]
   );
+  const selectedTaskWsKey = selectedTaskWsSlug || '__root__';
+  const selectedTaskAssigneesEntry = assigneesByWs[selectedTaskWsKey] || null;
+  const selectedTaskAssignees = selectedTaskAssigneesEntry?.loaded ? selectedTaskAssigneesEntry.items : [];
+  const selectedTaskWsLabel =
+    selectedTaskAssigneesEntry?.workspaceName ||
+    workspaces.find((w) => String(w?.slug || '').toLowerCase() === selectedTaskWsSlug)?.name ||
+    selectedTaskWsSlug ||
+    'CloudBaud Root';
+
+  const createTaskWsSlug = useMemo(
+    () => effectiveWorkspaceSlug || (String(itemForm.workspace_slug || '').trim().toLowerCase() || null),
+    [effectiveWorkspaceSlug, itemForm.workspace_slug]
+  );
+  const createTaskWsKey = createTaskWsSlug || '__root__';
+  const createTaskAssigneesEntry = assigneesByWs[createTaskWsKey] || null;
+  const createTaskAssignees = createTaskAssigneesEntry?.loaded ? createTaskAssigneesEntry.items : [];
+  const createTaskWsLabel =
+    createTaskAssigneesEntry?.workspaceName ||
+    workspaces.find((w) => String(w?.slug || '').toLowerCase() === createTaskWsSlug)?.name ||
+    createTaskWsSlug ||
+    'CloudBaud Root';
+
+  useEffect(() => {
+    if (!user?.id || !selectedRow || !TASK_ENTITY_TYPES.has(selectedRow.entity_type)) return;
+    void ensureWorkspaceAssignees(selectedTaskWsSlug);
+  }, [user?.id, selectedRow, selectedTaskWsSlug, ensureWorkspaceAssignees]);
+
+  useEffect(() => {
+    if (!user?.id || !showCreateForm || (section !== 'items' && section !== 'bugs')) return;
+    void ensureWorkspaceAssignees(createTaskWsSlug);
+  }, [user?.id, showCreateForm, section, createTaskWsSlug, ensureWorkspaceAssignees]);
 
   useEffect(() => {
     const raw = String(selectedRow?.data?.assignee || '');
@@ -872,13 +1123,17 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       setShowCustomAssignee(false);
       return;
     }
-    const key = resolveAssigneeOptionKey(selectedRow, mergedAssignablePeople);
+    const key = resolveAssigneeOptionKey(selectedRow, selectedTaskAssignees);
     setShowCustomAssignee(key.startsWith('custom:'));
-  }, [selectedRow, mergedAssignablePeople]);
+  }, [selectedRow, selectedTaskAssignees]);
 
   const handleAssignItem = useCallback(
-    async (row, nextValue) => {
+    async (row, nextValue, peopleOverride = null) => {
       if (!row?.id) return;
+      if (nextValue && nextValue.startsWith('custom:')) {
+        setSaveError('Only members of this task\'s workspace can be assigned.');
+        return;
+      }
       let dataPatch;
       if (!nextValue) {
         dataPatch = {
@@ -889,12 +1144,13 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
           assigned_to_id: null,
           assignees: null,
         };
-      } else if (nextValue.startsWith('custom:')) {
-        const customName = nextValue.slice(7).trim() || null;
-        dataPatch = { assignee: customName, assignee_email: null };
       } else {
-        const person = mergedAssignablePeople.find((p) => p.key === nextValue);
-        if (!person) return;
+        const pool = Array.isArray(peopleOverride) ? peopleOverride : getAssigneesForRow(row);
+        const person = pool.find((p) => p.key === nextValue);
+        if (!person) {
+          setSaveError('Selected assignee does not belong to this task\'s workspace.');
+          return;
+        }
         dataPatch = {
           assignee: person.name || person.email,
           assignee_email: person.email || null,
@@ -928,7 +1184,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
         setSaving(false);
       }
     },
-    [mergedAssignablePeople, loadAll]
+    [getAssigneesForRow, loadAll]
   );
 
   const handleCreate = async (e) => {
@@ -1109,6 +1365,156 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
   return (
     <div className="flex-1 min-h-0 flex flex-col" style={{ background: 'var(--bg-primary)' }}>
       {/* Header */}
+      {isHomeCumulativeMyTasks && section === 'items' ? (
+        <div
+          className="px-3.5 py-2 border-b flex flex-wrap items-center justify-between gap-2 shrink-0"
+          style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
+        >
+          {/* Left cluster: Title + Status + Urgent P0 + Source */}
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            <SectionIcon className="w-4 h-4 shrink-0" style={{ color: 'var(--accent)' }} />
+            <h1 className="text-sm font-semibold whitespace-nowrap" style={{ color: 'var(--text-primary)' }}>
+              {unassignedOnly ? 'Unassigned' : 'My Tasks'}
+            </h1>
+            {savedBanner && (
+              <span
+                className="px-1.5 py-0.5 rounded text-xs whitespace-nowrap"
+                style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
+              >
+                {savedBanner}
+              </span>
+            )}
+            <select
+              aria-label="Filter by status"
+              value={activeStatusFilter}
+              onChange={(e) => {
+                setPriorityQuickFilter('all');
+                handleStatusFilterChange(e.target.value);
+              }}
+              className="px-2 py-1 rounded-md border text-xs cursor-pointer"
+              style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            >
+              <option value="open">Open ({statusCounts.open.toLocaleString()})</option>
+              <option value="all">All ({statusCounts.all.toLocaleString()})</option>
+              <option value="ready">Ready ({statusCounts.ready.toLocaleString()})</option>
+              <option value="in_progress">In Progress ({statusCounts.in_progress.toLocaleString()})</option>
+              <option value="blocked">Blocked ({statusCounts.blocked.toLocaleString()})</option>
+              <option value="done">Done ({statusCounts.done.toLocaleString()})</option>
+            </select>
+            {urgentCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const activating = priorityQuickFilter !== 'p0';
+                  setPriorityQuickFilter(activating ? 'p0' : 'all');
+                  if (activating && activeStatusFilter !== 'open') handleStatusFilterChange('open');
+                }}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border text-xs font-medium whitespace-nowrap cursor-pointer transition-colors"
+                style={
+                  priorityQuickFilter === 'p0'
+                    ? {
+                        borderColor: 'var(--status-error)',
+                        background: 'color-mix(in srgb, var(--status-error) 14%, transparent)',
+                        color: 'var(--status-error)',
+                      }
+                    : {
+                        borderColor: 'var(--border)',
+                        background: 'var(--bg-secondary)',
+                        color: 'var(--status-error)',
+                      }
+                }
+                title="Show only Urgent P0, blocked, or due-today tasks"
+              >
+                <span>Urgent P0</span>
+                <span>({urgentCount.toLocaleString()})</span>
+              </button>
+            )}
+            <select
+              value={sourceFilter}
+              onChange={(e) => setSourceFilter(e.target.value)}
+              aria-label="Filter by source"
+              className="px-2 py-1 rounded-md border text-xs max-w-35 cursor-pointer"
+              style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+            >
+              <option value="all">All sources</option>
+              {availableSources.map((src) => (
+                <option key={src} value={src}>
+                  {src}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Right cluster: View Switcher + New + Refresh */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div
+              role="tablist"
+              aria-label="My Tasks view mode"
+              className="inline-flex items-center rounded-md border p-0.5 gap-0.5"
+              style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}
+            >
+              {[
+                { key: 'kanban', label: 'Kanban', Icon: Columns3 },
+                { key: 'list', label: 'List', Icon: List },
+                { key: 'cards', label: 'Cards', Icon: LayoutGrid },
+              ].map((opt) => {
+                const active = myTasksViewMode === opt.key;
+                const ViewIcon = opt.Icon;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => handleMyTasksViewModeChange(opt.key)}
+                    title={`${opt.label} view`}
+                    aria-label={`${opt.label} view`}
+                    className="px-1.5 py-1 rounded text-xs font-medium inline-flex items-center gap-1 cursor-pointer transition-colors"
+                    style={{
+                      background: active ? 'var(--accent-soft)' : 'transparent',
+                      color: active ? 'var(--accent)' : 'var(--text-secondary)',
+                    }}
+                  >
+                    <ViewIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="hidden xl:inline">{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setShowCreateForm((v) => !v);
+                setSaveError('');
+              }}
+              className="px-2.5 py-1 rounded-md text-xs font-medium flex items-center gap-1 cursor-pointer transition-opacity hover:opacity-90"
+              style={{
+                background: 'var(--accent)',
+                color: 'var(--accent-fg)',
+              }}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadAll()}
+              disabled={loading}
+              title="Refresh tasks"
+              aria-label="Refresh tasks"
+              className="p-1.5 rounded-md border text-xs flex items-center justify-center cursor-pointer hover:opacity-80 disabled:opacity-50"
+              style={{
+                borderColor: 'var(--border)',
+                background: 'var(--bg-secondary)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+      ) : (
+      <>
       <div
         className="px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 shrink-0"
         style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
@@ -1156,7 +1562,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
               )}
               {section === 'items' && selectedEpicSlug && selectedEpicSlug !== 'all' && (
                 <span
-                  className="px-2 py-0.5 rounded-full text-xs font-medium truncate max-w-[260px]"
+                  className="px-2 py-0.5 rounded-full text-xs font-medium truncate max-w-65"
                   style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
                   title={selectedEpicSlug === 'unassigned' ? 'Unassigned' : (epicNameBySlug.get(selectedEpicSlug) || selectedEpicSlug)}
                 >
@@ -1372,6 +1778,8 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
           )}
         </div>
       )}
+      </>
+      )}
 
       {/* Compact Visual Summary Strip (Mobile < 768px) */}
       {(section === 'items' || section === 'bugs') && (
@@ -1379,7 +1787,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
           className="md:hidden px-3 py-2 border-b flex items-center gap-3 shrink-0"
           style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
         >
-          <div className="shrink-0 w-[92px]">
+          <div className="shrink-0 w-23">
             <MobileKpiRing
               value={statusCounts.done}
               max={Math.max(1, statusCounts.all)}
@@ -1387,7 +1795,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
               label="Done"
               tone="ok"
               size={44}
-              className="!p-1.5"
+              className="p-1.5!"
             />
           </div>
           <div className="flex-1 min-w-0 flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1">
@@ -1606,55 +2014,46 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                 />
               </label>
               <label className="space-y-1 md:col-span-2">
-                <span className="block" style={{ color: 'var(--text-muted)' }}>
-                  Assignee
-                </span>
-                <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
-                  <select
-                    aria-label="Select assignee"
-                    value={
-                      mergedAssignablePeople.find(
-                        (p) =>
-                          (itemForm.assignee_email && p.email === String(itemForm.assignee_email).toLowerCase()) ||
-                          (itemForm.assignee && normalizeAssigneeName(p.name) === normalizeAssigneeName(itemForm.assignee))
-                      )?.key || ''
-                    }
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      if (!val) {
-                        setItemForm((f) => ({ ...f, assignee: '', assignee_email: '' }));
-                        return;
-                      }
-                      const person = mergedAssignablePeople.find((p) => p.key === val);
-                      if (person) {
-                        setItemForm((f) => ({
-                          ...f,
-                          assignee: person.name || person.email,
-                          assignee_email: person.email || '',
-                        }));
-                      }
-                    }}
-                    className="sm:w-56 w-full px-2 py-1 rounded border text-xs shrink-0"
-                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  >
-                    <option value="">Unassigned / Custom</option>
-                    {mergedAssignablePeople.map((p) => (
-                      <option key={p.key} value={p.key}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="text"
-                    value={itemForm.assignee}
-                    onChange={(e) =>
-                      setItemForm((f) => ({ ...f, assignee: e.target.value, assignee_email: '' }))
-                    }
-                    placeholder="Or type name / email"
-                    className="w-full min-w-0 px-2 py-1 rounded border text-xs"
-                    style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                  />
+                <div className="flex items-center justify-between gap-2">
+                  <span style={{ color: 'var(--text-muted)' }}>Assignee</span>
+                  <span className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                    {createTaskWsLabel}
+                  </span>
                 </div>
+                <select
+                  aria-label="Select assignee"
+                  value={
+                    createTaskAssignees.find(
+                      (p) =>
+                        (itemForm.assignee_email && p.email === String(itemForm.assignee_email).toLowerCase()) ||
+                        (itemForm.assignee && normalizeAssigneeName(p.name) === normalizeAssigneeName(itemForm.assignee))
+                    )?.key || ''
+                  }
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) {
+                      setItemForm((f) => ({ ...f, assignee: '', assignee_email: '' }));
+                      return;
+                    }
+                    const person = createTaskAssignees.find((p) => p.key === val);
+                    if (person) {
+                      setItemForm((f) => ({
+                        ...f,
+                        assignee: person.name || person.email,
+                        assignee_email: person.email || '',
+                      }));
+                    }
+                  }}
+                  className="w-full px-2 py-1 rounded border text-xs"
+                  style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                >
+                  <option value="">Unassigned</option>
+                  {createTaskAssignees.map((p) => (
+                    <option key={p.key} value={p.key}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
               </label>
               <label className="space-y-1 md:col-span-2">
                 <span className="block" style={{ color: 'var(--text-muted)' }}>
@@ -1867,7 +2266,13 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
       ) : (
       /* Main Split View */
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        <div className={`${selectedRow ? 'hidden md:block' : 'block'} flex-1 min-w-0 overflow-auto`}>
+        <div
+          className={
+            isHomeCumulativeMyTasks && section === 'items' && myTasksViewMode === 'kanban'
+              ? `${selectedRow ? 'hidden md:flex' : 'flex flex-col'} flex-1 min-w-0 min-h-0 overflow-y-auto md:overflow-hidden md:flex-col`
+              : `${selectedRow ? 'hidden md:block' : 'block'} flex-1 min-w-0 overflow-auto`
+          }
+        >
           {loading && visibleRows.length === 0 ? (
             <div className="p-4 text-xs" style={{ color: 'var(--text-muted)' }}>
               Loading {sectionMeta.label} from Spoke saas.entities...
@@ -1918,6 +2323,225 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                 </button>
               </div>
             </div>
+          ) : isHomeCumulativeMyTasks && section === 'items' && myTasksViewMode === 'kanban' ? (
+            <MyTasksKanbanView
+              items={kanbanRows}
+              selectedId={selectedId}
+              saving={saving}
+              todayIso={todayIso}
+              getRowDisplay={getRowDisplay}
+              onSelect={(id) => setSelectedId(id)}
+              onMoveStatus={(row, nextStatus) =>
+                void handleQuickPatch(row, buildStatusPatch(row, nextStatus))
+              }
+              onToggleDone={(row, isDone) =>
+                void handleQuickPatch(row, buildStatusPatch(row, isDone ? 'ready' : 'done'))
+              }
+            />
+          ) : isHomeCumulativeMyTasks && section === 'items' && myTasksViewMode === 'cards' ? (
+            <MyTasksCardView
+              groups={groupedMyTasks}
+              collapsedGroups={collapsedGroups}
+              onToggleGroup={toggleGroupCollapsed}
+              selectedId={selectedId}
+              saving={saving}
+              todayIso={todayIso}
+              getRowDisplay={getRowDisplay}
+              onSelect={(id) => setSelectedId(id)}
+              onToggleDone={(row, isDone) =>
+                void handleQuickPatch(row, buildStatusPatch(row, isDone ? 'ready' : 'done'))
+              }
+              onCycleStatus={cycleTaskStatus}
+              statusMeta={STATUS_META}
+            />
+          ) : isHomeCumulativeMyTasks && section === 'items' ? (
+            <div className="pb-12">
+              {groupedMyTasks.map((group) => {
+                const isCollapsed = Boolean(collapsedGroups[group.key]);
+                return (
+                  <div key={group.key}>
+                    <button
+                      type="button"
+                      onClick={() => toggleGroupCollapsed(group.key)}
+                      className="w-full px-4 py-2 border-b flex items-center justify-between gap-2 text-left cursor-pointer"
+                      style={{
+                        background: 'var(--bg-secondary)',
+                        borderColor: 'var(--border)',
+                      }}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {isCollapsed ? (
+                          <ChevronRight className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                        )}
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ background: group.dot }}
+                        />
+                        <span className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
+                          {group.label}
+                        </span>
+                      </div>
+                      <span
+                        className="px-1.5 py-0.5 rounded text-xs font-medium shrink-0"
+                        style={{ background: 'var(--bg-surface)', color: 'var(--text-muted)' }}
+                      >
+                        {group.items.length.toLocaleString()}
+                      </span>
+                    </button>
+
+                    {!isCollapsed && (
+                      <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                        {group.items.map((row) => {
+                          const rd = row.data || {};
+                          const isSel = selectedRow?.id === row.id;
+                          const normSt = normalizeWorkItemStatus(rd.item_status || row.status);
+                          const isDone = normSt === 'done';
+                          const stMeta = STATUS_META[normSt] || STATUS_META.ready;
+                          const prio = String(rd.priority || 'P2').toUpperCase();
+                          const prioStyle =
+                            prio === 'P0'
+                              ? {
+                                  color: 'var(--status-error)',
+                                  background: 'color-mix(in srgb, var(--status-error) 14%, transparent)',
+                                  borderColor: 'color-mix(in srgb, var(--status-error) 35%, transparent)',
+                                }
+                              : prio === 'P1'
+                                ? {
+                                    color: 'var(--status-warn)',
+                                    background: 'color-mix(in srgb, var(--status-warn) 14%, transparent)',
+                                    borderColor: 'color-mix(in srgb, var(--status-warn) 35%, transparent)',
+                                  }
+                                : {
+                                    color: 'var(--text-muted)',
+                                    background: 'var(--bg-secondary)',
+                                    borderColor: 'var(--border)',
+                                  };
+                          const disp = getRowDisplay(row);
+                          const dueIso = extractTaskDueIso(rd);
+                          const dueMeta = formatShortDueLabel(dueIso, todayIso);
+                          const dueStyle =
+                            dueMeta?.tone === 'error'
+                              ? {
+                                  color: 'var(--status-error)',
+                                  background: 'color-mix(in srgb, var(--status-error) 12%, transparent)',
+                                }
+                              : dueMeta?.tone === 'warn'
+                                ? {
+                                    color: 'var(--status-warn)',
+                                    background: 'color-mix(in srgb, var(--status-warn) 12%, transparent)',
+                                  }
+                                : {
+                                    color: 'var(--text-muted)',
+                                    background: 'var(--bg-secondary)',
+                                  };
+
+                          return (
+                            <div
+                              key={row.id}
+                              role="button"
+                              tabIndex={0}
+                              onClick={() => setSelectedId(row.id)}
+                              onKeyDown={(e) => {
+                                if (e.target !== e.currentTarget) return;
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  setSelectedId(row.id);
+                                }
+                              }}
+                              className="w-full px-4 py-2.5 flex items-center gap-3 cursor-pointer transition-colors"
+                              style={{
+                                background: isSel ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                                color: 'var(--text-primary)',
+                              }}
+                              onMouseEnter={(e) => {
+                                if (!isSel) e.currentTarget.style.background = 'var(--bg-elevated)';
+                              }}
+                              onMouseLeave={(e) => {
+                                if (!isSel) e.currentTarget.style.background = 'var(--bg-surface)';
+                              }}
+                            >
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleQuickPatch(row, buildStatusPatch(row, isDone ? 'ready' : 'done'));
+                                }}
+                                disabled={saving}
+                                title={isDone ? 'Reopen task' : 'Mark done'}
+                                aria-label={isDone ? `Reopen ${disp.title}` : `Mark ${disp.title} done`}
+                                className="p-0.5 rounded-full shrink-0 cursor-pointer transition-opacity hover:opacity-80 disabled:opacity-50"
+                                style={{ color: isDone ? 'var(--status-ok)' : 'var(--text-muted)' }}
+                              >
+                                {isDone ? <CheckCircle2 className="w-4 h-4" /> : <Circle className="w-4 h-4" />}
+                              </button>
+
+                              <span
+                                className="px-1.5 py-0.5 rounded border text-xs font-semibold shrink-0"
+                                style={prioStyle}
+                              >
+                                {prio}
+                              </span>
+
+                              <span
+                                className={`flex-1 min-w-0 text-[13px] font-medium truncate ${isDone ? 'line-through opacity-65' : ''}`}
+                                style={{ color: isDone ? 'var(--text-muted)' : 'var(--text-primary)' }}
+                              >
+                                {disp.title}
+                              </span>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                {dueMeta && (
+                                  <span
+                                    className="hidden sm:inline-flex px-2 py-0.5 rounded text-xs font-medium whitespace-nowrap"
+                                    style={dueStyle}
+                                  >
+                                    {dueMeta.label}
+                                  </span>
+                                )}
+                                <span
+                                  className="hidden sm:inline-flex px-2 py-0.5 rounded border text-xs max-w-40 truncate"
+                                  style={{
+                                    background: 'var(--bg-secondary)',
+                                    borderColor: 'var(--border)',
+                                    color: 'var(--text-secondary)',
+                                  }}
+                                  title={disp.sourceTag}
+                                >
+                                  {disp.sourceTag}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    cycleTaskStatus(row);
+                                  }}
+                                  disabled={saving}
+                                  title="Click to cycle status (Ready → In Progress → Blocked)"
+                                  className="px-2 py-0.5 rounded-full border inline-flex items-center gap-1.5 text-xs font-medium cursor-pointer hover:opacity-85 disabled:opacity-50 shrink-0"
+                                  style={{
+                                    background: stMeta.bg,
+                                    borderColor: stMeta.border,
+                                    color: stMeta.color,
+                                  }}
+                                >
+                                  <span
+                                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                                    style={{ background: stMeta.dot }}
+                                  />
+                                  <span>{stMeta.label}</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           ) : (
             <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
               {visibleRows.map((row) => {
@@ -1966,7 +2590,8 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                     ? `SDP · ${rd.source_app_slug || 'child'}`
                     : null;
 
-                const rowAssigneeKey = isTaskRow ? resolveAssigneeOptionKey(row, mergedAssignablePeople) : '';
+                const rowAssignees = isTaskRow ? getAssigneesForRow(row) : [];
+                const rowAssigneeKey = isTaskRow ? resolveAssigneeOptionKey(row, rowAssignees) : '';
                 const rowHasCustomAssignee = rowAssigneeKey.startsWith('custom:');
 
                 return (
@@ -2022,7 +2647,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                               <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-mono">
                                 {productBadge && (
                                   <span
-                                    className="px-1.5 py-0.5 rounded truncate max-w-[140px]"
+                                    className="px-1.5 py-0.5 rounded truncate max-w-35"
                                     style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
                                   >
                                     {productBadge}
@@ -2030,7 +2655,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                                 )}
                                 {workspaceBadge && (
                                   <span
-                                    className="px-1.5 py-0.5 rounded truncate max-w-[160px]"
+                                    className="px-1.5 py-0.5 rounded truncate max-w-40"
                                     style={{ background: 'var(--bg-secondary)', color: 'var(--text-muted)' }}
                                   >
                                     {workspaceBadge}
@@ -2038,7 +2663,7 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                                 )}
                                 {originBadge && (
                                   <span
-                                    className="px-1.5 py-0.5 rounded truncate max-w-[140px]"
+                                    className="px-1.5 py-0.5 rounded truncate max-w-35"
                                     style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}
                                   >
                                     {originBadge}
@@ -2051,8 +2676,9 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                                     disabled={saving}
                                     onClick={(e) => e.stopPropagation()}
                                     onKeyDown={(e) => e.stopPropagation()}
-                                    onChange={(e) => void handleAssignItem(row, e.target.value)}
-                                    className="px-1.5 py-0.5 rounded border text-[10px] font-sans max-w-[155px] cursor-pointer"
+                                    onFocus={() => void ensureWorkspaceAssignees(getTaskWsSlugForRow(row))}
+                                    onChange={(e) => void handleAssignItem(row, e.target.value, rowAssignees)}
+                                    className="px-1.5 py-0.5 rounded border text-[10px] font-sans max-w-38.75 cursor-pointer"
                                     style={{
                                       background: 'var(--bg-secondary)',
                                       borderColor: 'var(--border)',
@@ -2060,13 +2686,15 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                                     }}
                                   >
                                     <option value="">Unassigned</option>
-                                    {mergedAssignablePeople.map((p) => (
+                                    {rowAssignees.map((p) => (
                                       <option key={p.key} value={p.key}>
                                         {p.shortLabel || p.name || p.email}
                                       </option>
                                     ))}
                                     {rowHasCustomAssignee && (
-                                      <option value={rowAssigneeKey}>{rowAssigneeKey.slice(7)}</option>
+                                      <option value={rowAssigneeKey} disabled>
+                                        {rowAssigneeKey.slice(7)} (Not in workspace)
+                                      </option>
                                     )}
                                   </select>
                                 )}
@@ -2149,23 +2777,26 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                           disabled={saving}
                           onClick={(e) => e.stopPropagation()}
                           onKeyDown={(e) => e.stopPropagation()}
-                          onChange={(e) => void handleAssignItem(row, e.target.value)}
-                          className="h-6 px-1.5 rounded border text-[11px] max-w-[165px] cursor-pointer"
+                          onFocus={() => void ensureWorkspaceAssignees(getTaskWsSlugForRow(row))}
+                          onChange={(e) => void handleAssignItem(row, e.target.value, rowAssignees)}
+                          className="h-6 px-1.5 rounded border text-[11px] max-w-41.25 cursor-pointer"
                           style={{
                             background: 'var(--bg-secondary)',
                             borderColor: 'var(--border)',
                             color: rowAssigneeKey ? 'var(--text-primary)' : 'var(--text-muted)',
                           }}
-                          title="Assign or reassign task"
+                          title="Assign or reassign within this workspace"
                         >
                           <option value="">Unassigned</option>
-                          {mergedAssignablePeople.map((p) => (
+                          {rowAssignees.map((p) => (
                             <option key={p.key} value={p.key}>
                               {p.shortLabel || p.name || p.email}
                             </option>
                           ))}
                           {rowHasCustomAssignee && (
-                            <option value={rowAssigneeKey}>{rowAssigneeKey.slice(7)}</option>
+                            <option value={rowAssigneeKey} disabled>
+                              {rowAssigneeKey.slice(7)} (Not in workspace)
+                            </option>
                           )}
                         </select>
                       )}
@@ -2228,15 +2859,19 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
             style={{ background: 'var(--bg-surface)', borderColor: 'var(--border)' }}
           >
             <div
-              className="px-3 py-2 border-b flex items-center justify-between gap-2 shrink-0"
+              className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2 shrink-0"
               style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)' }}
             >
               <div className="min-w-0">
                 <div className="text-xs font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                  {selectedRow.name || selectedRow.slug}
+                  {TASK_ENTITY_TYPES.has(selectedRow.entity_type)
+                    ? getRowDisplay(selectedRow).title
+                    : selectedRow.name || selectedRow.slug}
                 </div>
-                <div className="text-xs font-mono truncate" style={{ color: 'var(--text-muted)' }}>
-                  {selectedRow.entity_type} · {selectedRow.slug}
+                <div className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+                  {TASK_ENTITY_TYPES.has(selectedRow.entity_type)
+                    ? getRowDisplay(selectedRow).sourceTag
+                    : `${selectedRow.entity_type} · ${selectedRow.slug}`}
                 </div>
               </div>
               <button
@@ -2250,9 +2885,63 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
               </button>
             </div>
 
-            <div className="p-3 flex-1 overflow-auto space-y-3 text-xs">
+            <div className="p-3.5 flex-1 overflow-auto space-y-3 text-xs">
               {TASK_ENTITY_TYPES.has(selectedRow.entity_type) && (
                 <>
+                  {/* Quick Actions */}
+                  {(() => {
+                    const selSt = normalizeWorkItemStatus(selectedRow.data?.item_status || selectedRow.status);
+                    const selDone = selSt === 'done';
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5 pb-1">
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => void handleQuickPatch(selectedRow, buildStatusPatch(selectedRow, selDone ? 'ready' : 'done'))}
+                          className="px-2.5 py-1 rounded-md text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          style={
+                            selDone
+                              ? { background: 'var(--bg-secondary)', color: 'var(--text-primary)', border: '1px solid var(--border)' }
+                              : { background: 'var(--accent)', color: 'var(--accent-fg)' }
+                          }
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>{selDone ? 'Reopen' : 'Mark Done'}</span>
+                        </button>
+                        {!selDone && (
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => void handleQuickPatch(selectedRow, buildStatusPatch(selectedRow, selSt === 'in_progress' ? 'ready' : 'in_progress'))}
+                            className="px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer disabled:opacity-50"
+                            style={{
+                              borderColor: selSt === 'in_progress' ? 'var(--accent)' : 'var(--border)',
+                              background: selSt === 'in_progress' ? 'var(--accent-soft)' : 'var(--bg-secondary)',
+                              color: selSt === 'in_progress' ? 'var(--accent)' : 'var(--text-secondary)',
+                            }}
+                          >
+                            {selSt === 'in_progress' ? 'Pause' : 'Start'}
+                          </button>
+                        )}
+                        {!selDone && (
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => void handleQuickPatch(selectedRow, buildStatusPatch(selectedRow, selSt === 'blocked' ? 'ready' : 'blocked'))}
+                            className="px-2.5 py-1 rounded-md border text-xs font-medium cursor-pointer disabled:opacity-50"
+                            style={{
+                              borderColor: selSt === 'blocked' ? 'var(--status-error)' : 'var(--border)',
+                              background: selSt === 'blocked' ? 'color-mix(in srgb, var(--status-error) 12%, transparent)' : 'var(--bg-secondary)',
+                              color: selSt === 'blocked' ? 'var(--status-error)' : 'var(--text-secondary)',
+                            }}
+                          >
+                            {selSt === 'blocked' ? 'Unblock' : 'Flag Blocked'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
+
                   <div className="grid grid-cols-2 gap-2">
                     <label className="space-y-1">
                       <span className="block" style={{ color: 'var(--text-muted)' }}>
@@ -2291,19 +2980,22 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                       </select>
                     </label>
                   </div>
-                  <div>
-                    <DetailRow label="Type" value={selectedRow.data?.item_type} />
-                    <DetailRow label="Sprint" value={selectedRow.data?.sprint_slug || 'Backlog'} />
-                    <DetailRow
-                      label="Epic / Milestone"
-                      value={
-                        selectedRow.data?.epic_slug
-                          ? epicNameBySlug.get(String(selectedRow.data.epic_slug).toLowerCase()) ||
-                            selectedRow.data.epic_slug
-                          : null
-                      }
+
+                  <label className="block space-y-1">
+                    <span className="block" style={{ color: 'var(--text-muted)' }}>
+                      Due Date
+                    </span>
+                    <input
+                      type="date"
+                      value={extractTaskDueIso(selectedRow.data) || ''}
+                      disabled={saving}
+                      onChange={(e) => void handleQuickPatch(selectedRow, { due_date: e.target.value || null })}
+                      className="w-full px-2 py-1 rounded border text-xs"
+                      style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
                     />
-                    <DetailRow label="Story Points" value={selectedRow.data?.story_points} />
+                  </label>
+
+                  <div>
                     <div
                       className="py-1.5 space-y-1.5 text-xs border-b"
                       style={{ borderColor: 'var(--border)' }}
@@ -2312,96 +3004,115 @@ export default function BacklogWorkspace({ pathname, activeNode, workspaceSlug =
                         <label htmlFor="backlog-inspector-assignee-select" className="shrink-0" style={{ color: 'var(--text-muted)' }}>
                           Assignee
                         </label>
-                        <select
-                          id="backlog-inspector-assignee-select"
-                          value={
-                            showCustomAssignee
-                              ? '__custom__'
-                              : resolveAssigneeOptionKey(selectedRow, mergedAssignablePeople).startsWith('custom:')
-                                ? '__custom__'
-                                : resolveAssigneeOptionKey(selectedRow, mergedAssignablePeople)
-                          }
-                          disabled={saving}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            if (val === '__custom__') {
-                              setShowCustomAssignee(true);
-                              return;
-                            }
-                            setShowCustomAssignee(false);
-                            void handleAssignItem(selectedRow, val);
+                        <span
+                          className="px-1.5 py-0.5 rounded border text-xs truncate max-w-45"
+                          style={{
+                            background: 'var(--bg-secondary)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text-secondary)',
                           }}
-                          className="min-w-0 flex-1 max-w-[230px] px-2 py-1 rounded border text-xs cursor-pointer"
-                          style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
+                          title={selectedTaskWsLabel}
                         >
-                          <option value="">Unassigned</option>
-                          {mergedAssignablePeople.map((p) => (
-                            <option key={p.key} value={p.key}>
-                              {p.label}
-                            </option>
-                          ))}
-                          <option value="__custom__">Custom name / team…</option>
-                        </select>
+                          {selectedTaskWsLabel}
+                        </span>
                       </div>
-                      {(showCustomAssignee ||
-                        resolveAssigneeOptionKey(selectedRow, mergedAssignablePeople).startsWith('custom:')) && (
-                        <form
-                          className="flex items-center gap-1 pl-16"
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            const trimmed = assigneeDraft.trim();
-                            const matched = mergedAssignablePeople.find(
-                              (p) =>
-                                (p.email && p.email === trimmed.toLowerCase()) ||
-                                normalizeAssigneeName(p.name) === normalizeAssigneeName(trimmed)
-                            );
-                            void handleQuickPatch(selectedRow, {
-                              assignee: trimmed || null,
-                              assignee_email: matched?.email || null,
-                            });
-                          }}
-                        >
-                          <input
-                            id="backlog-inspector-assignee"
-                            type="text"
-                            value={assigneeDraft}
-                            disabled={saving}
-                            onChange={(e) => setAssigneeDraft(e.target.value)}
-                            placeholder="Custom name, team, or email"
-                            className="w-full min-w-0 px-2 py-0.5 rounded border text-xs"
+                      {(() => {
+                        const selAssignKey = resolveAssigneeOptionKey(selectedRow, selectedTaskAssignees);
+                        const isLegacyExternal = selAssignKey.startsWith('custom:');
+                        const isLoadingList = Boolean(selectedTaskAssigneesEntry?.loading && !selectedTaskAssigneesEntry?.loaded);
+                        return (
+                          <select
+                            id="backlog-inspector-assignee-select"
+                            value={selAssignKey}
+                            disabled={saving || isLoadingList}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              void handleAssignItem(selectedRow, val, selectedTaskAssignees);
+                            }}
+                            className="w-full px-2 py-1.5 rounded border text-xs cursor-pointer disabled:opacity-60"
                             style={{ background: 'var(--bg-secondary)', borderColor: 'var(--border)', color: 'var(--text-primary)' }}
-                          />
-                          {assigneeDraft.trim() !== String(selectedRow.data?.assignee || '').trim() && (
-                            <button
-                              type="submit"
-                              disabled={saving}
-                              className="px-2 py-0.5 rounded border text-xs font-medium cursor-pointer shrink-0"
-                              style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent)', color: 'var(--accent)' }}
-                            >
-                              Save
-                            </button>
-                          )}
-                        </form>
-                      )}
+                          >
+                            <option value="">
+                              {isLoadingList ? 'Loading workspace members...' : 'Unassigned'}
+                            </option>
+                            {selectedTaskAssignees.map((p) => (
+                              <option key={p.key} value={p.key}>
+                                {p.label}
+                              </option>
+                            ))}
+                            {isLegacyExternal && (
+                              <option value={selAssignKey} disabled>
+                                {selAssignKey.slice(7)} (Not in this workspace)
+                              </option>
+                            )}
+                          </select>
+                        );
+                      })()}
+                      <div className="flex items-center justify-between gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+                        <span className="truncate">Only members of {selectedTaskWsLabel} can be assigned.</span>
+                        <Link
+                          to={selectedTaskWsSlug ? `/collaboration/${selectedTaskWsSlug}` : '/collaboration/directory'}
+                          className="shrink-0 hover:underline font-medium"
+                          style={{ color: 'var(--accent)' }}
+                        >
+                          Manage members
+                        </Link>
+                      </div>
                     </div>
-                    <DetailRow label="Description" value={selectedRow.data?.description} />
+
+                    {selectedRow.data?.description && (
+                      <div className="py-2.5 space-y-1 border-b" style={{ borderColor: 'var(--border)' }}>
+                        <div style={{ color: 'var(--text-muted)' }}>Description</div>
+                        <p className="text-xs leading-relaxed whitespace-pre-wrap select-text" style={{ color: 'var(--text-primary)' }}>
+                          {String(selectedRow.data.description)}
+                        </p>
+                      </div>
+                    )}
+
                     <DetailRow
-                      label="Source App"
+                      label="Source / Workspace"
                       value={
-                        selectedRow.data?.source_app_domain
-                          ? `${selectedRow.data?.source_app_name || selectedRow.data?.source_app_slug} (${selectedRow.data.source_app_domain})`
-                          : selectedRow.data?.source_app_name || selectedRow.data?.source_app_slug
+                        selectedRow.data?.source_workspace_name ||
+                        getRowDisplay(selectedRow).sourceTag ||
+                        'CloudBaud Root'
                       }
                     />
-                    <DetailRow
-                      label="Workspace / Site"
-                      value={selectedRow.data?.source_workspace_name || selectedRow.data?.source_workspace_slug || 'CloudBaud Root'}
-                    />
-                    <DetailRow label="App Owner" value={selectedRow.data?.app_owner || 'cbdc'} />
-                    <DetailRow label="Origin Layer" value={selectedRow.data?.origin_layer} />
-                    <DetailRow label="Entity Type" value={selectedRow.data?.source_entity_type || selectedRow.entity_type} />
-                    <DetailRow label="SDP Sync" value={sdpSyncLabel(selectedRow)} />
-                    <DetailRow label="Canonical Key" value={selectedRow.data?.canonical_task_key} />
+
+                    <details className="mt-2 rounded border" style={{ borderColor: 'var(--border)', background: 'var(--bg-secondary)' }}>
+                      <summary
+                        className="px-2.5 py-1.5 cursor-pointer text-xs font-medium select-none"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        Technical details
+                      </summary>
+                      <div className="px-2.5 pb-1.5">
+                        <DetailRow label="Type" value={selectedRow.data?.item_type} />
+                        <DetailRow label="Sprint" value={selectedRow.data?.sprint_slug || 'Backlog'} />
+                        <DetailRow
+                          label="Epic / Milestone"
+                          value={
+                            selectedRow.data?.epic_slug
+                              ? epicNameBySlug.get(String(selectedRow.data.epic_slug).toLowerCase()) ||
+                                selectedRow.data.epic_slug
+                              : null
+                          }
+                        />
+                        <DetailRow label="Story Points" value={selectedRow.data?.story_points} />
+                        <DetailRow
+                          label="Source App"
+                          value={
+                            selectedRow.data?.source_app_domain
+                              ? `${selectedRow.data?.source_app_name || selectedRow.data?.source_app_slug} (${selectedRow.data.source_app_domain})`
+                              : selectedRow.data?.source_app_name || selectedRow.data?.source_app_slug
+                          }
+                        />
+                        <DetailRow label="App Owner" value={selectedRow.data?.app_owner || 'cbdc'} />
+                        <DetailRow label="Origin Layer" value={selectedRow.data?.origin_layer} />
+                        <DetailRow label="Entity Type" value={selectedRow.data?.source_entity_type || selectedRow.entity_type} />
+                        <DetailRow label="SDP Sync" value={sdpSyncLabel(selectedRow)} />
+                        <DetailRow label="Canonical Key" value={selectedRow.data?.canonical_task_key} />
+                      </div>
+                    </details>
                   </div>
                 </>
               )}

@@ -46,6 +46,11 @@
   status = 200
 
 [[redirects]]
+  from = "/api/daily-plate"
+  to = "/.netlify/functions/daily-plate"
+  status = 200
+
+[[redirects]]
   from = "/api/emails"
   to = "/.netlify/functions/emails"
   status = 200

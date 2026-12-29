@@ -26,6 +26,7 @@ import {
   updateSpokeEntity,
 } from '@/shared/lib/spokeEntitiesClient';
 import { useAuth } from '@/shared/contexts/AuthContext';
+import { getLocalGreeting } from 'synolic.core/footer';
 import { getChartOfAccounts } from './api/taxService';
 import { useTaxYears } from './hooks/useTaxYears';
 import { useViewAs } from './ViewAsContext';
@@ -963,7 +964,9 @@ export default function FinanceHomePage() {
       <section className="text-center space-y-3.5">
         <div className="space-y-1">
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-            {isViewingAs ? `Welcome, ${displayName}` : `Good afternoon, ${displayName}`}
+            {isViewingAs
+              ? `Welcome, ${displayName}`
+              : `${getLocalGreeting()}, ${displayName}`}
           </h1>
           <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
             {financeHub?.label || 'Finance'} workspace · Federal taxes, accounting, deadlines &amp; CPA collaboration
