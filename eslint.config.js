@@ -30,4 +30,10 @@ export default [
       ],
     },
   },
+  {
+    files: ['netlify/**/*.{js,mjs,cjs}', 'scripts/**/*.{js,mjs,cjs}', '*.config.{js,mjs,cjs}'],
+    languageOptions: {
+      globals: globals.node,
+    },
+  },
 ]

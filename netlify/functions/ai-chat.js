@@ -803,7 +803,7 @@ export async function handleAiChatRequest({
       };
     }
     const rawTitle = String(body?.title || body?.fileName || '').trim().slice(0, 160);
-    const rawContent = String(body?.content || '').replace(/\u0000/g, '').trim();
+    const rawContent = String(body?.content || '').replaceAll('\u0000', '').trim();
     const rawFileName = String(body?.fileName || '').trim().slice(0, 160);
     const rawSourceUrl = String(body?.sourceUrl || '').trim();
     const safeSourceUrl = /^https:\/\//i.test(rawSourceUrl) ? rawSourceUrl.slice(0, 500) : '';

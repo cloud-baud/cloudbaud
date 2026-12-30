@@ -1460,7 +1460,7 @@ export default function ScEducationHub({ mode = 'executive' }) {
                           aria-label={`Assign ${ci.title || ci.name}`}
                           value={ciKey}
                           onChange={(e) => void handleAssignScItem('c6951_compliance_item', ci, e.target.value)}
-                          className="h-6 px-1.5 rounded border text-xs max-w-[165px] cursor-pointer"
+                          className="h-6 px-1.5 rounded border text-xs max-w-41.25 cursor-pointer"
                           style={{
                             borderColor: 'var(--border)',
                             background: 'var(--bg-elevated)',
@@ -1592,7 +1592,7 @@ export default function ScEducationHub({ mode = 'executive' }) {
                           aria-label={`Assign ${li.title || li.name}`}
                           value={liKey}
                           onChange={(e) => void handleAssignScItem('c6951_logistics_item', li, e.target.value)}
-                          className="h-6 px-1.5 rounded border text-xs max-w-[165px] cursor-pointer"
+                          className="h-6 px-1.5 rounded border text-xs max-w-41.25 cursor-pointer"
                           style={{
                             borderColor: 'var(--border)',
                             background: 'var(--bg-elevated)',
