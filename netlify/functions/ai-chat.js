@@ -2,7 +2,7 @@
 // Supports:
 //   - Fast Google Gemini Flash inference (`GEMINI_API_KEY`) for workspace & SC Advisor chat
 //   - Seattle Colleges Continuing Education Advisor mode (`sc-cont-education` / `sc-bootcamp`)
-//     grounded on live Spoke `saas.entities` data (BYOC tracks, C6951, ETPL/WIOA, IT/FERPA)
+//     grounded on live Spoke `saas.entities` data (BYOC tracks, ETPL/WIOA, IT/FERPA)
 //   - Admin-gated Synolic Screen Copilot via `runScreenCopilotLoop` (synolic.core/ai) when
 //     Gemini is not configured and caller holds an admin role.
 //
@@ -26,17 +26,26 @@ import {
 import {
   ADVISOR_DOC_ENTITY_TYPE,
   ADVISOR_QA_ENTITY_TYPE,
+  CONTRACT_REFUSAL_REPLY,
+  containsRestrictedContractInfo,
+  isContractQuery,
+  isContractRestrictedRow,
   resolveAllowedAudiences,
   retrieveAdvisorKnowledge,
+  sanitizeContextText,
 } from './_advisorKnowledge.js';
 
 const APP_SLUG = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
 const APP_DOMAIN = String(process.env.APP_DOMAIN || process.env.VITE_APP_DOMAIN || 'cloudbaud.com').trim().toLowerCase();
 const ADMIN_ROLES = new Set(['app_admin', 'sys_admin', 'admin', 'owner', 'super_admin']);
+const SEATEC_APP_SLUG = 'seattle-technical';
 const SC_ADVISOR_WORKSPACES = new Set(['sc-cont-education', 'sc-bootcamp']);
 
 const SC_ADVISOR_WELCOME =
-  "Hi! I'm Advisor, your Seattle Colleges Continuing Education AI assistant. I'm grounded in the 4 BYOC boot camp tracks, seattle-technical.com courses & labs, and official seattlecolleges.edu / ce.seattlecentral.edu resources. Ask me about programs, tuition, WIOA/ETPL funding, registration, Contract C6951, or IT/FERPA architecture.";
+  "Hi! I'm Advisor, your Seattle Colleges Continuing Education AI assistant. I'm grounded in the 4 BYOC boot camp tracks, seattle-technical.com courses & labs, and official seattlecolleges.edu / ce.seattlecentral.edu resources. Ask me about programs, tuition, WIOA/ETPL funding, registration, or IT/FERPA architecture.";
+
+const CHATBOT_CONTRACT_CONFIDENTIALITY_RULE =
+  '- STRICT CONFIDENTIALITY: Never discuss, confirm, speculate about, or reveal any commercial client/vendor contract, agreement number, vendor relationship, fee cap, NTE amount, revenue share, billing schedule, installment, royalty, or contract milestone. If asked about commercial contracts or vendor agreements, state politely that you do not have information about them and offer to help with programs, tuition, funding, registration, or technical architecture instead.';
 
 const SC_ADVISOR_QUICK_PROMPTS = [
   'Compare the 4 BYOC boot camp tracks',
@@ -67,17 +76,30 @@ function resolveEnv(env = process.env) {
       .trim()
       .replace(/\/$/, ''),
     spokeKey: String(env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY || '').trim(),
+    seatecApiUrl: String(env.SEATEC_API_URL || 'https://seattle-technical.com')
+      .trim()
+      .replace(/\/$/, ''),
+    seatecCorpusToken: String(env.SEATEC_CORPUS_API_TOKEN || '').trim(),
+  };
+}
+
+function seatecCorpusHeaders(cfg, actorEmail = '') {
+  return {
+    'Content-Type': 'application/json',
+    'X-Seatec-Corpus-Token': cfg?.seatecCorpusToken || '',
+    ...(actorEmail ? { 'X-Synolic-Actor': actorEmail } : {}),
   };
 }
 
 function spokeHeaders(spokeKey, extra = {}) {
+  const extraObj = extra && typeof extra === 'object' ? extra : {};
   return {
     apikey: spokeKey,
-    Authorization: `Bearer ${spokeKey}`,
+    ...(String(spokeKey || '').startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${spokeKey}` }),
     'Accept-Profile': 'saas',
     'Content-Profile': 'saas',
     'Content-Type': 'application/json',
-    ...extra,
+    ...extraObj,
   };
 }
 
@@ -228,44 +250,92 @@ function formatMoney(val) {
 }
 
 export async function loadAdvisorKnowledgeBase(cfg, appSlug = APP_SLUG, { workspaceSlug = '' } = {}) {
-  if (!cfg?.spokeUrl || !cfg?.spokeKey) {
-    return { qaRows: [], docRows: [], stats: { qaCount: 0, docCount: 0, domains: [] } };
-  }
   const normalizedWs = String(workspaceSlug || '').trim().toLowerCase();
   const isScWs = !normalizedWs || SC_ADVISOR_WORKSPACES.has(normalizedWs);
+
+  if (isScWs) {
+    if (!cfg?.seatecApiUrl || !cfg?.seatecCorpusToken) {
+      return {
+        qaRows: [],
+        docRows: [],
+        stats: { qaCount: 0, docCount: 0, domains: [], authoritySpoke: SEATEC_APP_SLUG },
+      };
+    }
+    try {
+      const targetWs = normalizedWs || 'sc-cont-education';
+      const res = await fetch(
+        `${cfg.seatecApiUrl}/api/ce-corpus?workspace=${encodeURIComponent(targetWs)}`,
+        { headers: seatecCorpusHeaders(cfg), cache: 'no-store' }
+      );
+      if (!res.ok) {
+        return {
+          qaRows: [],
+          docRows: [],
+          stats: { qaCount: 0, docCount: 0, domains: [], authoritySpoke: SEATEC_APP_SLUG },
+        };
+      }
+      const json = await res.json().catch(() => null);
+      const rawQa = Array.isArray(json?.qaRows) ? json.qaRows : [];
+      const rawDocs = Array.isArray(json?.docRows) ? json.docRows : [];
+      const qaRows = rawQa.filter((r) => !isContractRestrictedRow(r));
+      const docRows = rawDocs.filter((r) => !isContractRestrictedRow(r));
+      const domainSet = new Set();
+      for (const r of [...qaRows, ...docRows]) {
+        const dom = String(r?.data?.source_domain || '').trim();
+        if (dom) domainSet.add(dom);
+      }
+      return {
+        qaRows,
+        docRows,
+        stats: {
+          qaCount: qaRows.length,
+          docCount: docRows.length,
+          domains: Array.from(domainSet).sort(),
+          authoritySpoke: SEATEC_APP_SLUG,
+        },
+      };
+    } catch {
+      return {
+        qaRows: [],
+        docRows: [],
+        stats: { qaCount: 0, docCount: 0, domains: [], authoritySpoke: SEATEC_APP_SLUG },
+      };
+    }
+  }
+
+  if (!cfg?.spokeUrl || !cfg?.spokeKey) {
+    return {
+      qaRows: [],
+      docRows: [],
+      stats: { qaCount: 0, docCount: 0, domains: [], authoritySpoke: appSlug },
+    };
+  }
   try {
     const types = [ADVISOR_QA_ENTITY_TYPE, ADVISOR_DOC_ENTITY_TYPE].join(',');
-    let url = `${cfg.spokeUrl}/rest/v1/entities?select=entity_type,slug,name,status,data&app_slug=eq.${encodeURIComponent(
+    const url = `${cfg.spokeUrl}/rest/v1/entities?select=entity_type,slug,name,status,data&app_slug=eq.${encodeURIComponent(
       appSlug
-    )}&is_active=eq.true&entity_type=in.(${types})&limit=300`;
-    if (!isScWs) {
-      url += `&data->>workspace_slug=eq.${encodeURIComponent(normalizedWs)}`;
-    }
+    )}&is_active=eq.true&entity_type=in.(${types})&data->>workspace_slug=eq.${encodeURIComponent(normalizedWs)}&limit=300`;
     const res = await fetch(url, { headers: spokeHeaders(cfg.spokeKey), cache: 'no-store' });
     if (!res.ok) {
-      return { qaRows: [], docRows: [], stats: { qaCount: 0, docCount: 0, domains: [] } };
+      return {
+        qaRows: [],
+        docRows: [],
+        stats: { qaCount: 0, docCount: 0, domains: [], authoritySpoke: appSlug },
+      };
     }
     const rawRows = await res.json();
     if (!Array.isArray(rawRows)) {
-      return { qaRows: [], docRows: [], stats: { qaCount: 0, docCount: 0, domains: [] } };
+      return {
+        qaRows: [],
+        docRows: [],
+        stats: { qaCount: 0, docCount: 0, domains: [], authoritySpoke: appSlug },
+      };
     }
-
-    // Strict workspace isolation (Policy: workspace.strict_boundary_isolation)
-    const rows = rawRows.filter((r) => {
-      const rowWs = String(r?.data?.workspace_slug || r?.data?.workspace || '').trim().toLowerCase();
-      if (isScWs) {
-        if (rowWs) return SC_ADVISOR_WORKSPACES.has(rowWs);
-        const s = String(r?.slug || '').toLowerCase();
-        return (
-          s.startsWith('advisor-doc-sc-') ||
-          s.startsWith('advisor-doc-seatec-') ||
-          s.startsWith('advisor-doc-bootcamp-') ||
-          s.startsWith('advisor-qa-')
-        );
-      }
-      return rowWs === normalizedWs;
-    });
-
+    const rows = rawRows.filter(
+      (r) =>
+        !isContractRestrictedRow(r) &&
+        String(r?.data?.workspace_slug || r?.data?.workspace || '').trim().toLowerCase() === normalizedWs
+    );
     const qaRows = rows.filter((r) => r.entity_type === ADVISOR_QA_ENTITY_TYPE);
     const docRows = rows.filter((r) => r.entity_type === ADVISOR_DOC_ENTITY_TYPE);
     const domainSet = new Set();
@@ -280,10 +350,15 @@ export async function loadAdvisorKnowledgeBase(cfg, appSlug = APP_SLUG, { worksp
         qaCount: qaRows.length,
         docCount: docRows.length,
         domains: Array.from(domainSet).sort(),
+        authoritySpoke: appSlug,
       },
     };
   } catch {
-    return { qaRows: [], docRows: [], stats: { qaCount: 0, docCount: 0, domains: [] } };
+    return {
+      qaRows: [],
+      docRows: [],
+      stats: { qaCount: 0, docCount: 0, domains: [], authoritySpoke: appSlug },
+    };
   }
 }
 
@@ -303,7 +378,9 @@ export async function loadGenericWorkspaceContext(cfg, appSlug = APP_SLUG, works
     if (!Array.isArray(rawRows) || rawRows.length === 0) return '';
 
     const rows = rawRows.filter(
-      (r) => String(r?.data?.workspace_slug || '').trim().toLowerCase() === normalizedWs
+      (r) =>
+        String(r?.data?.workspace_slug || '').trim().toLowerCase() === normalizedWs &&
+        !isContractRestrictedRow(r)
     );
     const docs = rows.filter((r) => r.entity_type === 'workspace_document');
     const items = rows.filter((r) => r.entity_type === 'work_item');
@@ -338,7 +415,7 @@ export async function loadGenericWorkspaceContext(cfg, appSlug = APP_SLUG, works
       sections.push(`## Workspace Checklist & Action Items (${items.length})\n${itemLines.join('\n')}`);
     }
 
-    const joined = sections.join('\n\n');
+    const joined = sanitizeContextText(sections.join('\n\n'));
     return joined.length > 5000 ? `${joined.slice(0, 5000)}\n...(truncated)` : joined;
   } catch {
     return '';
@@ -353,11 +430,14 @@ function buildGenericWorkspaceAdvisorSystemPrompt({
   workspaceContext,
   kbContext,
 }) {
+  const safeWorkspaceName = sanitizeContextText(workspaceName);
+  const safeContextLabel = sanitizeContextText(contextLabel);
   return [
-    `You are "${botName}", the dedicated AI Advisor for the "${workspaceName}" workspace inside CloudBaud.`,
-    `You are assisting "${callerEmail}"${contextLabel ? ` (viewing: ${contextLabel})` : ''}.`,
+    `You are "${botName}", the dedicated AI Advisor for the "${safeWorkspaceName}" workspace inside CloudBaud.`,
+    `You are assisting "${callerEmail}"${safeContextLabel ? ` (viewing: ${safeContextLabel})` : ''}.`,
     '',
     'Your role & grounding rules:',
+    CHATBOT_CONTRACT_CONFIDENTIALITY_RULE,
     '- Answer strictly using the ingested workspace documents, Q&A entries, and checklist items provided below.',
     '- NEVER cross-reference or pull data from unrelated workspaces.',
     '- Format replies cleanly with concise Markdown headings, bullet lists, and bold labels where helpful.',
@@ -380,14 +460,13 @@ export async function loadScAdvisorContext(cfg, appSlug = APP_SLUG, { allowedAud
   const audiences =
     allowedAudiences instanceof Set
       ? allowedAudiences
-      : new Set(['public_student', 'staff_leadership', 'internal_c6951']);
-  const allowInternal = audiences.has('internal_c6951');
+      : new Set(['public_student', 'staff_leadership']);
   const allowStaff = audiences.has('staff_leadership');
 
+  // Never fetch contract, partnership, billing_schedule, c6951_milestone, or weekly_status_report rows for chatbot context.
   const types = [
     'bootcamp_track',
     ...(allowStaff ? ['c6951_compliance_item', 'c6951_logistics_item', 'work_item', 'workspace_document'] : []),
-    ...(allowInternal ? ['partnership', 'contract', 'billing_schedule', 'c6951_milestone', 'weekly_status_report'] : []),
   ].join(',');
 
   try {
@@ -398,38 +477,12 @@ export async function loadScAdvisorContext(cfg, appSlug = APP_SLUG, { allowedAud
     if (!res.ok) return '';
     const allRows = await res.json();
     if (!Array.isArray(allRows)) return '';
-    const rows = allRows.filter(isScRelatedRow);
+    const rows = allRows.filter((r) => isScRelatedRow(r) && !isContractRestrictedRow(r));
 
     const byType = (type) => rows.filter((r) => r.entity_type === type);
     const sections = [];
 
-    // 1. Partnership, Contract C6951 & Billing Schedules (internal_c6951 only)
-    if (allowInternal) {
-      const overviewLines = [];
-      for (const r of byType('partnership')) {
-        const d = r.data || {};
-        overviewLines.push(
-          `- **Partnership:** ${r.name} | Program: ${d.program_name || ''} | Platform: ${d.platform_domain || 'seattle-technical.com'} | Target Launch: ${d.target_launch_month || '2027-04'} | Completion Deadline: ${d.completion_deadline || '2027-06-30'} | Sprint Cadence: ${d.sprint_cadence || '2-week sprints'}`
-        );
-      }
-      for (const r of byType('contract')) {
-        const d = r.data || {};
-        overviewLines.push(
-          `- **Contract ${d.contract_number || ''} (${r.status}):** Purchaser: ${d.purchaser || 'Seattle Colleges'} | Contractor: ${d.contractor || 'CloudBaud, LLC'} | Total NTE: ${formatMoney(d.total_nte_usd) || '$158,230'} (Dev Fee NTE: ${formatMoney(d.development_fee_nte_usd) || '$78,230'}, Tuition Revenue Share NTE: ${formatMoney(d.revenue_share_nte_usd) || '$80,000'} at ${d.revenue_share_contractor_pct || 80}%/${d.revenue_share_purchaser_pct || 20}%) | Payment Terms: ${d.payment_terms || ''} | Compliance: ${d.student_data_compliance || 'FERPA; student data owned by Seattle Colleges'}`
-        );
-      }
-      for (const r of byType('billing_schedule')) {
-        const d = r.data || {};
-        overviewLines.push(
-          `- **Billing (${r.name}, ${r.status}):** Cap ${formatMoney(d.total_cap_usd) || ''} | Window: ${d.window || ''} | Trigger: ${d.billing_trigger || ''}`
-        );
-      }
-      if (overviewLines.length > 0) {
-        sections.push(`## 1. Partnership & Contract C6951\n${overviewLines.join('\n')}`);
-      }
-    }
-
-    // 2. Phase 1 BYOC Boot Camp Tracks (public_student)
+    // 1. Phase 1 BYOC Boot Camp Tracks (public_student)
     const tracks = byType('bootcamp_track').sort(
       (a, b) => Number(a.data?.order ?? 99) - Number(b.data?.order ?? 99)
     );
@@ -451,10 +504,10 @@ export async function loadScAdvisorContext(cfg, appSlug = APP_SLUG, { allowedAud
           .filter(Boolean)
           .join('\n');
       });
-      sections.push(`## 2. Phase 1 BYOC Boot Camp Tracks\n${trackLines.join('\n\n')}`);
+      sections.push(`## 1. Phase 1 BYOC Boot Camp Tracks\n${trackLines.join('\n\n')}`);
     }
 
-    // 3. Program Logistics & ETPL Checklist (staff_leadership)
+    // 2. Program Logistics & ETPL Checklist (staff_leadership)
     if (allowStaff) {
       const logistics = byType('c6951_logistics_item');
       if (logistics.length > 0) {
@@ -462,7 +515,7 @@ export async function loadScAdvisorContext(cfg, appSlug = APP_SLUG, { allowedAud
           const d = r.data || {};
           return `- [${d.status || r.status}] (${d.category || 'Logistics'}) ${d.title || r.name}${d.schedule_or_location ? ` — ${d.schedule_or_location}` : ''}`;
         });
-        sections.push(`## 3. Program Logistics\n${logLines.join('\n')}`);
+        sections.push(`## 2. Program Logistics\n${logLines.join('\n')}`);
       }
 
       const compliance = byType('c6951_compliance_item');
@@ -471,29 +524,12 @@ export async function loadScAdvisorContext(cfg, appSlug = APP_SLUG, { allowedAud
           const d = r.data || {};
           return `- [${d.status || r.status}] ${d.title || r.name}${d.due_date ? ` (Due: ${d.due_date})` : ''}`;
         });
-        sections.push(`## 4. ETPL / WIOA Compliance Checklist\n${compLines.join('\n')}`);
+        sections.push(`## 3. ETPL / WIOA Compliance Checklist\n${compLines.join('\n')}`);
       }
     }
 
-    // 5. Milestones, Weekly Status & IT Alignment Docs
+    // 4. IT Alignment Docs (staff_leadership, contract-filtered)
     const mAndDocs = [];
-    if (allowInternal) {
-      const milestones = byType('c6951_milestone').sort(
-        (a, b) => Number(a.data?.order ?? 99) - Number(b.data?.order ?? 99)
-      );
-      for (const r of milestones) {
-        const d = r.data || {};
-        mAndDocs.push(
-          `- **${d.code || r.slug} (${d.status || r.status}):** ${d.title || r.name} | Installment ${d.installment_number || ''}: ${formatMoney(d.installment_amount)}`
-        );
-      }
-      for (const r of byType('weekly_status_report')) {
-        const d = r.data || {};
-        mAndDocs.push(
-          `- **Weekly Report (${r.name}, ${r.status}):** ${d.summary || d.highlights || r.slug}`
-        );
-      }
-    }
     if (allowStaff) {
       for (const r of byType('work_item')) {
         const d = r.data || {};
@@ -510,10 +546,10 @@ export async function loadScAdvisorContext(cfg, appSlug = APP_SLUG, { allowedAud
       }
     }
     if (mAndDocs.length > 0) {
-      sections.push(`## 5. Milestones, Weekly Status & IT Alignment\n${mAndDocs.join('\n')}`);
+      sections.push(`## 4. IT Alignment\n${mAndDocs.join('\n')}`);
     }
 
-    const joined = sections.join('\n\n');
+    const joined = sanitizeContextText(sections.join('\n\n'));
     return joined.length > 7500 ? `${joined.slice(0, 7500)}\n...(truncated)` : joined;
   } catch {
     return '';
@@ -528,19 +564,21 @@ function buildScAdvisorSystemPrompt({
   kbContext,
   audienceMode = 'workspace',
 }) {
+  const safeContextLabel = sanitizeContextText(contextLabel);
   const audienceLine =
     audienceMode === 'public_student'
-      ? '- AUDIENCE MODE: `public_student`. Answer strictly as a public-facing prospective student advisor. NEVER mention internal contracts (such as C6951), revenue sharing, NTE amounts, billing schedules, or internal workspace notes.'
+      ? '- AUDIENCE MODE: `public_student`. Answer strictly as a public-facing prospective student advisor. NEVER mention commercial contracts, revenue sharing, billing schedules, or internal workspace notes.'
       : '- Help Seattle Central College Continuing Education leadership (including Rachael St. Clair, Director of Continuing Education) evaluate how an AI Advisor serves prospective students, WIOA/WorkSource navigators, and program staff.';
 
   return [
-    `You are "${botName}", the Seattle Colleges Continuing Education AI Advisor inside CloudBaud's SC Cont Education workspace.`,
-    `You are assisting "${callerEmail}"${contextLabel ? ` (viewing: ${contextLabel})` : ''}.`,
+    `You are "${botName}", the Seattle Colleges Continuing Education AI Advisor for Seattle Colleges Continuing Education.`,
+    `You are assisting "${callerEmail}"${safeContextLabel ? ` (viewing: ${safeContextLabel})` : ''}.`,
     '',
     'Your role & audience:',
+    CHATBOT_CONTRACT_CONFIDENTIALITY_RULE,
     audienceLine,
     '- Answer questions accurately using the 3 knowledge sources below: (1) Phase 1 BYOC boot camps, (2) seattle-technical.com courses, labs, and curriculum, and (3) official seattlecolleges.edu / ce.seattlecentral.edu pages.',
-    '- When asked how a student-facing Seattle Colleges chatbot would handle FERPA and student privacy: explain clearly that this workspace showcase runs on Gemini Flash over strictly non-PII program/catalog/milestone metadata, while a production Seattle Colleges deployment runs inside Seattle Colleges\' own Azure tenant (Azure OpenAI / private endpoint + Entra ID SSO) with zero student PII stored on CloudBaud servers.',
+    '- When asked how a student-facing Seattle Colleges chatbot would handle FERPA and student privacy: explain clearly that this workspace showcase runs on Gemini Flash over strictly non-PII program/catalog metadata, while a production Seattle Colleges deployment runs inside Seattle Colleges\' own Azure tenant (Azure OpenAI / private endpoint + Entra ID SSO) with zero student PII stored on external platform servers.',
     '- Format replies cleanly with concise Markdown headings, bullet lists, and bold labels where helpful.',
     '- Whenever citing facts from `seattlecolleges.edu`, `ce.seattlecentral.edu`, or `seattle-technical.com` entries that include an `https://` URL, include clickable inline Markdown links (`[Source Title](https://...)`).',
     '- Ground factual claims in the live workspace data and retrieved knowledge base below. Never invent prices, dates, statutes, URLs, or commitments that are not present in the context; if something is missing, say what is not yet recorded in the knowledge base.',
@@ -557,9 +595,11 @@ function buildScAdvisorSystemPrompt({
 }
 
 function buildReadOnlyAssistantSystemPrompt({ botName, appSlug, contextLabel }) {
+  const safeContextLabel = sanitizeContextText(contextLabel);
   return [
     `You are "${botName}", a helpful, concise workspace assistant for ${appSlug}.`,
-    contextLabel ? `Active screen/workspace: ${contextLabel}` : '',
+    safeContextLabel ? `Active screen/workspace: ${safeContextLabel}` : '',
+    CHATBOT_CONTRACT_CONFIDENTIALITY_RULE,
     'Answer clearly and concisely using Markdown when helpful.',
     'You are in read-only advisory mode for this user session and cannot edit screens, navigation menus, or settings.',
   ]
@@ -777,6 +817,7 @@ export async function handleAiChatRequest({
               ...(welcomeMessage ? { welcomeMessage } : {}),
               ...(quickPrompts ? { quickPrompts } : {}),
               kbStats,
+              authoritySpoke: kbStats?.authoritySpoke || (isScAdvisorWorkspace ? SEATEC_APP_SLUG : appSlug),
             }
           : {}),
       },
@@ -796,19 +837,63 @@ export async function handleAiChatRequest({
         body: { ok: false, error: 'Uploading documents to the Knowledge Base is disabled during View As preview.' },
       };
     }
+    const targetWs = workspaceSlug || 'sc-cont-education';
+    const isScTarget = SC_ADVISOR_WORKSPACES.has(targetWs);
+    if (isScTarget) {
+      if (!cfg?.seatecApiUrl || !cfg?.seatecCorpusToken) {
+        return {
+          status: 503,
+          body: { ok: false, error: 'SeaTec Corpus API (SEATEC_API_URL / SEATEC_CORPUS_API_TOKEN) is not configured.' },
+        };
+      }
+      const rawTitle = String(body?.title || body?.fileName || '').trim().slice(0, 160);
+      const rawContent = String(body?.content || '').replaceAll('\u0000', '').trim();
+      if (containsRestrictedContractInfo(`${rawTitle}\n${rawContent}`)) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            error: 'Confidential commercial contract or vendor agreement documents cannot be added to the chatbot Knowledge Base.',
+          },
+        };
+      }
+      const apiRes = await fetch(`${cfg.seatecApiUrl}/api/ce-corpus`, {
+        method: 'POST',
+        headers: seatecCorpusHeaders(cfg, auth.email || 'user'),
+        body: JSON.stringify({
+          action: 'ingest_doc',
+          workspaceSlug: targetWs,
+          title: rawTitle,
+          content: rawContent,
+          fileName: String(body?.fileName || '').trim().slice(0, 160),
+          sourceUrl: String(body?.sourceUrl || '').trim(),
+          audience: String(body?.audience || 'staff_leadership').trim().toLowerCase(),
+          category: String(body?.category || 'uploaded_doc').trim().slice(0, 60) || 'uploaded_doc',
+        }),
+      });
+      const apiJson = await apiRes.json().catch(() => ({ ok: false, error: `SeaTec Corpus API error (HTTP ${apiRes.status})` }));
+      return { status: apiRes.status, body: apiJson };
+    }
     if (!cfg?.spokeUrl || !cfg?.spokeKey) {
       return {
         status: 503,
         body: { ok: false, error: 'Spoke database is not configured for Knowledge Base ingestion.' },
       };
     }
+    const corpus = {
+      spokeUrl: cfg.spokeUrl,
+      spokeKey: cfg.spokeKey,
+      targetAppSlug: appSlug,
+      authoritySpoke: appSlug,
+      isSeatecSor: false,
+    };
     const rawTitle = String(body?.title || body?.fileName || '').trim().slice(0, 160);
     const rawContent = String(body?.content || '').replaceAll('\u0000', '').trim();
     const rawFileName = String(body?.fileName || '').trim().slice(0, 160);
     const rawSourceUrl = String(body?.sourceUrl || '').trim();
     const safeSourceUrl = /^https:\/\//i.test(rawSourceUrl) ? rawSourceUrl.slice(0, 500) : '';
     const rawAudience = String(body?.audience || 'staff_leadership').trim().toLowerCase();
-    const ALLOWED_INGEST_AUDIENCES = new Set(['public_student', 'staff_leadership', 'internal_c6951']);
+    const ALLOWED_INGEST_AUDIENCES = new Set(['public_student', 'staff_leadership']);
     const audience = ALLOWED_INGEST_AUDIENCES.has(rawAudience) ? rawAudience : 'staff_leadership';
     const category = String(body?.category || 'uploaded_doc').trim().slice(0, 60) || 'uploaded_doc';
 
@@ -820,6 +905,15 @@ export async function handleAiChatRequest({
     }
     if (rawContent.length > 120000) {
       return { status: 400, body: { ok: false, error: 'Document text exceeds the 120,000-character limit.' } };
+    }
+    if (containsRestrictedContractInfo(`${rawTitle}\n${rawContent}`)) {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: 'Confidential commercial contract or vendor agreement documents cannot be added to the chatbot Knowledge Base.',
+        },
+      };
     }
 
     const CHUNK_SIZE = 2400;
@@ -848,7 +942,6 @@ export async function handleAiChatRequest({
       7
     ).toString(36);
     const nowIso = new Date().toISOString();
-    const targetWs = workspaceSlug || 'sc-cont-education';
     const slugPrefix = isScAdvisorWorkspace ? 'advisor-doc-sc-upload' : 'advisor-doc-upload';
 
     const entityRows = chunks.map((chunkText, idx) => {
@@ -867,7 +960,7 @@ export async function handleAiChatRequest({
       const slug = `${slugPrefix}-${docSlugBase}-${shortHash}${partSuffix}`;
       const chunkTitle = chunks.length > 1 ? `${rawTitle} (Part ${idx + 1}/${chunks.length})` : rawTitle;
       return {
-        app_slug: appSlug,
+        app_slug: corpus.targetAppSlug,
         entity_type: ADVISOR_DOC_ENTITY_TYPE,
         slug,
         name: chunkTitle,
@@ -884,6 +977,8 @@ export async function handleAiChatRequest({
           embedding_status: 'pending',
           embedding_dim: 768,
           source_domain: 'user_upload',
+          authority_spoke: corpus.authoritySpoke,
+          sor_app_slug: corpus.targetAppSlug,
           ...(safeSourceUrl ? { source_url: safeSourceUrl } : {}),
           ...(rawFileName ? { file_name: rawFileName } : {}),
           workspace_slug: targetWs,
@@ -930,14 +1025,33 @@ export async function handleAiChatRequest({
       }
     }
 
-    const upsertRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?on_conflict=app_slug,entity_type,slug`, {
+    let upsertRes = await fetch(`${corpus.spokeUrl}/rest/v1/entities?on_conflict=app_slug,entity_type,slug`, {
       method: 'POST',
-      headers: {
-        ...spokeHeaders(cfg.spokeKey, true),
+      headers: spokeHeaders(corpus.spokeKey, {
         Prefer: 'resolution=merge-duplicates,return=representation',
-      },
+      }),
       body: JSON.stringify(entityRows),
     });
+    if (!upsertRes.ok && upsertRes.status === 400) {
+      const retryErr = await upsertRes.clone().text().catch(() => '');
+      if (/embedding/i.test(retryErr)) {
+        const rowsWithoutEmbedding = entityRows.map((row) => {
+          const rest = { ...row };
+          delete rest.embedding;
+          return {
+            ...rest,
+            data: { ...rest.data, embedding_status: 'pending' },
+          };
+        });
+        upsertRes = await fetch(`${corpus.spokeUrl}/rest/v1/entities?on_conflict=app_slug,entity_type,slug`, {
+          method: 'POST',
+          headers: spokeHeaders(corpus.spokeKey, {
+            Prefer: 'resolution=merge-duplicates,return=representation',
+          }),
+          body: JSON.stringify(rowsWithoutEmbedding),
+        });
+      }
+    }
     if (!upsertRes.ok) {
       const errText = await upsertRes.text().catch(() => '');
       return {
@@ -948,19 +1062,20 @@ export async function handleAiChatRequest({
     const savedRows = await upsertRes.json().catch(() => []);
     const firstId = savedRows?.[0]?.id || null;
 
-    await fetch(`${cfg.spokeUrl}/rest/v1/events`, {
+    await fetch(`${corpus.spokeUrl}/rest/v1/events`, {
       method: 'POST',
-      headers: { ...spokeHeaders(cfg.spokeKey, true), Prefer: 'return=minimal' },
+      headers: spokeHeaders(corpus.spokeKey, { Prefer: 'return=minimal' }),
       body: JSON.stringify({
-        app_slug: appSlug,
+        app_slug: corpus.targetAppSlug,
         ...(firstId ? { entity_id: firstId } : {}),
         entity_type: ADVISOR_DOC_ENTITY_TYPE,
         entity_slug: entityRows[0].slug,
         event_type: 'advisor_kb.doc_ingested',
         actor: auth.email || 'user',
         payload: {
-          operation_key: `${appSlug}:${targetWs}:advisor_doc:${docSlugBase}-${shortHash}`,
+          operation_key: `${corpus.targetAppSlug}:${targetWs}:advisor_doc:${docSlugBase}-${shortHash}`,
           workspace_slug: targetWs,
+          authority_spoke: corpus.authoritySpoke,
           title: rawTitle,
           file_name: rawFileName || null,
           audience,
@@ -983,6 +1098,7 @@ export async function handleAiChatRequest({
         embeddedCount,
         embeddingModel: embeddingModelUsed || null,
         publishStage: 'dev_test',
+        authoritySpoke: corpus.authoritySpoke,
         kbStats: refreshedKb.stats,
       },
     };
@@ -991,14 +1107,46 @@ export async function handleAiChatRequest({
   // Promote a document's chunks from dev_test -> published (zero data cloning).
   if (body?.action === 'publish_doc') {
     const targetWs = String(workspaceSlug || body?.workspaceSlug || 'sc-cont-education').trim();
+    const isScTarget = SC_ADVISOR_WORKSPACES.has(targetWs.toLowerCase());
     const targetBaseTitle = String(body?.baseTitle || body?.title || '').trim();
     if (!targetBaseTitle) {
       return { status: 400, body: { ok: false, error: 'baseTitle is required to publish a document.' } };
     }
+    if (isScTarget) {
+      if (!cfg?.seatecApiUrl || !cfg?.seatecCorpusToken) {
+        return {
+          status: 503,
+          body: { ok: false, error: 'SeaTec Corpus API (SEATEC_API_URL / SEATEC_CORPUS_API_TOKEN) is not configured.' },
+        };
+      }
+      const apiRes = await fetch(`${cfg.seatecApiUrl}/api/ce-corpus`, {
+        method: 'POST',
+        headers: seatecCorpusHeaders(cfg, auth.email || 'user'),
+        body: JSON.stringify({
+          action: 'publish_doc',
+          workspaceSlug: targetWs,
+          baseTitle: targetBaseTitle,
+        }),
+      });
+      const apiJson = await apiRes.json().catch(() => ({ ok: false, error: `SeaTec Corpus API error (HTTP ${apiRes.status})` }));
+      return { status: apiRes.status, body: apiJson };
+    }
+    if (!cfg?.spokeUrl || !cfg?.spokeKey) {
+      return {
+        status: 503,
+        body: { ok: false, error: 'Spoke database is not configured for Knowledge Base publishing.' },
+      };
+    }
+    const corpus = {
+      spokeUrl: cfg.spokeUrl,
+      spokeKey: cfg.spokeKey,
+      targetAppSlug: appSlug,
+      authoritySpoke: appSlug,
+    };
     const listUrl =
-      `${cfg.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(appSlug)}` +
+      `${corpus.spokeUrl}/rest/v1/entities?app_slug=eq.${encodeURIComponent(corpus.targetAppSlug)}` +
       `&entity_type=eq.${encodeURIComponent(ADVISOR_DOC_ENTITY_TYPE)}&is_active=eq.true&select=id,slug,name,data&limit=200`;
-    const listRes = await fetch(listUrl, { headers: spokeHeaders(cfg.spokeKey, false) });
+    const listRes = await fetch(listUrl, { headers: spokeHeaders(corpus.spokeKey) });
     if (!listRes.ok) {
       return { status: 502, body: { ok: false, error: 'Failed to load advisor_doc rows for publish.' } };
     }
@@ -1026,28 +1174,31 @@ export async function handleAiChatRequest({
         publish_stage: 'published',
         published_at: publishedAt,
         published_by: actor,
+        authority_spoke: corpus.authoritySpoke,
+        sor_app_slug: corpus.targetAppSlug,
       };
-      const patchRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(row.id)}`, {
+      const patchRes = await fetch(`${corpus.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(row.id)}`, {
         method: 'PATCH',
-        headers: { ...spokeHeaders(cfg.spokeKey, true), Prefer: 'return=representation' },
+        headers: spokeHeaders(corpus.spokeKey, { Prefer: 'return=representation' }),
         body: JSON.stringify({ data: nextData }),
       });
       if (patchRes.ok) updatedRows.push(row.slug);
     }
 
-    await fetch(`${cfg.spokeUrl}/rest/v1/events`, {
+    await fetch(`${corpus.spokeUrl}/rest/v1/events`, {
       method: 'POST',
-      headers: { ...spokeHeaders(cfg.spokeKey, true), Prefer: 'return=minimal' },
+      headers: spokeHeaders(corpus.spokeKey, { Prefer: 'return=minimal' }),
       body: JSON.stringify({
-        app_slug: appSlug,
+        app_slug: corpus.targetAppSlug,
         entity_id: matchingRows[0].id,
         entity_type: ADVISOR_DOC_ENTITY_TYPE,
         entity_slug: matchingRows[0].slug,
         event_type: 'advisor_kb.doc_published',
         actor,
         payload: {
-          operation_key: `${appSlug}:${targetWs}:publish:${matchTitleLower}:${publishedAt.slice(0, 10)}`,
+          operation_key: `${corpus.targetAppSlug}:${targetWs}:publish:${matchTitleLower}:${publishedAt.slice(0, 10)}`,
           workspace_slug: targetWs,
+          authority_spoke: corpus.authoritySpoke,
           base_title: targetBaseTitle,
           chunks_published: updatedRows.length,
           published_at: publishedAt,
@@ -1063,12 +1214,14 @@ export async function handleAiChatRequest({
         chunksPublished: updatedRows.length,
         publishedAt,
         publishedBy: actor,
-        authoritySpoke: 'seattle-technical',
+        authoritySpoke: corpus.authoritySpoke,
       },
     };
   }
 
   const contextLabel = typeof body?.contextLabel === 'string' ? body.contextLabel.trim() : '';
+  const safeContextLabel = sanitizeContextText(contextLabel);
+  const safeWorkspaceName = sanitizeContextText(wsMeta?.name || workspaceSlug);
   const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
   const messages = rawMessages
     .filter((m) => m && typeof m.content === 'string' && m.content.trim())
@@ -1079,6 +1232,25 @@ export async function handleAiChatRequest({
 
   if (messages.length === 0) {
     return { status: 400, body: { ok: false, error: 'At least one chat message is required.' } };
+  }
+
+  // Unconditional pre-LLM guardrail: nobody may retrieve or discuss commercial contract details via the chatbot.
+  const latestUserTurn =
+    [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+  if (isContractQuery(latestUserTurn, { isScWorkspace: isScAdvisorWorkspace })) {
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        botName,
+        model: geminiModel,
+        provider: geminiKey ? 'gemini' : config.providers.defaultProvider || 'ollama_local',
+        reply: CONTRACT_REFUSAL_REPLY,
+        appliedMutations: [],
+        toolsSupported: false,
+        ...(isScAdvisorWorkspace ? { sources: [], kbMatches: { qa: 0, docs: 0 } } : {}),
+      },
+    };
   }
 
   // Strict Read-Only Guard: SC Advisor workspace & non-admin callers NEVER get screen-mutation tools.
@@ -1115,7 +1287,12 @@ export async function handleAiChatRequest({
           maxDocs: 6,
           maxChars: 10500,
         });
-        retrievedSources = retrieved.sources;
+        retrievedSources = retrieved.sources.filter(
+          (s) =>
+            !containsRestrictedContractInfo(
+              `${s?.title || ''} ${s?.category || ''} ${s?.sourceDomain || ''} ${s?.sourceUrl || ''}`
+            )
+        );
         kbMatches = {
           qa: retrieved.matchedQa.length,
           docs: retrieved.matchedDocs.length,
@@ -1124,7 +1301,7 @@ export async function handleAiChatRequest({
         systemInstruction = buildScAdvisorSystemPrompt({
           botName,
           callerEmail: auth.email,
-          contextLabel: contextLabel || wsMeta?.name || 'SC Cont Education',
+          contextLabel: safeContextLabel || safeWorkspaceName || 'SC Cont Education',
           scContext,
           kbContext: retrieved.contextBlock,
           audienceMode,
@@ -1145,12 +1322,17 @@ export async function handleAiChatRequest({
             query: retrievalQuery,
             qaRows: kb.qaRows,
             docRows: kb.docRows,
-            allowedAudiences: new Set(['public_student', 'staff_leadership', 'internal_c6951', 'workspace']),
+            allowedAudiences: new Set(['public_student', 'staff_leadership', 'workspace']),
             maxQa: 4,
             maxDocs: 6,
             maxChars: 11000,
           });
-          retrievedSources = retrieved.sources;
+          retrievedSources = retrieved.sources.filter(
+            (s) =>
+              !containsRestrictedContractInfo(
+                `${s?.title || ''} ${s?.category || ''} ${s?.sourceDomain || ''} ${s?.sourceUrl || ''}`
+              )
+          );
           kbMatches = {
             qa: retrieved.matchedQa.length,
             docs: retrieved.matchedDocs.length,
@@ -1158,9 +1340,9 @@ export async function handleAiChatRequest({
 
           systemInstruction = buildGenericWorkspaceAdvisorSystemPrompt({
             botName,
-            workspaceName: wsMeta?.name || workspaceSlug,
+            workspaceName: safeWorkspaceName || workspaceSlug,
             callerEmail: auth.email,
-            contextLabel: contextLabel || wsMeta?.name || workspaceSlug,
+            contextLabel: safeContextLabel || safeWorkspaceName || workspaceSlug,
             workspaceContext: wsCtx,
             kbContext: retrieved.contextBlock,
           });
@@ -1168,14 +1350,14 @@ export async function handleAiChatRequest({
           systemInstruction = buildReadOnlyAssistantSystemPrompt({
             botName,
             appSlug,
-            contextLabel: contextLabel || wsMeta?.name || workspaceSlug,
+            contextLabel: safeContextLabel || safeWorkspaceName || workspaceSlug,
           });
         }
       } else {
         systemInstruction = buildReadOnlyAssistantSystemPrompt({
           botName,
           appSlug,
-          contextLabel: contextLabel || wsMeta?.name || workspaceSlug,
+          contextLabel: safeContextLabel || safeWorkspaceName || workspaceSlug,
         });
       }
 
@@ -1188,6 +1370,13 @@ export async function handleAiChatRequest({
         maxOutputTokens: 1400,
       });
 
+      let safeReply = geminiRes.reply;
+      if (containsRestrictedContractInfo(safeReply)) {
+        safeReply = CONTRACT_REFUSAL_REPLY;
+        retrievedSources = [];
+        kbMatches = { qa: 0, docs: 0 };
+      }
+
       return {
         status: 200,
         body: {
@@ -1195,7 +1384,7 @@ export async function handleAiChatRequest({
           botName,
           model: geminiRes.model,
           provider: 'gemini',
-          reply: geminiRes.reply,
+          reply: safeReply,
           appliedMutations: [],
           toolsSupported: false,
           ...(isScAdvisorWorkspace || retrievedSources.length > 0 || kbMatches.qa > 0 || kbMatches.docs > 0
@@ -1229,10 +1418,11 @@ export async function handleAiChatRequest({
   const systemText = [
     identityLine,
     systemBase,
+    CHATBOT_CONTRACT_CONFIDENTIALITY_RULE,
     '',
     SCREEN_COPILOT_SYSTEM_INSTRUCTIONS,
     `Active app: ${appSlug}`,
-    contextLabel ? `Active screen/workspace: ${contextLabel}` : '',
+    safeContextLabel ? `Active screen/workspace: ${safeContextLabel}` : '',
   ]
     .filter(Boolean)
     .join('\n');
@@ -1248,7 +1438,7 @@ export async function handleAiChatRequest({
     spokeKey: cfg.spokeKey,
     actorEmail: auth.email,
     botName,
-    contextLabel,
+    contextLabel: safeContextLabel,
   };
 
   try {
@@ -1257,6 +1447,9 @@ export async function handleAiChatRequest({
       numCtx: 8192,
       maxSteps: 5,
     });
+    const safeCopilotReply = containsRestrictedContractInfo(loopResult.reply)
+      ? CONTRACT_REFUSAL_REPLY
+      : String(loopResult.reply);
 
     return {
       status: 200,
@@ -1265,7 +1458,7 @@ export async function handleAiChatRequest({
         botName: copilotCtx.botName || botName,
         model: String(loopResult.model || runtime.model),
         provider: runtime.provider,
-        reply: String(loopResult.reply),
+        reply: safeCopilotReply,
         appliedMutations: loopResult.appliedMutations,
         toolsSupported: loopResult.toolsSupported,
       },

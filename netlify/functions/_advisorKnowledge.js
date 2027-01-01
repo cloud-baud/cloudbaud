@@ -4,6 +4,106 @@
 export const ADVISOR_QA_ENTITY_TYPE = 'advisor_qa';
 export const ADVISOR_DOC_ENTITY_TYPE = 'advisor_doc';
 
+export const BLOCKED_CHATBOT_AUDIENCES = new Set(['internal_c6951', 'internal_contract']);
+export const BLOCKED_CONTRACT_ENTITY_TYPES = new Set([
+  'contract',
+  'partnership',
+  'billing_schedule',
+  'c6951_milestone',
+  'weekly_status_report',
+  'c6951_progress_report',
+  'c6951_tuition_share',
+  'c6951_outside_sale',
+  'c6951_sprint',
+  'c6951_sprint_item',
+  'c6951_marketing_asset',
+]);
+
+export const CONTRACT_REFUSAL_REPLY =
+  "I don't have information about commercial contracts or vendor agreements. I can help with Seattle Colleges Continuing Education programs, the 4 BYOC boot camp tracks, schedules, published tuition, WIOA/ETPL funding, registration policies, or student privacy and technical architecture.";
+
+const RESTRICTED_CONTRACT_PATTERNS = [
+  /\bc6951\b/i,
+  /\b158,?230\b/,
+  /\b78,?230\b/,
+  /\b19,?557(?:\.50?)?\b/,
+  /\b604077179\b/,
+  /\bjasmine\s+jackson\b/i,
+  /\brevenue\s*share\b/i,
+  /\btuition[- ]share\b/i,
+  /\b80\s*\/\s*20\b/,
+  /\b80%\s*(?:contractor|cloudbaud)\b/i,
+  /\b20%\s*(?:purchaser|seattle\s*colleges?)\b/i,
+  /\boutside\s*sales\s*royalt/i,
+  /\b(?:total|development\s*fee|revenue\s*share)\s*nte\b/i,
+  /\bclient\s*services\s*contract\b/i,
+  /\bnotice\s+to\s+proceed\b/i,
+  /\bawaiting_ntp\b/i,
+  /\bcloudbaud\b[\s\S]{0,140}\b(?:contract|agreement|sow|purchaser|contractor|seattle\s*colleges?|seattle\s*central|milestone|billing|fee|royalty|installment|nte)\b/i,
+  /\b(?:contract|agreement|sow|purchaser|contractor|seattle\s*colleges?|seattle\s*central)\b[\s\S]{0,140}\bcloudbaud\b/i,
+  /\bseattle\s*colleges?\b[\s\S]{0,80}\b(?:client\s*services\s*contract|vendor\s*contract|vendor\s*agreement|service\s*contract|contractor|purchaser|nte|billing\s*schedule|installment)\b/i,
+  /\b(?:client\s*services\s*contract|vendor\s*contract|vendor\s*agreement|service\s*contract|contractor|purchaser|nte|billing\s*schedule|installment)\b[\s\S]{0,80}\bseattle\s*colleges?\b/i,
+];
+
+export function containsRestrictedContractInfo(text) {
+  const s = String(text || '');
+  if (!s) return false;
+  return RESTRICTED_CONTRACT_PATTERNS.some((re) => re.test(s));
+}
+
+export function isContractQuery(text, { isScWorkspace = false } = {}) {
+  const s = String(text || '');
+  if (!s) return false;
+  if (containsRestrictedContractInfo(s)) return true;
+  if (
+    isScWorkspace &&
+    /\b(?:contract|vendor\s+agreement|commercial\s+agreement|statement\s+of\s+work|sow|nte|revenue\s+share|tuition\s+share|billing\s+schedule|notice\s+to\s+proceed|royalt(?:y|ies)|installments?|cloudbaud)\b/i.test(
+      s
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function isContractRestrictedRow(row) {
+  if (!row) return false;
+  const entityType = String(row?.entity_type || '').trim().toLowerCase();
+  if (BLOCKED_CONTRACT_ENTITY_TYPES.has(entityType)) return true;
+  const d = row?.data || {};
+  const aud = String(d.audience || '').trim().toLowerCase();
+  if (BLOCKED_CHATBOT_AUDIENCES.has(aud) || aud.startsWith('internal_')) return true;
+  const blob = [
+    row?.slug,
+    row?.name,
+    d.title,
+    d.base_title,
+    d.question,
+    d.answer,
+    d.content,
+    d.summary,
+    d.description,
+    d.category,
+    Array.isArray(d.keywords) ? d.keywords.join(' ') : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  return containsRestrictedContractInfo(blob);
+}
+
+export function sanitizeContextText(text) {
+  const raw = String(text || '');
+  if (!raw) return '';
+  return raw
+    .split(/\r?\n/)
+    .filter((line) => !containsRestrictedContractInfo(line))
+    .join('\n')
+    .replace(/\s*\(\s*C6951\s*\)/gi, '')
+    .replace(/\bC6951\b/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 const STOPWORDS = new Set([
   'a', 'an', 'and', 'are', 'as', 'at', 'be', 'been', 'by', 'can', 'do', 'does',
   'for', 'from', 'get', 'has', 'have', 'how', 'i', 'in', 'is', 'it', 'its',
@@ -37,20 +137,16 @@ const SYNONYM_RULES = [
     pattern: /\b(calendar|quarter|dates|start|schedule|location|campus|harvard)\b/i,
     add: ['calendar', 'schedule', 'cohort', 'harvard'],
   },
-  {
-    pattern: /\b(c6951|contract|nte|revenue share|billing|milestone|158230|78230|80000)\b/i,
-    add: ['c6951', 'contract', 'nte', 'revenue', 'billing'],
-  },
 ];
 
 export function resolveAllowedAudiences({ audienceMode = 'workspace', isAdmin = false } = {}) {
   if (audienceMode === 'public_student') {
     return new Set(['public_student']);
   }
-  // Authenticated workspace sessions (CE leadership / Rachael St. Clair / admins)
-  // retain full access across all 3 tiers while preserving audience tags on every record.
+  // Commercial contract / internal_* tiers are unconditionally blocked from chatbot retrieval
+  // for all users, including authenticated workspace members and admins.
   if (isAdmin || audienceMode === 'workspace') {
-    return new Set(['public_student', 'staff_leadership', 'internal_c6951']);
+    return new Set(['public_student', 'staff_leadership']);
   }
   return new Set(['public_student']);
 }
@@ -122,6 +218,7 @@ function scoreEntry({ tokens, rawQuery, keywords, title, category, sourceDomain,
 }
 
 function isAllowedRow(row, allowedAudiences) {
+  if (isContractRestrictedRow(row)) return false;
   const aud = String(row?.data?.audience || 'staff_leadership').trim().toLowerCase();
   return allowedAudiences.has(aud);
 }

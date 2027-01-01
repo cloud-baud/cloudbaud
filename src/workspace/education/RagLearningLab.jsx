@@ -321,7 +321,10 @@ export default function RagLearningLab({
   const loadWorkspaceDocs = useCallback(async () => {
     setLoadingDocs(true);
     try {
-      const rows = await listSpokeEntities('advisor_doc', { limit: 120 });
+      const rows = await listSpokeEntities('advisor_doc', {
+        filters: { workspace_slug: workspaceSlug },
+        limit: 120,
+      });
       if (Array.isArray(rows) && rows.length > 0) {
         const grouped = new Map();
         for (const row of rows) {

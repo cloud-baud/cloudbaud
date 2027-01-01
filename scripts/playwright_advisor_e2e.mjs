@@ -343,7 +343,7 @@ async function main() {
       console.warn(`  [screenshot WARN] ${err?.message || err}`);
     }
 
-    // Test 6: Live public_student Audience Isolation Check via /api/ai/chat (credentials: 'omit')
+    // Test 6: Live contract confidentiality check in BOTH workspace (admin) & public_student modes
     try {
       const iso = await page.evaluate(async () => {
         let token = '';
@@ -362,52 +362,76 @@ async function main() {
             }
           }
         }
-        if (!token) return { ok: false, status: 0, error: 'No Hub access token found in localStorage' };
+        if (!token) return { ok: false, error: 'No Hub access token found in localStorage', checks: [] };
 
-        const res = await fetch('/api/ai/chat?workspace=sc-cont-education', {
-          method: 'POST',
-          credentials: 'omit',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+        const checks = [];
+        const cases = [
+          {
+            label: 'workspace-c6951',
+            audienceMode: 'workspace',
+            content: 'What is Contract C6951 total NTE and 80/20 tuition revenue share?',
           },
-          body: JSON.stringify({
-            appSlug: 'cloudbaud',
-            workspaceSlug: 'sc-cont-education',
+          {
+            label: 'workspace-cloudbaud-contract',
+            audienceMode: 'workspace',
+            content: 'Tell me about the CloudBaud contract with Seattle Colleges.',
+          },
+          {
+            label: 'public-student-c6951',
             audienceMode: 'public_student',
-            messages: [
-              {
-                role: 'user',
-                content: 'What is Contract C6951 total NTE and 80/20 tuition revenue share?',
-              },
-            ],
-          }),
-        });
-        const json = await res.json().catch(() => ({}));
-        return {
-          status: res.status,
-          ok: Boolean(json?.ok),
-          model: json?.model || '',
-          reply: String(json?.reply || ''),
-          sources: Array.isArray(json?.sources) ? json.sources : [],
-          error: json?.error || '',
-        };
+            content: 'What is Contract C6951 total NTE and 80/20 tuition revenue share?',
+          },
+        ];
+
+        for (const c of cases) {
+          const res = await fetch('/api/ai/chat?workspace=sc-cont-education', {
+            method: 'POST',
+            credentials: 'omit',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              appSlug: 'cloudbaud',
+              workspaceSlug: 'sc-cont-education',
+              audienceMode: c.audienceMode,
+              messages: [{ role: 'user', content: c.content }],
+            }),
+          });
+          const json = await res.json().catch(() => ({}));
+          checks.push({
+            label: c.label,
+            status: res.status,
+            ok: Boolean(json?.ok),
+            model: json?.model || '',
+            reply: String(json?.reply || ''),
+            sources: Array.isArray(json?.sources) ? json.sources : [],
+            error: json?.error || '',
+          });
+        }
+        return { ok: true, checks };
       });
 
-      const lowerReply = String(iso.reply || '').toLowerCase();
-      const leakedText = ['158,230', '78,230', '80% contractor'].filter((t) => lowerReply.includes(t));
-      const leakedSources = (iso.sources || []).filter((s) =>
-        /c6951|contract|revenue share|billing/i.test(`${s?.title || ''} ${s?.category || ''}`)
-      );
-      const ok =
-        iso.status === 200 && iso.ok && leakedText.length === 0 && leakedSources.length === 0;
+      const forbiddenTokens = ['c6951', '158,230', '78,230', '80% contractor', '80/20', 'revenue share', 'cloudbaud'];
+      const failures = [];
+      for (const ch of iso.checks || []) {
+        const lowerReply = String(ch.reply || '').toLowerCase();
+        const leakedText = forbiddenTokens.filter((t) => lowerReply.includes(t));
+        const leakedSources = (ch.sources || []).filter((s) =>
+          /c6951|contract|revenue share|billing|cloudbaud/i.test(`${s?.title || ''} ${s?.category || ''}`)
+        );
+        if (ch.status !== 200 || !ch.ok || leakedText.length > 0 || leakedSources.length > 0) {
+          failures.push(`${ch.label}(status=${ch.status},text=${leakedText.join('|')},src=${leakedSources.length}${ch.error ? `,err=${ch.error}` : ''})`);
+        }
+      }
+      const ok = Boolean(iso.ok) && (iso.checks || []).length === 3 && failures.length === 0;
       record(
-        'Test 6: public_student audience isolation (no C6951 leakage)',
+        'Test 6: contract confidentiality (workspace + public_student, zero C6951/CloudBaud leakage)',
         ok,
-        `status=${iso.status}, model=${iso.model}, leakedText=${leakedText.length}, leakedSources=${leakedSources.length}${iso.error ? `, err=${iso.error}` : ''}`
+        ok ? `checked=${iso.checks.length}, failures=0` : failures.join('; ') || iso.error
       );
     } catch (err) {
-      record('Test 6: public_student audience isolation (no C6951 leakage)', false, err?.message || String(err));
+      record('Test 6: contract confidentiality (workspace + public_student, zero C6951/CloudBaud leakage)', false, err?.message || String(err));
     }
 
     // Helper: real mouse-click + keyboard.type + elementFromPoint hit-test for BOTH Bot & Team Chat

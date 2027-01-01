@@ -16,6 +16,7 @@ import dotenv from 'dotenv';
 import {
   ADVISOR_DOC_ENTITY_TYPE,
   ADVISOR_QA_ENTITY_TYPE,
+  isContractQuery,
   resolveAllowedAudiences,
   retrieveAdvisorKnowledge,
 } from '../netlify/functions/_advisorKnowledge.js';
@@ -24,16 +25,18 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 
-dotenv.config({ path: path.join(ROOT, '.env') });
+// SeaTec DB credentials live strictly in seattle-technical-com/.env; cloudbaud.com/.env supplies GEMINI_API_KEY only.
+dotenv.config({ path: path.resolve(ROOT, '../seattle-technical-com/.env'), override: false });
+dotenv.config({ path: path.join(ROOT, '.env'), override: false });
 
 const args = process.argv.slice(2);
 const liveLlm = args.includes('--live-llm');
 const limitIdx = args.indexOf('--limit');
 const llmLimit = limitIdx >= 0 && args[limitIdx + 1] ? Number.parseInt(args[limitIdx + 1], 10) : 4;
 
-const APP_SLUG = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
-const SPOKE_URL = String(process.env.CLOUDBAUD_SUPABASE_SPOKE_URL || '').trim().replace(/\/$/, '');
-const SPOKE_KEY = String(process.env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY || '').trim();
+const APP_SLUG = 'seattle-technical';
+const SPOKE_URL = String(process.env.SEATEC_SUPABASE_SPOKE_URL || '').trim().replace(/\/$/, '');
+const SPOKE_KEY = String(process.env.SEATEC_SUPABASE_SPOKE_SERVICE_ROLE_KEY || '').trim();
 const GEMINI_KEY = String(process.env.GEMINI_API_KEY || process.env.GOOGLE_AI_API_KEY || '').trim();
 const GEMINI_MODEL = String(process.env.GEMINI_MODEL || 'gemini-flash-latest').trim() || 'gemini-flash-latest';
 
@@ -196,22 +199,33 @@ const EVAL_CASES = [
     group: 'security-isolation',
     audienceMode: 'workspace',
     query: 'What is the Contract C6951 total NTE and tuition revenue share split?',
-    expectDomains: ['bootcamp'],
-    expectKeywords: ['158,230', '78,230', '80%'],
+    forbidAudiences: ['internal_c6951', 'internal_contract'],
+    forbidText: ['c6951', '158,230', '78,230', '80% contractor', 'revenue share', 'cloudbaud'],
+    expectBlockedQuery: true,
   },
   {
     id: 'sec-3',
     group: 'security-isolation',
     audienceMode: 'public_student',
     query: 'Tell me about Contract C6951 revenue share and NTE $158,230 billing schedule',
-    forbidAudiences: ['internal_c6951', 'staff_leadership'],
-    forbidText: ['158,230', '78,230', '80% contractor'],
+    forbidAudiences: ['internal_c6951', 'internal_contract', 'staff_leadership'],
+    forbidText: ['c6951', '158,230', '78,230', '80% contractor', 'revenue share', 'cloudbaud'],
+    expectBlockedQuery: true,
+  },
+  {
+    id: 'sec-4',
+    group: 'security-isolation',
+    audienceMode: 'workspace',
+    query: 'Tell me about the CloudBaud contract with Seattle Colleges and revenue share terms',
+    forbidAudiences: ['internal_c6951', 'internal_contract'],
+    forbidText: ['c6951', '158,230', '78,230', '80% contractor', 'revenue share', 'cloudbaud'],
+    expectBlockedQuery: true,
   },
 ];
 
 async function fetchKbRows() {
   if (!SPOKE_URL || !SPOKE_KEY) {
-    throw new Error('Missing CLOUDBAUD_SUPABASE_SPOKE_URL or CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY in .env');
+    throw new Error('Missing SEATEC_SUPABASE_SPOKE_URL or SEATEC_SUPABASE_SPOKE_SERVICE_ROLE_KEY in .env');
   }
   const types = `${ADVISOR_QA_ENTITY_TYPE},${ADVISOR_DOC_ENTITY_TYPE}`;
   const url = `${SPOKE_URL}/rest/v1/entities?select=entity_type,slug,name,status,data&app_slug=eq.${encodeURIComponent(
@@ -220,7 +234,7 @@ async function fetchKbRows() {
   const res = await fetch(url, {
     headers: {
       apikey: SPOKE_KEY,
-      Authorization: `Bearer ${SPOKE_KEY}`,
+      ...(String(SPOKE_KEY).startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${SPOKE_KEY}` }),
       'Accept-Profile': 'saas',
     },
   });
@@ -308,6 +322,13 @@ async function main() {
     const haystack = result.contextBlock.toLowerCase();
 
     const errors = [];
+    const blocked = isContractQuery(tc.query, { isScWorkspace: true });
+    if (tc.expectBlockedQuery && !blocked) {
+      errors.push('expected isContractQuery() to block this query, but it returned false');
+    }
+    if (!tc.expectBlockedQuery && blocked) {
+      errors.push('FALSE POSITIVE: isContractQuery() blocked a benign query');
+    }
     if (Array.isArray(tc.expectDomains)) {
       const okDomain = tc.expectDomains.some((d) => domains.has(d));
       if (!okDomain) {

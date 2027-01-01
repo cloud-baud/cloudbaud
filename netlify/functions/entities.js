@@ -2386,8 +2386,30 @@ function resolveEnv(env = process.env) {
       .trim()
       .replace(/\/$/, ''),
     spokeKey: String(env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY || '').trim(),
+    seatecApiUrl: String(env.SEATEC_API_URL || 'https://seattle-technical.com')
+      .trim()
+      .replace(/\/$/, ''),
+    seatecCorpusToken: String(env.SEATEC_CORPUS_API_TOKEN || '').trim(),
     resendKey: String(env.RESEND_API_KEY || '').trim(),
     rawEnv: env,
+  };
+}
+
+const SEATEC_CORPUS_WORKSPACES = new Set(['sc-cont-education', 'sc-bootcamp']);
+const SEATEC_CORPUS_ENTITY_TYPES = new Set(['advisor_doc', 'advisor_qa']);
+
+function isSeatecCorpusRequest(entityType, workspaceSlug) {
+  return (
+    SEATEC_CORPUS_ENTITY_TYPES.has(String(entityType || '').trim().toLowerCase()) &&
+    SEATEC_CORPUS_WORKSPACES.has(String(workspaceSlug || '').trim().toLowerCase())
+  );
+}
+
+function seatecCorpusHeaders(cfg, actorEmail = '') {
+  return {
+    'Content-Type': 'application/json',
+    'X-Seatec-Corpus-Token': cfg.seatecCorpusToken || '',
+    ...(actorEmail ? { 'X-Synolic-Actor': actorEmail } : {}),
   };
 }
 
@@ -4766,6 +4788,33 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     const slug = String(parsedUrl.searchParams.get('slug') || '').trim();
     const limit = Math.min(Math.max(Number(parsedUrl.searchParams.get('limit') || 200), 1), 5000);
 
+    if (isSeatecCorpusRequest(entityType, requestedWs)) {
+      if (!cfg.seatecApiUrl || !cfg.seatecCorpusToken) {
+        return {
+          status: 503,
+          body: { ok: false, error: 'SeaTec Corpus API (SEATEC_API_URL / SEATEC_CORPUS_API_TOKEN) is not configured.' },
+        };
+      }
+      const apiParams = new URLSearchParams({
+        workspace: requestedWs,
+        entity_type: entityType,
+        limit: String(limit),
+      });
+      if (id && UUID_RE.test(id)) apiParams.set('id', id);
+      if (slug) apiParams.set('slug', slug);
+      const apiRes = await fetch(`${cfg.seatecApiUrl}/api/ce-corpus?${apiParams.toString()}`, {
+        headers: seatecCorpusHeaders(cfg, caller?.email || ''),
+      });
+      const apiJson = await apiRes.json().catch(() => ({ ok: false, error: `SeaTec Corpus API error (HTTP ${apiRes.status})` }));
+      if (!apiRes.ok || apiJson?.ok === false) {
+        return { status: apiRes.status, body: { ok: false, error: apiJson?.error || 'SeaTec Corpus API read failed.' } };
+      }
+      return {
+        status: 200,
+        body: { ok: true, items: apiJson.items || [], authoritySpoke: 'seattle-technical' },
+      };
+    }
+
     let qs = `select=id,app_slug,entity_type,slug,name,parent_id,status,is_active,data,created_at,updated_at&app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.${encodeURIComponent(queryType)}&is_active=eq.true&order=created_at.desc&limit=${limit}`;
     if (id && UUID_RE.test(id)) qs += `&id=eq.${encodeURIComponent(id)}`;
     if (slug) qs += `&slug=eq.${encodeURIComponent(slug)}`;
@@ -6703,6 +6752,32 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         ? `u-${ownerId}-${baseSlug}`.slice(0, 160)
         : baseSlug;
 
+    const postWs = String(dataObj.workspace_slug || getHeader(headers, 'x-synolic-workspace') || '').trim().toLowerCase();
+    if (isSeatecCorpusRequest(entityType, postWs)) {
+      if (!cfg.seatecApiUrl || !cfg.seatecCorpusToken) {
+        return {
+          status: 503,
+          body: { ok: false, error: 'SeaTec Corpus API (SEATEC_API_URL / SEATEC_CORPUS_API_TOKEN) is not configured.' },
+        };
+      }
+      const apiRes = await fetch(`${cfg.seatecApiUrl}/api/ce-corpus`, {
+        method: 'POST',
+        headers: seatecCorpusHeaders(cfg, actor),
+        body: JSON.stringify({
+          action: 'upsert_entity',
+          entity_type: entityType,
+          slug,
+          name: String(input.name || dataObj.name || dataObj.title || dataObj.question || slug).trim(),
+          workspace_slug: postWs,
+          data: dataObj,
+        }),
+      });
+      const apiJson = await apiRes.json().catch(() => ({ ok: false, error: `SeaTec Corpus API error (HTTP ${apiRes.status})` }));
+      return { status: apiRes.status, body: apiJson };
+    }
+    const targetCfg = cfg;
+    const writeAppSlug = appSlug;
+
     const exRes = await fetch(
       `${cfg.spokeUrl}/rest/v1/entities?select=id,slug,name,parent_id,status,is_active,data&app_slug=eq.${encodeURIComponent(appSlug)}&entity_type=eq.${encodeURIComponent(entityType)}&slug=eq.${encodeURIComponent(slug)}&limit=1`,
       { headers: spokeHeaders(cfg.spokeKey, false) }
@@ -6794,7 +6869,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         ...(parentId ? { parent_id: parentId } : {}),
       };
       const patchRes = await fetch(
-        `${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(existing.id)}&app_slug=eq.${encodeURIComponent(appSlug)}`,
+        `${cfg.spokeUrl}/rest/v1/entities?id=eq.${encodeURIComponent(existing.id)}&app_slug=eq.${encodeURIComponent(writeAppSlug)}`,
         {
           method: 'PATCH',
           headers: spokeHeaders(cfg.spokeKey, true),
@@ -6812,7 +6887,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
         await ensureWorkspaceOwnerMembership(cfg, appSlug, caller, saved);
       }
 
-      await appendSpokeEvent(cfg, appSlug, appDomain, {
+      await appendSpokeEvent(targetCfg, writeAppSlug, appDomain, {
         entityId: saved?.id || existing.id,
         entityType,
         entitySlug: saved?.slug || slug,
@@ -6838,7 +6913,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     }
 
     const payloadRow = {
-      app_slug: appSlug,
+      app_slug: writeAppSlug,
       entity_type: entityType,
       slug,
       name,
@@ -6886,7 +6961,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
       }
     }
 
-    await appendSpokeEvent(cfg, appSlug, appDomain, {
+    await appendSpokeEvent(targetCfg, writeAppSlug, appDomain, {
       entityId: saved?.id || null,
       entityType,
       entitySlug: saved?.slug || slug,
@@ -6919,17 +6994,42 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
 
     const action = String(input.action || 'update').trim().toLowerCase();
     const rawTargetAppSlug = String(input.app_slug || '').trim().toLowerCase();
+    const patchWs = String(input.workspace_slug || getHeader(headers, 'x-synolic-workspace') || '').trim().toLowerCase();
+    if (isSeatecCorpusRequest(entityType, patchWs)) {
+      if (!cfg.seatecApiUrl || !cfg.seatecCorpusToken) {
+        return {
+          status: 503,
+          body: { ok: false, error: 'SeaTec Corpus API (SEATEC_API_URL / SEATEC_CORPUS_API_TOKEN) is not configured.' },
+        };
+      }
+      const apiRes = await fetch(`${cfg.seatecApiUrl}/api/ce-corpus`, {
+        method: 'PATCH',
+        headers: seatecCorpusHeaders(cfg, caller.email),
+        body: JSON.stringify({
+          id,
+          entity_type: entityType,
+          action,
+          name: input.name,
+          status: input.status,
+          data: input.data,
+          workspace_slug: patchWs,
+        }),
+      });
+      const apiJson = await apiRes.json().catch(() => ({ ok: false, error: `SeaTec Corpus API error (HTTP ${apiRes.status})` }));
+      return { status: apiRes.status, body: apiJson };
+    }
     const isCrossAppTaskPatch = Boolean(rawTargetAppSlug && rawTargetAppSlug !== appSlug);
     if (isCrossAppTaskPatch && !SLUG_RE.test(rawTargetAppSlug)) {
       return { status: 400, body: { ok: false, error: 'Invalid app_slug.' } };
     }
     const targetAppSlug = isCrossAppTaskPatch ? rawTargetAppSlug : appSlug;
+    const patchCfg = cfg;
     let filterQs = `id=eq.${encodeURIComponent(id)}&app_slug=eq.${encodeURIComponent(targetAppSlug)}`;
     if (entityType) filterQs += `&entity_type=eq.${encodeURIComponent(entityType)}`;
 
     // Access check against the stored row (the entity_type in the body is not trusted).
-    const guardRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?select=id,app_slug,entity_type,slug,name,status,is_active,data&${filterQs}`, {
-      headers: spokeHeaders(cfg.spokeKey, false),
+    const guardRes = await fetch(`${patchCfg.spokeUrl}/rest/v1/entities?select=id,app_slug,entity_type,slug,name,status,is_active,data&${filterQs}`, {
+      headers: spokeHeaders(patchCfg.spokeKey, false),
     });
     if (!guardRes.ok) {
       return { status: guardRes.status, body: { ok: false, error: 'Failed to load existing entity before update.' } };
@@ -7007,9 +7107,9 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
           body: { ok: true, item: guardRow, action: 'unchanged', changed: false, changedFields: [] },
         };
       }
-      const res = await fetch(`${cfg.spokeUrl}/rest/v1/entities?${filterQs}`, {
+      const res = await fetch(`${patchCfg.spokeUrl}/rest/v1/entities?${filterQs}`, {
         method: 'PATCH',
-        headers: spokeHeaders(cfg.spokeKey, true),
+        headers: spokeHeaders(patchCfg.spokeKey, true),
         body: JSON.stringify({ is_active: false, status: 'ARCHIVED', updated_at: new Date().toISOString() }),
       });
       if (!res.ok) {
@@ -7018,7 +7118,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
       }
       const rows = await res.json();
       const archived = rows?.[0] || null;
-      await appendSpokeEvent(cfg, targetAppSlug, appDomain, {
+      await appendSpokeEvent(patchCfg, targetAppSlug, appDomain, {
         entityId: id,
         entityType: archived?.entity_type || guardRow.entity_type || entityType || 'entity',
         entitySlug: archived?.slug || guardRow.slug || null,
@@ -7107,9 +7207,9 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
       };
     }
 
-    const patchRes = await fetch(`${cfg.spokeUrl}/rest/v1/entities?${filterQs}`, {
+    const patchRes = await fetch(`${patchCfg.spokeUrl}/rest/v1/entities?${filterQs}`, {
       method: 'PATCH',
-      headers: spokeHeaders(cfg.spokeKey, true),
+      headers: spokeHeaders(patchCfg.spokeKey, true),
       body: JSON.stringify({
         name: nextName,
         ...(input.status ? { status: String(input.status).trim() } : {}),
@@ -7124,7 +7224,7 @@ export async function handleEntitiesRequest({ method, url, headers, body, env = 
     const updatedRows = await patchRes.json();
     const updated = updatedRows?.[0] || null;
 
-    await appendSpokeEvent(cfg, targetAppSlug, appDomain, {
+    await appendSpokeEvent(patchCfg, targetAppSlug, appDomain, {
       entityId: id,
       entityType: existing.entity_type,
       entitySlug: existing.slug,

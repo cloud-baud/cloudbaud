@@ -22,12 +22,12 @@ import { getSpokeEntity } from '@/shared/lib/spokeEntitiesClient';
 import { sendMessage } from '@/workspace/services/workspaceService';
 
 const DEFAULT_WELCOME =
-  "Hi! I'm Advisor, your Seattle Colleges Continuing Education AI assistant. Ask me about the 4 BYOC boot camp tracks, schedules, tuition & WIOA/ETPL eligibility, Contract C6951 milestones, or IT/FERPA architecture.";
+  "Hi! I'm Advisor, your Seattle Colleges Continuing Education AI assistant. Ask me about the 4 BYOC boot camp tracks, schedules, tuition & WIOA/ETPL eligibility, registration, or IT/FERPA architecture.";
 
 const DEFAULT_QUICK_PROMPTS = [
   'Compare the 4 BYOC boot camp tracks',
   'Tuition, schedule & WIOA / ETPL funding',
-  'Contract C6951 milestones & status',
+  'How do I register & what are the refund policies?',
   'How does the student AI advisor protect FERPA data?',
 ];
 
@@ -542,11 +542,7 @@ export default function ScAdvisorChatPanel({
         setKbStats(json.kbStats);
       }
       const audLabel =
-        ragAudience === 'public_student'
-          ? 'Public / Student'
-          : ragAudience === 'internal_c6951'
-            ? 'Internal C6951'
-            : 'Staff / Leadership';
+        ragAudience === 'public_student' ? 'Public / Student' : 'Staff / Leadership';
       setMessages((prev) => [
         ...prev,
         {
@@ -643,7 +639,7 @@ export default function ScAdvisorChatPanel({
       >
         <div className="flex items-center gap-1.5 min-w-0 truncate">
           <Sparkles className="w-3 h-3 shrink-0" style={{ color: 'var(--accent)' }} />
-          <span className="truncate">Seattle Colleges · Continuing Education (C6951)</span>
+          <span className="truncate">Seattle Colleges · Continuing Education</span>
         </div>
         {kbStats && (kbStats.qaCount > 0 || kbStats.docCount > 0) && (
           <span
@@ -1157,7 +1153,6 @@ export default function ScAdvisorChatPanel({
               >
                 <option value="staff_leadership">Staff / Leadership</option>
                 <option value="public_student">Public / Student</option>
-                <option value="internal_c6951">Internal C6951</option>
               </select>
               <input
                 type="url"
@@ -1224,7 +1219,7 @@ export default function ScAdvisorChatPanel({
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
             disabled={sending || !runtime.enabled}
-            placeholder={`Ask ${activeBotName} about SC boot camps, WIOA, or C6951...`}
+            placeholder={`Ask ${activeBotName} about SC boot camps, WIOA, or registration...`}
             className="flex-1 resize-none rounded-md border px-2.5 py-1.5 text-xs focus:outline-none"
             style={{
               borderColor: 'var(--border)',

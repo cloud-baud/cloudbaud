@@ -9,8 +9,8 @@
 
 insert into udm.policies (app_slug, policy_type, scope, rule) values
 ('cloudbaud', 'cloudbaud.advisor_sc_knowledge_sources', 'ai', '{
-  "policy_version": "1.0",
-  "description": "CloudBaud Seattle Colleges Continuing Education Advisor AI chatbot (sc-cont-education, sc-bootcamp) grounds responses in a 3-source RAG Knowledge Base stored in Spoke saas.entities (advisor_qa, advisor_doc) with zero DDL and append-only audit in saas.events (ai.advisor.knowledge_seeded).",
+  "policy_version": "2.1",
+  "description": "CloudBaud Seattle Colleges Continuing Education Advisor AI chatbot (sc-cont-education, sc-bootcamp) consumes the 3-source RAG Knowledge Base strictly over HTTPS from SeaTec''s scoped SOR API (https://seattle-technical.com/api/ce-corpus). Only seattle-technical-com holds SEATEC_SUPABASE_SPOKE_* credentials; CloudBaud holds only SEATEC_API_URL and SEATEC_CORPUS_API_TOKEN (zero cross-app DB keys, zero cross-app cloning).",
   "inherits_policy": "ai.advisor_knowledge_base_rag",
   "workspaces": ["sc-cont-education", "sc-bootcamp"],
   "manifest_path": "docs/advisor-knowledge.json",
@@ -20,7 +20,12 @@ insert into udm.policies (app_slug, policy_type, scope, rule) values
   "api_handler": "netlify/functions/ai-chat.js",
   "ui_component": "src/workspace/education/ScAdvisorChatPanel.jsx",
   "storage": {
-    "store": "cloudbaud-spoke",
+    "store": "seattle-technical-spoke",
+    "app_slug": "seattle-technical",
+    "sor_model": "single_authoritative_spoke_via_http_api",
+    "sor_api_url": "https://seattle-technical.com/api/ce-corpus",
+    "cloudbaud_env_vars": ["SEATEC_API_URL", "SEATEC_CORPUS_API_TOKEN"],
+    "forbid_seatec_spoke_keys_in_cloudbaud": true,
     "schema": "saas",
     "entities_table": "saas.entities",
     "entity_types": ["advisor_qa", "advisor_doc"],
@@ -53,35 +58,24 @@ insert into udm.policies (app_slug, policy_type, scope, rule) values
     }
   },
   "eval_gate": {
-    "question_count": 20,
-    "require_zero_audience_leakage": true
+    "question_count": 21,
+    "require_zero_audience_leakage": true,
+    "require_zero_contract_leakage": true
   },
   "source": "cloudbaud"
 }'::jsonb),
 
 ('cloudbaud', 'cloudbaud.sc_ferpa_zero_custody_boundary', 'security', '{
-  "policy_version": "1.0",
-  "description": "CloudBaud enforces 3-tier audience partitioning (public_student, staff_leadership, internal_c6951) across both live Spoke workspace context and Advisor KB RAG retrieval. Contract C6951 financials ($158,230 total NTE, $78,230 dev fee, $80,000 80/20 tuition revenue share, billing schedules, weekly status reports) are locked to internal_c6951 and unconditionally excluded in public_student mode. Production student-facing AI deploys inside Seattle Colleges'' own Azure tenant (Entra ID tenant seattlecolleges.edu, Management Group MG-SeattleColleges-CE-Bootcamps, $250/student lab cap) with zero student PII stored on CloudBaud servers.",
+  "policy_version": "2.0",
+  "description": "CloudBaud enforces 2-tier chatbot audience partitioning (public_student, staff_leadership) over the Seattle Colleges CE corpus stored authoritatively in seattle-technical Spoke (SOR). Commercial client/vendor contract details, contract numbers, NTE/fee caps, revenue-share terms, billing schedules, and internal_* records are unconditionally excluded from ALL chatbot surfaces for ALL users (including admins and workspace members), enforced via retrieval exclusion, context sanitization, upload rejection, and deterministic pre-LLM/post-LLM guardrails. Production student-facing AI deploys inside Seattle Colleges'' own Azure tenant (Entra ID tenant seattlecolleges.edu, Management Group MG-SeattleColleges-CE-Bootcamps, $250/student lab cap) with zero student PII stored on external platform servers.",
   "inherits_policy": "ai.knowledge_audience_partitioning",
+  "corpus_authority_spoke": "seattle-technical",
   "audience_tiers": {
     "public_student": "Boot camp tracks, tuition, WIOA/ETPL funding overview, seattle-technical.com labs/courses, and public seattlecolleges.edu / ce.seattlecentral.edu pages.",
-    "staff_leadership": "ETPL Policy 5611 compliance checklists, Day-1 Student Data Portal reporting rules, logistics, DP-700 market pricing, and IT/FERPA architecture.",
-    "internal_c6951": "Contract C6951 terms ($158,230 total NTE, $78,230 dev fee NTE, $80,000 80/20 tuition revenue share NTE), billing schedules, milestones, and weekly status reports."
+    "staff_leadership": "ETPL Policy 5611 compliance checklists, Day-1 Student Data Portal reporting rules, logistics, DP-700 market pricing, and IT/FERPA architecture."
   },
-  "baseline_audience_counts": {
-    "public_student": 50,
-    "staff_leadership": 15,
-    "internal_c6951": 1
-  },
-  "protected_contract_c6951": {
-    "contract_number": "C6951",
-    "total_nte_usd": 158230,
-    "development_fee_nte_usd": 78230,
-    "revenue_share_nte_usd": 80000,
-    "revenue_share_split": "80% Contractor / 20% Purchaser",
-    "completion_deadline": "2027-06-30",
-    "blocked_in_public_student_mode": true
-  },
+  "blocked_chatbot_tiers": ["internal_c6951", "internal_contract"],
+  "forbid_commercial_contract_in_chatbot": true,
   "azure_landing_zone": {
     "entra_tenant": "seattlecolleges.edu",
     "management_group": "MG-SeattleColleges-CE-Bootcamps",

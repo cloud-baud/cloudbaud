@@ -27,7 +27,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, '..');
 
-dotenv.config({ path: path.join(ROOT, '.env') });
+// Load SeaTec DB credentials strictly from seattle-technical-com/.env (zero SeaTec DB keys in cloudbaud.com/.env).
+dotenv.config({ path: path.resolve(ROOT, '../seattle-technical-com/.env'), override: false });
 
 const args = process.argv.slice(2);
 const applyMode = args.includes('--apply');
@@ -42,15 +43,15 @@ function getFlagValue(flag) {
 const manifestPath = path.resolve(ROOT, getFlagValue('--file') || 'docs/advisor-knowledge.json');
 const seatecDir = path.resolve(ROOT, getFlagValue('--seatec-dir') || '../seattle-technical-com');
 
-const APP_SLUG = String(process.env.APP_SLUG || process.env.VITE_APP_SLUG || 'cloudbaud').trim().toLowerCase();
-const SPOKE_URL = String(process.env.CLOUDBAUD_SUPABASE_SPOKE_URL || '').trim().replace(/\/$/, '');
-const SPOKE_KEY = String(process.env.CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY || '').trim();
+const APP_SLUG = 'seattle-technical';
+const SPOKE_URL = String(process.env.SEATEC_SUPABASE_SPOKE_URL || '').trim().replace(/\/$/, '');
+const SPOKE_KEY = String(process.env.SEATEC_SUPABASE_SPOKE_SERVICE_ROLE_KEY || '').trim();
 const DEFAULT_WORKSPACE = 'sc-cont-education';
 
 function spokeHeaders(extra = {}) {
   return {
     apikey: SPOKE_KEY,
-    Authorization: `Bearer ${SPOKE_KEY}`,
+    ...(String(SPOKE_KEY).startsWith('sb_secret_') ? {} : { Authorization: `Bearer ${SPOKE_KEY}` }),
     'Accept-Profile': 'saas',
     'Content-Profile': 'saas',
     'Content-Type': 'application/json',
@@ -430,6 +431,8 @@ function makeDocRowsFromText({
       is_active: true,
       data: {
         workspace_slug: DEFAULT_WORKSPACE,
+        authority_spoke: APP_SLUG,
+        sor_app_slug: APP_SLUG,
         title: chunkTitle,
         category: String(category || 'General').trim(),
         audience: String(audience || 'staff_leadership').trim(),
@@ -537,6 +540,8 @@ async function buildRows() {
       is_active: true,
       data: {
         workspace_slug: DEFAULT_WORKSPACE,
+        authority_spoke: APP_SLUG,
+        sor_app_slug: APP_SLUG,
         question: String(qa.question).trim(),
         answer: String(qa.answer).trim(),
         keywords: Array.isArray(qa.keywords) ? qa.keywords : [],
@@ -563,6 +568,8 @@ async function buildRows() {
       is_active: true,
       data: {
         workspace_slug: DEFAULT_WORKSPACE,
+        authority_spoke: APP_SLUG,
+        sor_app_slug: APP_SLUG,
         title: String(doc.title || doc.slug).trim(),
         category: String(doc.category || 'Bootcamp').trim(),
         audience: String(doc.audience || 'staff_leadership').trim(),
@@ -685,7 +692,7 @@ async function main() {
   }
 
   if (!SPOKE_URL || !SPOKE_KEY) {
-    console.error('[seed_advisor_knowledge] Missing CLOUDBAUD_SUPABASE_SPOKE_URL or CLOUDBAUD_SUPABASE_SPOKE_SERVICE_ROLE_KEY in .env.');
+    console.error('[seed_advisor_knowledge] Missing SEATEC_SUPABASE_SPOKE_URL or SEATEC_SUPABASE_SPOKE_SERVICE_ROLE_KEY in .env.');
     process.exit(1);
   }
 
